@@ -1,17 +1,30 @@
 import { describe, expect, it } from 'vitest';
 import {
+  COLUMN_LABELS_STORAGE_KEY,
+  PAYLOAD_KEY_LABELS_EXPORT_SCHEMA,
+  PAYLOAD_KEY_LABELS_EXPORT_VERSION,
   PAYLOAD_KEY_LABELS_STORAGE_KEY,
+  buildPayloadKeyLabelsExport,
   findPayloadKeyLabel,
+  formatBuiltinColumnLabel,
   formatPayloadKeyLabel,
   hasMappedPayloadLabel,
   mergeAvailablePayloadKeys,
+  mergeBuiltinColumnLabels,
+  mergePayloadKeyLabels,
+  normalizeBuiltinColumnLabels,
   normalizePayloadKeyLabels,
+  parseImportedPayloadKeyLabels,
   parsePayloadKeyLabelPair,
+  parseStoredColumnLabels,
   parseStoredPayloadKeyLabels,
+  readStoredColumnLabels,
   readStoredPayloadKeyLabels,
   resolveFilterKeysForTerm,
   resolvePayloadValueForKey,
+  serializeColumnLabels,
   serializePayloadKeyLabels,
+  writeStoredColumnLabels,
   writeStoredPayloadKeyLabels,
 } from '../lib/payloadKeyLabels.js';
 
@@ -129,5 +142,116 @@ describe('payloadKeyLabels utilities', () => {
     };
     expect(readStoredPayloadKeyLabels(throwing)).toEqual({});
     expect(() => writeStoredPayloadKeyLabels({ drug_name: 'ชื่อยา' }, throwing)).not.toThrow();
+  });
+
+  it('builds a portable export document and imports JSON envelopes, plain objects, arrays, and key=label text files', () => {
+    const doc = buildPayloadKeyLabelsExport(
+      { drug_name: 'ชื่อยาภาษาไทย', hn: 'รหัสผู้ป่วย' },
+      {
+        exportedAt: '2026-11-24T09:00:00.000Z',
+        columnLabels: { job: 'เลขที่ใบสั่งยา', destination: 'จุดพิมพ์' },
+        columns: ['job', 'destination', 'received', 'payload:drug_name'],
+      },
+    );
+    expect(doc).toEqual({
+      schema: PAYLOAD_KEY_LABELS_EXPORT_SCHEMA,
+      version: PAYLOAD_KEY_LABELS_EXPORT_VERSION,
+      exportedAt: '2026-11-24T09:00:00.000Z',
+      labels: {
+        drug_name: 'ชื่อยาภาษาไทย',
+        hn: 'รหัสผู้ป่วย',
+      },
+      columnLabels: {
+        job: 'เลขที่ใบสั่งยา',
+        destination: 'จุดพิมพ์',
+      },
+      columns: ['job', 'destination', 'received', 'payload:drug_name'],
+    });
+
+    // Versioned v2 export JSON round-trip (including UTF-8 BOM tolerance)
+    expect(parseImportedPayloadKeyLabels(`\uFEFF${JSON.stringify(doc, null, 2)}`)).toEqual({
+      ok: true,
+      count: 4,
+      labels: {
+        drug_name: 'ชื่อยาภาษาไทย',
+        hn: 'รหัสผู้ป่วย',
+      },
+      columnLabels: {
+        job: 'เลขที่ใบสั่งยา',
+        destination: 'จุดพิมพ์',
+      },
+      columns: ['job', 'destination', 'received', 'payload:drug_name'],
+    });
+
+    // Plain JSON map
+    expect(parseImportedPayloadKeyLabels('{"patient_name":"ชื่อผู้ป่วย","ward":"หอผู้ป่วย"}')).toEqual({
+      ok: true,
+      count: 2,
+      labels: { patient_name: 'ชื่อผู้ป่วย', ward: 'หอผู้ป่วย' },
+      columnLabels: {},
+    });
+
+    // Array of { key, label }
+    expect(
+      parseImportedPayloadKeyLabels('[{"key":"drug_name","label":"ชื่อยาภาษาไทย"}]'),
+    ).toEqual({
+      ok: true,
+      count: 1,
+      labels: { drug_name: 'ชื่อยาภาษาไทย' },
+      columnLabels: {},
+    });
+
+    // Plain-text key = label and column:<id> = label lines with comments
+    expect(
+      parseImportedPayloadKeyLabels(
+        '# Hospital field mappings\ndrug_name = ชื่อยาภาษาไทย\nward: หอผู้ป่วย\ncolumn:job = เลขที่ใบสั่งยา\n',
+      ),
+    ).toEqual({
+      ok: true,
+      count: 3,
+      labels: { drug_name: 'ชื่อยาภาษาไทย', ward: 'หอผู้ป่วย' },
+      columnLabels: { job: 'เลขที่ใบสั่งยา' },
+    });
+
+    // Merging imported mappings overrides matching keys case-insensitively
+    expect(
+      mergePayloadKeyLabels(
+        { drug_name: 'ชื่อยาเดิม', hn: 'HN เดิม' },
+        { DRUG_NAME: 'ชื่อยาภาษาไทย', ward: 'หอผู้ป่วย' },
+      ),
+    ).toEqual({
+      DRUG_NAME: 'ชื่อยาภาษาไทย',
+      hn: 'HN เดิม',
+      ward: 'หอผู้ป่วย',
+    });
+
+    // Built-in column header storage and formatting
+    const storage = memoryStorage();
+    const cleaned = normalizeBuiltinColumnLabels({ JOB: ' เลขที่ใบสั่งยา ', invalid: 'x', status: '' });
+    expect(cleaned).toEqual({ job: 'เลขที่ใบสั่งยา' });
+    expect(formatBuiltinColumnLabel('job', 'งาน', cleaned)).toBe('เลขที่ใบสั่งยา');
+    expect(formatBuiltinColumnLabel('status', 'สถานะ', cleaned)).toBe('สถานะ');
+    expect(mergeBuiltinColumnLabels(cleaned, { destination: 'จุดพิมพ์' })).toEqual({
+      job: 'เลขที่ใบสั่งยา',
+      destination: 'จุดพิมพ์',
+    });
+    writeStoredColumnLabels({ job: 'เลขที่ใบสั่งยา' }, storage);
+    expect(storage.read(COLUMN_LABELS_STORAGE_KEY)).toBe(
+      serializeColumnLabels({ job: 'เลขที่ใบสั่งยา' }),
+    );
+    expect(readStoredColumnLabels(storage)).toEqual({ job: 'เลขที่ใบสั่งยา' });
+    expect(parseStoredColumnLabels('bad-json')).toEqual({});
+
+    // Error handling
+    expect(parseImportedPayloadKeyLabels('   ')).toEqual({ ok: false, reason: 'empty' });
+    expect(parseImportedPayloadKeyLabels('{"labels":{}}')).toEqual({ ok: false, reason: 'empty' });
+    expect(parseImportedPayloadKeyLabels('{broken json')).toEqual({
+      ok: false,
+      reason: 'invalid-format',
+    });
+    expect(parseImportedPayloadKeyLabels('not a valid pair line')).toEqual({
+      ok: false,
+      reason: 'invalid-format',
+    });
   });
 });

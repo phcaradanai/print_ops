@@ -44,6 +44,8 @@ import {
 } from '../lib/controlJobsView.js';
 import {
   DEFAULT_JOB_COLUMNS,
+  JOB_COLUMNS_STORAGE_KEY,
+  JOB_COLUMN_ORDER,
   MAX_PAYLOAD_COLUMNS,
   isPayloadColumnId,
   jobColumnOptions,
@@ -55,13 +57,19 @@ import {
   type JobColumnId,
 } from '../lib/jobColumns.js';
 import {
+  COLUMN_LABELS_STORAGE_KEY,
   PAYLOAD_KEY_LABELS_STORAGE_KEY,
+  formatBuiltinColumnLabel,
   formatPayloadKeyLabel,
   mergeAvailablePayloadKeys,
+  normalizeBuiltinColumnLabels,
   normalizePayloadKeyLabels,
+  readStoredColumnLabels,
   readStoredPayloadKeyLabels,
   resolvePayloadValueForKey,
+  writeStoredColumnLabels,
   writeStoredPayloadKeyLabels,
+  type BuiltinColumnLabels,
   type PayloadKeyLabels,
 } from '../lib/payloadKeyLabels.js';
 import {
@@ -106,7 +114,10 @@ import {
 } from '../features/cinema/cinemaModel.js';
 import { JobColumnsDialog } from '../features/job-list/JobColumnsDialog.js';
 import { JobDetailDrawer } from '../features/job-list/JobDetailDrawer.js';
-import { PayloadKeyLabelsDialog } from '../features/job-list/PayloadKeyLabelsDialog.js';
+import {
+  PayloadKeyLabelsDialog,
+  type PayloadKeyLabelsSaveBundle,
+} from '../features/job-list/PayloadKeyLabelsDialog.js';
 import {
   JobPaperPreviewDialog,
   type JobPaperPreviewData,
@@ -242,6 +253,9 @@ export default function JobQueue() {
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [payloadKeyLabels, setPayloadKeyLabels] = useState<PayloadKeyLabels>(() =>
     readStoredPayloadKeyLabels(),
+  );
+  const [columnLabels, setColumnLabels] = useState<BuiltinColumnLabels>(() =>
+    readStoredColumnLabels(),
   );
   const [keyLabelsOpen, setKeyLabelsOpen] = useState(false);
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
@@ -514,27 +528,43 @@ export default function JobQueue() {
     return hints;
   }, [sortedVisibleJobs, jobSearch, visibleColumnIdSet, searchTechnical, payloadKeyLabels]);
 
-  const updatePayloadKeyLabels = useCallback((next: PayloadKeyLabels) => {
-    const normalized = normalizePayloadKeyLabels(next);
-    setPayloadKeyLabels(normalized);
-    writeStoredPayloadKeyLabels(normalized);
-  }, []);
-
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== PAYLOAD_KEY_LABELS_STORAGE_KEY) return;
-      setPayloadKeyLabels(readStoredPayloadKeyLabels());
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
-
   const updateJobColumns = useCallback((next: string[]) => {
     const normalized = normalizeJobColumns(next).filter(
       (id) => !EXCLUDED_JOB_COLUMNS.includes(id as JobColumnId),
     );
     setJobColumns(normalized);
     writeStoredJobColumns(normalized);
+  }, []);
+
+  const updatePayloadKeyLabels = useCallback(
+    (next: PayloadKeyLabels, bundle?: PayloadKeyLabelsSaveBundle) => {
+      const normalized = normalizePayloadKeyLabels(next);
+      setPayloadKeyLabels(normalized);
+      writeStoredPayloadKeyLabels(normalized);
+      if (bundle) {
+        const normalizedColumns = normalizeBuiltinColumnLabels(bundle.columnLabels);
+        setColumnLabels(normalizedColumns);
+        writeStoredColumnLabels(normalizedColumns);
+        if (bundle.columns !== undefined) {
+          updateJobColumns(bundle.columns);
+        }
+      }
+    },
+    [updateJobColumns],
+  );
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === PAYLOAD_KEY_LABELS_STORAGE_KEY) {
+        setPayloadKeyLabels(readStoredPayloadKeyLabels());
+      } else if (event.key === COLUMN_LABELS_STORAGE_KEY) {
+        setColumnLabels(readStoredColumnLabels());
+      } else if (event.key === JOB_COLUMNS_STORAGE_KEY) {
+        setJobColumns(readStoredJobColumns());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   const toggleJobColumn = useCallback(
@@ -972,7 +1002,8 @@ export default function JobQueue() {
       value: filter.value,
     }),
   }));
-  const mappedKeyCount = Object.keys(payloadKeyLabels).length;
+  const mappedKeyCount =
+    Object.keys(payloadKeyLabels).length + Object.keys(columnLabels).length;
   const keyLabelsButtonLabel =
     mappedKeyCount > 0
       ? formatMsg(t('control.jobs.keyLabelsButtonWithCount'), { count: mappedKeyCount })
@@ -996,7 +1027,7 @@ export default function JobQueue() {
   );
   const selectedCount = selectedJobIds.length;
 
-  const jobColumnLabel = (id: JobColumnId): string => {
+  const defaultJobColumnLabel = (id: JobColumnId): string => {
     switch (id) {
       case 'job':
         return t('control.jobs.colJob');
@@ -1023,6 +1054,18 @@ export default function JobQueue() {
         return t('control.jobs.colActions');
     }
   };
+
+  const jobColumnLabel = (id: JobColumnId): string =>
+    formatBuiltinColumnLabel(id, defaultJobColumnLabel(id), columnLabels);
+
+  const builtinColumnChoices = useMemo(
+    () =>
+      JOB_COLUMN_ORDER.filter((id) => !EXCLUDED_JOB_COLUMNS.includes(id)).map((id) => ({
+        id,
+        defaultLabel: defaultJobColumnLabel(id),
+      })),
+    [t],
+  );
 
   const emptyCell = (
     <Text size="label" tone="muted">
@@ -1201,7 +1244,7 @@ export default function JobQueue() {
             }
           : { id: column.id, kind: 'builtin' as const, label: jobColumnLabel(column.id) },
       ),
-    [visibleColumns, payloadKeyLabels, t],
+    [visibleColumns, payloadKeyLabels, columnLabels, t],
   );
 
   const resizer: JobTableResizer = {
@@ -1901,6 +1944,7 @@ export default function JobQueue() {
         options={STATION_COLUMN_OPTIONS}
         incomingChoices={incomingColumnChoices}
         keyLabels={payloadKeyLabels}
+        columnLabels={columnLabels}
         onManageKeyLabels={() => {
           setColumnsOpen(false);
           setKeyLabelsOpen(true);
@@ -1913,6 +1957,9 @@ export default function JobQueue() {
         open={keyLabelsOpen}
         onClose={() => setKeyLabelsOpen(false)}
         labels={payloadKeyLabels}
+        columnLabels={columnLabels}
+        builtinColumnChoices={builtinColumnChoices}
+        columns={jobColumns}
         incomingChoices={detectedIncomingChoices}
         onSave={updatePayloadKeyLabels}
       />

@@ -53,6 +53,8 @@ describe('PayloadKeyLabelsDialog and mapped label rendering', () => {
     expect(thHtml).toContain('ward_code');
     expect(thHtml).toContain('รหัสหอผู้ป่วย');
     expect(thHtml).toContain('เพิ่มไว้ล่วงหน้า');
+    expect(thHtml).toContain('ส่งออกไฟล์ (.json)');
+    expect(thHtml).toContain('นำเข้าไฟล์');
 
     const enHtml = withLocale('en', () =>
       renderToStaticMarkup(
@@ -70,6 +72,8 @@ describe('PayloadKeyLabelsDialog and mapped label rendering', () => {
     expect(enHtml).toContain('Incoming field labels');
     expect(enHtml).toContain('Bound · 3 jobs');
     expect(enHtml).toContain('Pre-added · binds when data arrives');
+    expect(enHtml).toContain('Export JSON');
+    expect(enHtml).toContain('Import file');
   });
 
   it('displays mapped Thai labels alongside raw keys in JobColumnsDialog and JobDetailDrawer', () => {

@@ -47,6 +47,8 @@ import {
 } from '../lib/controlJobsView.js';
 import {
   DEFAULT_JOB_COLUMNS,
+  JOB_COLUMNS_STORAGE_KEY,
+  JOB_COLUMN_ORDER,
   MAX_PAYLOAD_COLUMNS,
   isPayloadColumnId,
   normalizeJobColumns,
@@ -58,13 +60,19 @@ import {
   type JobTableColumn,
 } from '../lib/jobColumns.js';
 import {
+  COLUMN_LABELS_STORAGE_KEY,
   PAYLOAD_KEY_LABELS_STORAGE_KEY,
+  formatBuiltinColumnLabel,
   formatPayloadKeyLabel,
   mergeAvailablePayloadKeys,
+  normalizeBuiltinColumnLabels,
   normalizePayloadKeyLabels,
+  readStoredColumnLabels,
   readStoredPayloadKeyLabels,
   resolvePayloadValueForKey,
+  writeStoredColumnLabels,
   writeStoredPayloadKeyLabels,
+  type BuiltinColumnLabels,
   type PayloadKeyLabels,
 } from '../lib/payloadKeyLabels.js';
 import {
@@ -102,7 +110,10 @@ import { CinemaBoard } from '../features/cinema/CinemaBoard.js';
 import { CinemaDisplayDialog } from '../features/cinema/CinemaDisplayDialog.js';
 import { JobColumnsDialog } from '../features/job-list/JobColumnsDialog.js';
 import { JobDetailDrawer } from '../features/job-list/JobDetailDrawer.js';
-import { PayloadKeyLabelsDialog } from '../features/job-list/PayloadKeyLabelsDialog.js';
+import {
+  PayloadKeyLabelsDialog,
+  type PayloadKeyLabelsSaveBundle,
+} from '../features/job-list/PayloadKeyLabelsDialog.js';
 import {
   JobPaperPreviewDialog,
   type JobPaperPreviewData,
@@ -329,6 +340,9 @@ export default function WebControlJobs() {
   const [jobColumns, setJobColumns] = useState<string[]>(() => readStoredJobColumns());
   const [payloadKeyLabels, setPayloadKeyLabels] = useState<PayloadKeyLabels>(() =>
     readStoredPayloadKeyLabels(),
+  );
+  const [columnLabels, setColumnLabels] = useState<BuiltinColumnLabels>(() =>
+    readStoredColumnLabels(),
   );
   const [keyLabelsOpen, setKeyLabelsOpen] = useState(false);
   /**
@@ -832,21 +846,6 @@ export default function WebControlJobs() {
     return hints;
   }, [sortedVisibleJobs, jobSearch, visibleColumnIdSet, searchTechnical, payloadKeyLabels]);
 
-  const updatePayloadKeyLabels = useCallback((next: PayloadKeyLabels) => {
-    const normalized = normalizePayloadKeyLabels(next);
-    setPayloadKeyLabels(normalized);
-    writeStoredPayloadKeyLabels(normalized);
-  }, []);
-
-  useEffect(() => {
-    const onStorage = (event: StorageEvent) => {
-      if (event.key !== PAYLOAD_KEY_LABELS_STORAGE_KEY) return;
-      setPayloadKeyLabels(readStoredPayloadKeyLabels());
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, []);
-
   /**
    * Batch reprint needs `job:retry`, in any scope. A job carries its own
    * device, so an All-stations batch simply posts to several stations.
@@ -859,6 +858,37 @@ export default function WebControlJobs() {
     const normalized = normalizeJobColumns(next);
     setJobColumns(normalized);
     writeStoredJobColumns(normalized);
+  }, []);
+
+  const updatePayloadKeyLabels = useCallback(
+    (next: PayloadKeyLabels, bundle?: PayloadKeyLabelsSaveBundle) => {
+      const normalized = normalizePayloadKeyLabels(next);
+      setPayloadKeyLabels(normalized);
+      writeStoredPayloadKeyLabels(normalized);
+      if (bundle) {
+        const normalizedColumns = normalizeBuiltinColumnLabels(bundle.columnLabels);
+        setColumnLabels(normalizedColumns);
+        writeStoredColumnLabels(normalizedColumns);
+        if (bundle.columns !== undefined) {
+          updateJobColumns(bundle.columns);
+        }
+      }
+    },
+    [updateJobColumns],
+  );
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === PAYLOAD_KEY_LABELS_STORAGE_KEY) {
+        setPayloadKeyLabels(readStoredPayloadKeyLabels());
+      } else if (event.key === COLUMN_LABELS_STORAGE_KEY) {
+        setColumnLabels(readStoredColumnLabels());
+      } else if (event.key === JOB_COLUMNS_STORAGE_KEY) {
+        setJobColumns(readStoredJobColumns());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   const toggleJobColumn = useCallback(
@@ -1333,7 +1363,8 @@ export default function WebControlJobs() {
       value: filter.value,
     }),
   }));
-  const mappedKeyCount = Object.keys(payloadKeyLabels).length;
+  const mappedKeyCount =
+    Object.keys(payloadKeyLabels).length + Object.keys(columnLabels).length;
   const keyLabelsButtonLabel =
     mappedKeyCount > 0
       ? formatMsg(t('control.jobs.keyLabelsButtonWithCount'), { count: mappedKeyCount })
@@ -1438,7 +1469,7 @@ export default function WebControlJobs() {
     ? formatMsg(t('control.jobs.stationSubtitle'), { name: stationTitle(selectedDevice) })
     : t('control.jobs.description');
 
-  const jobColumnLabel = (id: JobColumnId): string => {
+  const defaultJobColumnLabel = (id: JobColumnId): string => {
     switch (id) {
       case 'job':
         return t('control.jobs.colJob');
@@ -1464,6 +1495,18 @@ export default function WebControlJobs() {
         return t('control.jobs.colActions');
     }
   };
+
+  const jobColumnLabel = (id: JobColumnId): string =>
+    formatBuiltinColumnLabel(id, defaultJobColumnLabel(id), columnLabels);
+
+  const builtinColumnChoices = useMemo(
+    () =>
+      JOB_COLUMN_ORDER.map((id) => ({
+        id,
+        defaultLabel: defaultJobColumnLabel(id),
+      })),
+    [t],
+  );
 
   const emptyCell = (
     <Text size="label" tone="muted">
@@ -1674,7 +1717,7 @@ export default function WebControlJobs() {
             }
           : { id: column.id, kind: 'builtin' as const, label: jobColumnLabel(column.id) },
       ),
-    [visibleColumns, payloadKeyLabels, t],
+    [visibleColumns, payloadKeyLabels, columnLabels, t],
   );
 
   const resizer: JobTableResizer = {
@@ -2455,6 +2498,7 @@ export default function WebControlJobs() {
         columns={jobColumns}
         incomingChoices={incomingColumnChoices}
         keyLabels={payloadKeyLabels}
+        columnLabels={columnLabels}
         onManageKeyLabels={() => {
           setColumnsOpen(false);
           setKeyLabelsOpen(true);
@@ -2467,6 +2511,9 @@ export default function WebControlJobs() {
         open={keyLabelsOpen}
         onClose={() => setKeyLabelsOpen(false)}
         labels={payloadKeyLabels}
+        columnLabels={columnLabels}
+        builtinColumnChoices={builtinColumnChoices}
+        columns={jobColumns}
         incomingChoices={detectedIncomingChoices}
         onSave={updatePayloadKeyLabels}
       />

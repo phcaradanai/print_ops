@@ -18,6 +18,13 @@
   background: var(--neutral-paper);
 }
 
+.wcj-key-labels-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  flex-wrap: wrap;
+}
+
 .wcj-key-labels-meta {
   display: flex;
   flex-direction: column;

@@ -22,7 +22,12 @@ import {
   type JobColumnOption,
 } from '../../lib/jobColumns.js';
 import { formatMessage } from '../../lib/formatMessage.js';
-import { findPayloadKeyLabel, type PayloadKeyLabels } from '../../lib/payloadKeyLabels.js';
+import {
+  findPayloadKeyLabel,
+  formatBuiltinColumnLabel,
+  type BuiltinColumnLabels,
+  type PayloadKeyLabels,
+} from '../../lib/payloadKeyLabels.js';
 import type { CinemaFieldOption } from '../cinema/cinemaModel.js';
 
 export interface JobColumnsDialogProps {
@@ -34,6 +39,8 @@ export interface JobColumnsDialogProps {
   incomingChoices: readonly CinemaFieldOption[];
   /** Operator-defined display labels (e.g. Thai names) for incoming keys. */
   keyLabels?: PayloadKeyLabels;
+  /** Operator-defined display labels for built-in table column headers. */
+  columnLabels?: BuiltinColumnLabels;
   /** Optional shortcut to open the incoming key-label mapping dialog. */
   onManageKeyLabels?: () => void;
   /** Toggle one column id on or off. */
@@ -54,6 +61,7 @@ export function JobColumnsDialog({
   columns,
   incomingChoices,
   keyLabels,
+  columnLabels,
   onManageKeyLabels,
   onToggle,
   onReset,
@@ -84,14 +92,22 @@ export function JobColumnsDialog({
           {t('control.jobs.columnsHint')}
         </Text>
         <Stack gap="xs">
-          {options.map((option) => (
-            <Checkbox
-              key={option.id}
-              checked={columns.includes(option.id)}
-              onChange={() => onToggle(option.id)}
-              label={t(option.labelKey)}
-            />
-          ))}
+          {options.map((option) => {
+            const defaultLabel = t(option.labelKey);
+            const displayLabel = formatBuiltinColumnLabel(option.id, defaultLabel, columnLabels);
+            return (
+              <Checkbox
+                key={option.id}
+                checked={columns.includes(option.id)}
+                onChange={() => onToggle(option.id)}
+                label={
+                  displayLabel !== defaultLabel
+                    ? `${displayLabel} (${defaultLabel})`
+                    : defaultLabel
+                }
+              />
+            );
+          })}
         </Stack>
         <Stack gap="xs">
           <Inline gap="sm">

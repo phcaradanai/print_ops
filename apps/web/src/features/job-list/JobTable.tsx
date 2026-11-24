@@ -112,8 +112,19 @@ export function JobTable<T extends JobTableRow>({
             </DataHead>
           )}
           {columns.map((column, index) => (
-            <DataHead key={column.id}>
-              {column.kind === 'payload' ? <Mono size="label">{column.label}</Mono> : column.label}
+            <DataHead
+              key={column.id}
+              title={
+                column.kind === 'payload' && column.label !== column.key
+                  ? column.key
+                  : undefined
+              }
+            >
+              {column.kind === 'payload' && column.label === column.key ? (
+                <Mono size="label">{column.label}</Mono>
+              ) : (
+                column.label
+              )}
               {index < columns.length - 1 && (
                 <span
                   className="wcj-col-resizer"
