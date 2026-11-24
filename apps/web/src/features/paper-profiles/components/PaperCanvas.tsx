@@ -535,6 +535,9 @@ export function PaperCanvas({
       style={{
         width: pvW,
         height: pvH,
+        minWidth: pvW,
+        minHeight: pvH,
+        flexShrink: 0,
         background: ux.bgColor,
         borderRadius: 1,
         boxShadow: '0 2px 8px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.04)',

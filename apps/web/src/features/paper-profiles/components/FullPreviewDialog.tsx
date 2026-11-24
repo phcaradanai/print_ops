@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import type { PaperProfilePopups } from '../hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from '../hooks/useCanvasInteraction.js';
@@ -25,31 +25,15 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
   t: Translate;
 }) {
   const [zoom, setZoom] = useState(1);
-  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
-  const stageRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   const paper = getDesignPaperGeometry(editor.form);
   // Preview-only: a pasted job payload replaces the sample values; nothing is saved.
   const [sampleJson, setSampleJson] = useState('');
   const sample = useMemo(() => applySampleData(editor.ux.dynamicFields, sampleJson), [editor.ux.dynamicFields, sampleJson]);
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setStageSize({ width: entry.contentRect.width, height: entry.contentRect.height });
-    });
-    observer.observe(stage);
-    return () => observer.disconnect();
-  }, []);
-  // Auto-fit to the stage, but never past true physical size on its own —
-  // see CSS_PX_PER_MM. Manual zoom (below) is still free to go beyond 100%
-  // for close inspection.
-  const fitScale = useMemo(() => Math.max(0.5, Math.min(
-    CSS_PX_PER_MM,
-    Math.max(1, stageSize.width - 48) / paper.widthMm,
-    Math.max(1, stageSize.height - 48) / paper.heightMm,
-  )), [stageSize, paper.heightMm, paper.widthMm]);
-  const scale = Math.max(0.25, Math.min(20, fitScale * zoom));
+  // Keep paper size fixed at true physical scale (100% = CSS_PX_PER_MM) rather
+  // than shrinking with viewport/stage resizes; the stage scrolls and manual
+  // zoom controls let the operator inspect at any magnification.
+  const scale = Math.max(0.25, Math.min(20, CSS_PX_PER_MM * zoom));
   const inspector = getFieldInspectorState(editor.ux.dynamicFields.length, Boolean(editor.selectedField));
   return (
     <div className="paper-preview-modal" role="dialog" aria-modal="true" aria-labelledby="paper-preview-title"
@@ -93,7 +77,7 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
               <span>{t('page.paperProfiles.previewCanvas')}</span>
               <span>{displayValue(paper.widthMm, editor.ux.displayUnit, editor.form.dpi)} × {displayValue(paper.heightMm, editor.ux.displayUnit, editor.form.dpi)} {editor.ux.displayUnit} · {editor.form.dpi} DPI</span>
             </div>
-            <div ref={stageRef} className="paper-preview-modal__sheet-stage"
+            <div className="paper-preview-modal__sheet-stage"
               onWheel={(event) => {
                 if (!(event.ctrlKey || event.metaKey)) return;
                 event.preventDefault();

@@ -164,4 +164,12 @@ describe('field preview fidelity against the printed output', () => {
     expect(rotated).not.toContain('rotate(');
     expect(fieldStyle(rotated)).toBe(fieldStyle(renderCanvas(CSS_PX_PER_MM)));
   });
+
+  it('locks the paper sheet dimensions so responsive flex stages cannot shrink it', () => {
+    const markup = renderCanvas(CSS_PX_PER_MM);
+    const geometry = getVisualPaperGeometry(FORM);
+    const w = geometry.widthMm * CSS_PX_PER_MM;
+    const h = geometry.heightMm * CSS_PX_PER_MM;
+    expect(markup).toContain(`width:${w}px;height:${h}px;min-width:${w}px;min-height:${h}px;flex-shrink:0`);
+  });
 });
