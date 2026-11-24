@@ -1,5 +1,14 @@
 # Refinement progress
 
+## 2026-11-24 — Thai / custom display labels for incoming payload filters on Job Queue (`/jobs`) and Web Control (`/control/jobs`)
+
+Operators can now map incoming payload keys — both automatically detected keys and pre-added keys — to Thai or custom display names (for example `drug_name = ชื่อยาภาษาไทย`) directly from both queue pages, with automatic binding across every queue surface.
+
+- **Shared label mapping & binding (`apps/web/src/lib/payloadKeyLabels.ts`)**: Stores normalized key-to-label mappings in `localStorage` (`printops-job-payload-key-labels`, synced across tabs via `storage` events), parses `key = label` / `key: label` shorthand, merges incoming keys with pre-added keys, and binds keys case-insensitively and by nested dot-path leaf (`rx.drug_name` matches `drug_name`).
+- **Unicode/Thai search & filtering (`apps/web/src/lib/jobPayload.ts`, `features/cinema/cinemaModel.ts`)**: `parseJobSearchQuery` now accepts Unicode/Thai key tokens (`[\p{L}\p{M}\p{N}_.-]+`) as well as multi-word mapped labels on the left-hand side of `=`/`:`; `matchesKeyFilter` and `collectJobSearchCandidates` resolve mapped Thai labels back to their bound payload keys so searching `ชื่อยาภาษาไทย = พาราเซตามอล` or `ชื่อยาภาษาไทย` works immediately.
+- **Shared mapping dialog & surfaces (`features/job-list/PayloadKeyLabelsDialog.tsx`, `payloadKeyLabelsDialog.css`, `JobColumnsDialog.tsx`, `JobDetailDrawer.tsx`, `CinemaDisplayDialog.tsx`, `JobQueue.tsx`, `WebControlJobs.tsx`, `JobDetail.tsx`)**: Added an accessible bilingual dialog reachable from Advanced Filters (always visible, even before data arrives) and from the Columns picker. Mapped labels bind automatically across the key filter dropdown, group-by dropdown, active filter chips, table column headers and cells, row search-match hints, detail drawer/page, and cinema field picker.
+- **Validation**: `npm run typecheck -w apps/web` and `npm run build -w apps/web` passed; all 85 `apps/web` Vitest files (846 tests, including `designTokens.test.ts`, `layoutContract.test.ts`, `payloadKeyLabels.test.ts`, `payloadKeyLabelsDialog.test.tsx`, and Thai cases in `jobPayload.test.ts`) passed; Playwright E2E passed on both PrintOps (`payload-key-labels.spec.ts` + 184/185 tests, only pre-existing `control-dimensions` chip-vs-button height on `1440 /jobs`) and Web Control (`VITE_CONTROL_APP=true`: 65 passed, 0 failed across `payload-key-labels.spec.ts` and `web-control-jobs.spec.ts` at 1440px, 1024px, and 390px).
+
 ## 2026-11-24 — Printed paper preview on Job Queue (`/jobs`) and Web Control (`/control/jobs`)
 
 Operators can now inspect a read-only visual proof of what a job printed directly from both queue lists (`JobQueue` and `WebControlJobs`), without triggering physical output.

@@ -1,5 +1,12 @@
 import type { JobStatus } from '@printerops/domain';
 import { jobNeedsAttention } from './jobQueueView.js';
+import {
+  findPayloadKeyLabel,
+  hasMappedPayloadLabel,
+  resolveFilterKeysForTerm,
+  resolvePayloadValueForKey,
+  type PayloadKeyLabels,
+} from './payloadKeyLabels.js';
 
 export type JobDatePreset = 'all' | 'today' | '7d' | '30d';
 
@@ -59,6 +66,8 @@ export interface JobExplorerFilterOptions {
    * the rows explain which field matched either way.
    */
   searchTechnical?: boolean;
+  /** Optional operator-defined display labels (e.g. Thai names) bound to payload keys. */
+  keyLabels?: PayloadKeyLabels;
   now?: Date;
 }
 
@@ -211,11 +220,9 @@ export function collectPayloadValues(jobs: JobPayloadCarrier[], key: string): st
 export function collectPayloadValueCounts(jobs: JobPayloadCarrier[], key: string): PayloadValueCount[] {
   if (!key) return [];
   const counts = new Map<string, number>();
-  const targetLower = key.toLocaleLowerCase();
   for (const job of jobs) {
     const payload = extractJobPayload(job);
-    const val = payload[key]
-      ?? Object.entries(payload).find(([k]) => k.toLocaleLowerCase() === targetLower)?.[1];
+    const val = resolvePayloadValueForKey(payload, key);
     if (val !== undefined && val.length > 0) {
       counts.set(val, (counts.get(val) ?? 0) + 1);
     }
@@ -237,11 +244,24 @@ function stripWrappingQuotes(value: string): string {
 }
 
 /**
+ * Matches a single Unicode key token including Thai consonants, vowels, and
+ * tone marks (`\p{L}\p{M}`), digits, `_`, `.`, and `-`.
+ */
+const SINGLE_KEY_TOKEN_RE = /^[\p{L}\p{M}\p{N}_.-]+$/u;
+const SECOND_KEY_PAIR_RE = /\s+(?:"[^"]+"|'[^']+'|[\p{L}\p{M}\p{N}_.-]+)\s*[:=]\s*(?!\/\/)/u;
+
+/**
  * Parse free-text search queries that may include `key = value` or `key:value`
  * segments separated by commas, semicolons, or whitespace (e.g.
- * `hn = 123456 , prescription = 213456`).
+ * `hn = 123456 , prescription = 213456` or `ชื่อยาภาษาไทย = พาราเซตามอล`).
+ *
+ * Accepts Unicode/Thai keys as well as mapped multi-word labels defined in
+ * `keyLabels`.
  */
-export function parseJobSearchQuery(raw: string): {
+export function parseJobSearchQuery(
+  raw: string,
+  keyLabels?: PayloadKeyLabels,
+): {
   keyQueries: JobKeyFilter[];
   textTerms: string[];
 } {
@@ -253,20 +273,31 @@ export function parseJobSearchQuery(raw: string): {
   const segments = trimmed.split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
 
   for (const segment of segments) {
-    const pairPattern = /([A-Za-z0-9_.-]+)\s*[:=]\s*(?!\/\/)(?:"([^"]*)"|'([^']*)'|([^\s]+))/g;
-    const singlePair = /^([A-Za-z0-9_.-]+)\s*[:=]\s*(?!\/\/)(.+)$/.exec(segment);
+    const pairPattern =
+      /(?:"([^"]+)"|'([^']+)'|([\p{L}\p{M}\p{N}_.-]+))\s*[:=]\s*(?!\/\/)(?:"([^"]*)"|'([^']*)'|([^\s]+))/gu;
+    const singlePair = /^([^:=]+?)\s*[:=]\s*(?!\/\/)(.+)$/.exec(segment);
 
     // When a comma-separated segment is a single `key = value` expression (even
-    // if the value contains spaces, e.g. `patient_name = Somchai Dee`), keep
-    // the full value intact unless another `key=` expression follows inside it.
+    // if the value contains spaces, e.g. `patient_name = Somchai Dee` or
+    // `ชื่อยาภาษาไทย = พาราเซตามอล 500 มก.`), keep the full value intact unless
+    // another `key=` expression follows inside it.
     if (singlePair) {
+      const rawLhs = singlePair[1]!.trim();
+      const unquotedLhs = stripWrappingQuotes(rawLhs);
+      const isQuotedLhs =
+        (rawLhs.startsWith('"') && rawLhs.endsWith('"') && rawLhs.length >= 2) ||
+        (rawLhs.startsWith("'") && rawLhs.endsWith("'") && rawLhs.length >= 2);
+      const validSingleKey =
+        Boolean(unquotedLhs) &&
+        (isQuotedLhs ||
+          SINGLE_KEY_TOKEN_RE.test(unquotedLhs) ||
+          hasMappedPayloadLabel(unquotedLhs, keyLabels));
       const candidateRhs = singlePair[2] ?? '';
-      const hasSecondKey = /\s+[A-Za-z0-9_.-]+\s*[:=]\s*(?!\/\/)/.test(candidateRhs);
-      if (!hasSecondKey) {
-        const key = singlePair[1]!.trim();
+      const hasSecondKey = SECOND_KEY_PAIR_RE.test(candidateRhs);
+      if (validSingleKey && !hasSecondKey) {
         const value = stripWrappingQuotes(candidateRhs);
-        if (key && value) {
-          keyQueries.push({ key, value, exact: false });
+        if (value) {
+          keyQueries.push({ key: unquotedLhs, value, exact: false });
         }
         continue;
       }
@@ -275,8 +306,8 @@ export function parseJobSearchQuery(raw: string): {
     let remainder = segment;
     let match: RegExpExecArray | null;
     while ((match = pairPattern.exec(segment)) !== null) {
-      const key = match[1]!.trim();
-      const rawValue = match[2] ?? match[3] ?? match[4] ?? '';
+      const key = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+      const rawValue = match[4] ?? match[5] ?? match[6] ?? '';
       const value = stripWrappingQuotes(rawValue);
       if (key && value) {
         keyQueries.push({ key, value, exact: false });
@@ -343,6 +374,8 @@ export interface JobSearchScopeOptions {
    * switch them off for its own session.
    */
   includeTechnical?: boolean;
+  /** Optional operator-defined display labels (e.g. Thai names) bound to payload keys. */
+  keyLabels?: PayloadKeyLabels;
 }
 
 /**
@@ -395,6 +428,10 @@ export function collectJobSearchCandidates(
   for (const [key, value] of Object.entries(extractJobPayload(job))) {
     const columnId = `payload:${key}`;
     push('incoming-key', key, 'exact', columnId, key);
+    const customLabel = findPayloadKeyLabel(key, options.keyLabels);
+    if (customLabel && customLabel.toLocaleLowerCase() !== key.toLocaleLowerCase()) {
+      push('incoming-key', customLabel, 'exact', columnId, key);
+    }
     push('incoming-value', value, 'substring', columnId, key);
   }
 
@@ -427,7 +464,7 @@ export function describeJobSearchMatches(
   search: string,
   options: JobSearchScopeOptions = {},
 ): JobSearchMatch[] {
-  const { textTerms } = parseJobSearchQuery(search);
+  const { textTerms } = parseJobSearchQuery(search, options.keyLabels);
   if (textTerms.length === 0) return [];
 
   const seen = new Set<string>();
@@ -463,17 +500,21 @@ export function hiddenSearchMatches(
 export function matchesKeyFilter(
   payload: Record<string, string>,
   kf: JobKeyFilter,
-): boolean {  const filterKeyLower = kf.key.trim().toLocaleLowerCase();
+  keyLabels?: PayloadKeyLabels,
+): boolean {
+  const candidateKeys = resolveFilterKeysForTerm(kf.key, keyLabels).map((k) =>
+    k.toLocaleLowerCase(),
+  );
   const targetValue = kf.value.trim().toLocaleLowerCase();
-  if (!filterKeyLower || !targetValue) return true;
+  if (candidateKeys.length === 0 || !targetValue) return true;
 
   const exactMatches: string[] = [];
   const leafMatches: string[] = [];
   for (const [k, v] of Object.entries(payload)) {
     const kLower = k.toLocaleLowerCase();
-    if (kLower === filterKeyLower) {
+    if (candidateKeys.includes(kLower)) {
       exactMatches.push(v);
-    } else if (kLower.endsWith(`.${filterKeyLower}`)) {
+    } else if (candidateKeys.some((candidate) => kLower.endsWith(`.${candidate}`))) {
       leafMatches.push(v);
     }
   }
@@ -521,7 +562,7 @@ export function filterAndGroupJobs<T extends FilterableJob>(
   options: JobExplorerFilterOptions,
 ): { filteredJobs: T[]; groups: JobGroup<T>[] } {
   const now = options.now ?? new Date();
-  const parsedSearch = parseJobSearchQuery(options.search);
+  const parsedSearch = parseJobSearchQuery(options.search, options.keyLabels);
   const datePreset = options.datePreset ?? 'all';
   const activeKeyFilters = [
     ...(options.keyFilters ?? []).filter((f) => f.key.trim().length > 0 && f.value.trim().length > 0),
@@ -560,7 +601,7 @@ export function filterAndGroupJobs<T extends FilterableJob>(
 
     const payload = extractJobPayload(job);
     for (const kf of activeKeyFilters) {
-      if (!matchesKeyFilter(payload, kf)) {
+      if (!matchesKeyFilter(payload, kf, options.keyLabels)) {
         return false;
       }
     }
@@ -568,6 +609,7 @@ export function filterAndGroupJobs<T extends FilterableJob>(
     if (parsedSearch.textTerms.length > 0) {
       const candidates = collectJobSearchCandidates(job, {
         includeTechnical: options.searchTechnical ?? true,
+        ...(options.keyLabels ? { keyLabels: options.keyLabels } : {}),
       });
       const allTermsMatch = parsedSearch.textTerms.every((term) =>
         candidates.some((candidate) => candidateMatchesTerm(candidate, term)),
@@ -623,7 +665,7 @@ function resolveGroupLabel(job: FilterableJob, groupBy: JobGroupBy): string {
   if (groupBy.startsWith('key:')) {
     const fieldName = groupBy.slice(4);
     const payload = extractJobPayload(job);
-    return payload[fieldName] ?? '—';
+    return resolvePayloadValueForKey(payload, fieldName) ?? '—';
   }
   return 'all';
 }

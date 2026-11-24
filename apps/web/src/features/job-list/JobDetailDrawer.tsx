@@ -31,6 +31,7 @@ import { formatCreatedAt } from '../../lib/formatCreatedAt.js';
 import { formatMessage } from '../../lib/formatMessage.js';
 import { extractJobPayload } from '../../lib/jobPayload.js';
 import { jobNeedsAttention } from '../../lib/jobQueueView.js';
+import { findPayloadKeyLabel, type PayloadKeyLabels } from '../../lib/payloadKeyLabels.js';
 import './jobDetailDrawer.css';
 import {
   REPORTED_COMPLETE_COPY,
@@ -109,6 +110,8 @@ export interface JobDetailDrawerProps<T extends DrawerJob = DrawerJob> {
    */
   onOpenFullDetail?: () => void;
   openFullDetailLabel?: string;
+  /** Operator-defined display labels (e.g. Thai names) for incoming payload keys. */
+  keyLabels?: PayloadKeyLabels;
 }
 
 interface CopyValueButtonProps {
@@ -147,6 +150,7 @@ export function JobDetailDrawer<T extends DrawerJob = DrawerJob>({
   onPreviewPaper,
   onOpenFullDetail,
   openFullDetailLabel,
+  keyLabels,
 }: JobDetailDrawerProps<T>) {
   const { t } = useLocale();
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -389,24 +393,38 @@ export function JobDetailDrawer<T extends DrawerJob = DrawerJob>({
               </Text>
             ) : (
               <Stack gap="md">
-                {payloadEntries.map(([key, value]) => (
-                  <Stack key={key} gap="xs">
-                    <Mono size="label" tone="muted" wrap>
-                      {key}
-                    </Mono>
-                    <Inline gap="sm">
-                      <Mono size="label" wrap style={{ flex: '1 1 14rem', minWidth: 0 }}>
-                        {value}
-                      </Mono>
-                      <CopyValueButton
-                        value={value}
-                        label={key}
-                        copied={copiedField === `payload:${key}`}
-                        onCopy={(next) => void handleCopy(next, `payload:${key}`)}
-                      />
-                    </Inline>
-                  </Stack>
-                ))}
+                {payloadEntries.map(([key, value]) => {
+                  const customLabel = findPayloadKeyLabel(key, keyLabels);
+                  return (
+                    <Stack key={key} gap="xs">
+                      {customLabel ? (
+                        <Inline gap="xs">
+                          <Text size="label" weight="semibold" wrap>
+                            {customLabel}
+                          </Text>
+                          <Mono size="label" tone="muted" wrap>
+                            ({key})
+                          </Mono>
+                        </Inline>
+                      ) : (
+                        <Mono size="label" tone="muted" wrap>
+                          {key}
+                        </Mono>
+                      )}
+                      <Inline gap="sm">
+                        <Mono size="label" wrap style={{ flex: '1 1 14rem', minWidth: 0 }}>
+                          {value}
+                        </Mono>
+                        <CopyValueButton
+                          value={value}
+                          label={customLabel ? `${customLabel} (${key})` : key}
+                          copied={copiedField === `payload:${key}`}
+                          onCopy={(next) => void handleCopy(next, `payload:${key}`)}
+                        />
+                      </Inline>
+                    </Stack>
+                  );
+                })}
               </Stack>
             )}
           </CollapsibleSection>

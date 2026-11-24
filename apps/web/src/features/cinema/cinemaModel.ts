@@ -24,6 +24,7 @@
 import { countStatusBuckets } from '../../lib/controlJobsView.js';
 import { jobNeedsAttention } from '../../lib/jobQueueView.js';
 import { extractJobPayload } from '../../lib/jobPayload.js';
+import { resolvePayloadValueForKey } from '../../lib/payloadKeyLabels.js';
 
 export const CINEMA_MINUTE_MS = 60_000;
 
@@ -380,13 +381,10 @@ export function describeCinemaFields(jobs: readonly CinemaJob[]): CinemaFieldOpt
 export function cinemaJobValues(job: CinemaJob, fields: readonly string[]): string[] {
   if (fields.length === 0) return [];
   const payload = extractJobPayload(job);
-  const lower = new Map(
-    Object.entries(payload).map(([key, value]) => [key.toLocaleLowerCase(), value]),
-  );
 
   const values: string[] = [];
   for (const field of fields) {
-    const value = payload[field] ?? lower.get(field.toLocaleLowerCase());
+    const value = resolvePayloadValueForKey(payload, field);
     const text = value?.trim();
     if (text) values.push(text);
   }

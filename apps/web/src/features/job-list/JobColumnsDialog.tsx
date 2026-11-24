@@ -12,7 +12,7 @@
  * is selected, and can always be removed again.
  */
 
-import { Button, Checkbox, Dialog, Mono, Stack, Text } from '../../components/ui/index.js';
+import { Button, Checkbox, Dialog, Inline, Mono, Stack, Text } from '../../components/ui/index.js';
 import { useLocale } from '../../i18n/index.js';
 import {
   MAX_PAYLOAD_COLUMNS,
@@ -22,6 +22,7 @@ import {
   type JobColumnOption,
 } from '../../lib/jobColumns.js';
 import { formatMessage } from '../../lib/formatMessage.js';
+import { findPayloadKeyLabel, type PayloadKeyLabels } from '../../lib/payloadKeyLabels.js';
 import type { CinemaFieldOption } from '../cinema/cinemaModel.js';
 
 export interface JobColumnsDialogProps {
@@ -31,6 +32,10 @@ export interface JobColumnsDialogProps {
   columns: readonly string[];
   /** Incoming keys the current scope carries, selected ones first. */
   incomingChoices: readonly CinemaFieldOption[];
+  /** Operator-defined display labels (e.g. Thai names) for incoming keys. */
+  keyLabels?: PayloadKeyLabels;
+  /** Optional shortcut to open the incoming key-label mapping dialog. */
+  onManageKeyLabels?: () => void;
   /** Toggle one column id on or off. */
   onToggle: (id: string) => void;
   /** Restore the default column set. */
@@ -48,6 +53,8 @@ export function JobColumnsDialog({
   onClose,
   columns,
   incomingChoices,
+  keyLabels,
+  onManageKeyLabels,
   onToggle,
   onReset,
   options = OPTIONAL_JOB_COLUMNS,
@@ -87,9 +94,16 @@ export function JobColumnsDialog({
           ))}
         </Stack>
         <Stack gap="xs">
-          <Text size="label" weight="semibold" tone="muted">
-            {t('control.jobs.columnsIncoming')}
-          </Text>
+          <Inline gap="sm">
+            <Text size="label" weight="semibold" tone="muted" style={{ flex: '1 1 auto' }}>
+              {t('control.jobs.columnsIncoming')}
+            </Text>
+            {onManageKeyLabels && (
+              <Button variant="ghost" size="sm" onClick={onManageKeyLabels}>
+                {t('control.jobs.keyLabelsButton')}
+              </Button>
+            )}
+          </Inline>
           {incomingChoices.length === 0 ? (
             <Text size="label" tone="muted">
               {t('control.jobs.columnsNoIncoming')}
@@ -98,13 +112,25 @@ export function JobColumnsDialog({
             incomingChoices.map((option) => {
               const id = payloadColumnId(option.key);
               const checked = columns.includes(id);
+              const customLabel = findPayloadKeyLabel(option.key, keyLabels);
               return (
                 <Checkbox
                   key={option.key}
                   checked={checked}
                   disabled={!checked && payloadSelected >= MAX_PAYLOAD_COLUMNS}
                   onChange={() => onToggle(id)}
-                  label={<Mono size="label">{option.key}</Mono>}
+                  label={
+                    customLabel ? (
+                      <span>
+                        {customLabel}{' '}
+                        <Mono size="label" tone="muted">
+                          ({option.key})
+                        </Mono>
+                      </span>
+                    ) : (
+                      <Mono size="label">{option.key}</Mono>
+                    )
+                  }
                   description={
                     option.count === 0
                       ? t('control.jobs.columnsNoValue')

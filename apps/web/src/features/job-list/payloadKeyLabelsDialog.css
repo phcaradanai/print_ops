@@ -1,0 +1,37 @@
+/* Owned by PayloadKeyLabelsDialog.tsx.
+   Scoped under .wcj-key-labels-* so it never collides with shared UI rules. */
+
+.wcj-key-labels-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+}
+
+.wcj-key-labels-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) auto;
+  gap: var(--spacing-sm);
+  align-items: center;
+  padding: var(--spacing-sm);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-paper);
+}
+
+.wcj-key-labels-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+
+.wcj-key-labels-input {
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  .wcj-key-labels-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: stretch;
+  }
+}

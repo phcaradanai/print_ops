@@ -17,6 +17,7 @@ import {
 } from '../lib/jobVerdict.js';
 import { getErrorAdvice } from '../lib/jobErrorAdvice.js';
 import { extractJobPayload, payloadEntries } from '../lib/jobPayload.js';
+import { formatPayloadKeyLabel, readStoredPayloadKeyLabels } from '../lib/payloadKeyLabels.js';
 import { JobVerdictBand } from '../components/JobVerdict.js';
 import { ReprintDialog } from '../components/ReprintDialog.js';
 import {
@@ -769,6 +770,7 @@ export function JobConfigurationPanel({ job, t, copied, onCopy }: JobConfigurati
   const sandboxRecipe = buildSandboxRecipe(job);
   const incomingEntries = payloadEntries(job);
   const incomingPayloadObject = extractJobPayload(job);
+  const payloadKeyLabels = readStoredPayloadKeyLabels();
 
   return (
     <Panel title={t('page.jobDetail.printConfiguration')}>
@@ -865,7 +867,12 @@ export function JobConfigurationPanel({ job, t, copied, onCopy }: JobConfigurati
                 <Text weight="semibold">{t('page.jobQueue.incomingPayloadTitle')}</Text>
                 <CardDetail>
                   {incomingEntries.map((entry) => (
-                    <CardDetailItem key={entry.key} label={entry.key}>
+                    <CardDetailItem
+                      key={entry.key}
+                      label={formatPayloadKeyLabel(entry.key, payloadKeyLabels, {
+                        includeRawKey: true,
+                      })}
+                    >
                       <Mono wrap>{entry.value}</Mono>
                     </CardDetailItem>
                   ))}

@@ -11,6 +11,7 @@
 import { Button, Checkbox, Dialog, FormField, Mono, Select, Stack, Text } from '../../components/ui/index.js';
 import { useLocale } from '../../i18n/index.js';
 import { formatMessage } from '../../lib/formatMessage.js';
+import { findPayloadKeyLabel, type PayloadKeyLabels } from '../../lib/payloadKeyLabels.js';
 import {
   CINEMA_MAX_FIELDS,
   CINEMA_PANELS,
@@ -27,6 +28,8 @@ export interface CinemaDisplayDialogProps {
   fields: readonly string[];
   /** Keys the current scope carries, selected ones first. */
   fieldChoices: readonly CinemaFieldOption[];
+  /** Operator-defined display labels (e.g. Thai names) for incoming keys. */
+  keyLabels?: PayloadKeyLabels;
   showReference: boolean;
   onShowReferenceChange: (next: boolean) => void;
   labelWidth: CinemaLabelWidth;
@@ -50,6 +53,7 @@ export function CinemaDisplayDialog({
   onClose,
   fields,
   fieldChoices,
+  keyLabels,
   showReference,
   onShowReferenceChange,
   labelWidth,
@@ -96,13 +100,25 @@ export function CinemaDisplayDialog({
           <Stack gap="xs">
             {fieldChoices.map((option) => {
               const checked = fields.includes(option.key);
+              const customLabel = findPayloadKeyLabel(option.key, keyLabels);
               return (
                 <Checkbox
                   key={option.key}
                   checked={checked}
                   disabled={!checked && fields.length >= maxFields}
                   onChange={() => onToggleField(option.key)}
-                  label={<Mono size="label">{option.key}</Mono>}
+                  label={
+                    customLabel ? (
+                      <span>
+                        {customLabel}{' '}
+                        <Mono size="label" tone="muted">
+                          ({option.key})
+                        </Mono>
+                      </span>
+                    ) : (
+                      <Mono size="label">{option.key}</Mono>
+                    )
+                  }
                   description={
                     option.count === 0
                       ? t('control.cinema.fieldsMissing')

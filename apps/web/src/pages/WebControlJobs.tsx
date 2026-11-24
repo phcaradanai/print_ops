@@ -58,6 +58,16 @@ import {
   type JobTableColumn,
 } from '../lib/jobColumns.js';
 import {
+  PAYLOAD_KEY_LABELS_STORAGE_KEY,
+  formatPayloadKeyLabel,
+  mergeAvailablePayloadKeys,
+  normalizePayloadKeyLabels,
+  readStoredPayloadKeyLabels,
+  resolvePayloadValueForKey,
+  writeStoredPayloadKeyLabels,
+  type PayloadKeyLabels,
+} from '../lib/payloadKeyLabels.js';
+import {
   Alert,
   Button,
   Checkbox,
@@ -92,6 +102,7 @@ import { CinemaBoard } from '../features/cinema/CinemaBoard.js';
 import { CinemaDisplayDialog } from '../features/cinema/CinemaDisplayDialog.js';
 import { JobColumnsDialog } from '../features/job-list/JobColumnsDialog.js';
 import { JobDetailDrawer } from '../features/job-list/JobDetailDrawer.js';
+import { PayloadKeyLabelsDialog } from '../features/job-list/PayloadKeyLabelsDialog.js';
 import {
   JobPaperPreviewDialog,
   type JobPaperPreviewData,
@@ -316,6 +327,10 @@ export default function WebControlJobs() {
    * it lives in localStorage, not the URL - it is presentation, not a filter.
    */
   const [jobColumns, setJobColumns] = useState<string[]>(() => readStoredJobColumns());
+  const [payloadKeyLabels, setPayloadKeyLabels] = useState<PayloadKeyLabels>(() =>
+    readStoredPayloadKeyLabels(),
+  );
+  const [keyLabelsOpen, setKeyLabelsOpen] = useState(false);
   /**
    * Per-column pixel widths, keyed by column id. Deliberately not persisted:
    * widths are a live arrangement, not a saved preference.
@@ -382,6 +397,11 @@ export default function WebControlJobs() {
   }, [devices, isAllStations, selectedDevice]);
 
   const availablePayloadKeys = useMemo(() => collectPayloadKeys(scopeJobs), [scopeJobs]);
+  const filterablePayloadKeys = useMemo(
+    () => mergeAvailablePayloadKeys(availablePayloadKeys, payloadKeyLabels),
+    [availablePayloadKeys, payloadKeyLabels],
+  );
+  const detectedIncomingChoices = useMemo(() => describeCinemaFields(scopeJobs), [scopeJobs]);
 
   /**
    * The cinema board lists stations by display name, same rule as the selector,
@@ -408,14 +428,21 @@ export default function WebControlJobs() {
    * change can still be removed.
    */
   const cinemaFieldChoices = useMemo(() => {
-    const described = describeCinemaFields(scopeJobs);
-    const byKey = new Map(described.map((option) => [option.key, option]));
-    const selected = cinemaFields.map(
-      (key) => byKey.get(key) ?? { key, count: 0, sample: '' },
+    const byKey = new Map(
+      detectedIncomingChoices.map((option) => [option.key.toLocaleLowerCase(), option]),
     );
-    const rest = described.filter((option) => !cinemaFields.includes(option.key));
-    return [...selected, ...rest];
-  }, [scopeJobs, cinemaFields]);
+    const selected = cinemaFields.map(
+      (key) => byKey.get(key.toLocaleLowerCase()) ?? { key, count: 0, sample: '' },
+    );
+    const seen = new Set(selected.map((option) => option.key.toLocaleLowerCase()));
+    const rest = detectedIncomingChoices.filter(
+      (option) => !seen.has(option.key.toLocaleLowerCase()),
+    );
+    const mappedOnly = Object.keys(payloadKeyLabels)
+      .filter((key) => !seen.has(key.toLocaleLowerCase()) && !byKey.has(key.toLocaleLowerCase()))
+      .map((key) => ({ key, count: 0, sample: '' }));
+    return [...selected, ...rest, ...mappedOnly];
+  }, [detectedIncomingChoices, cinemaFields, payloadKeyLabels]);
 
   /**
    * Incoming payload keys offered as table columns. Selected keys stay first (and
@@ -423,15 +450,22 @@ export default function WebControlJobs() {
    * always be removed.
    */
   const incomingColumnChoices = useMemo(() => {
-    const described = describeCinemaFields(scopeJobs);
     const chosen = jobColumns.filter((id) => isPayloadColumnId(id)).map(payloadColumnKey);
-    const byKey = new Map(described.map((option) => [option.key, option]));
-    const selected = chosen.map(
-      (key) => byKey.get(key) ?? { key, count: 0, sample: '' },
+    const byKey = new Map(
+      detectedIncomingChoices.map((option) => [option.key.toLocaleLowerCase(), option]),
     );
-    const rest = described.filter((option) => !chosen.includes(option.key));
-    return [...selected, ...rest];
-  }, [scopeJobs, jobColumns]);
+    const selected = chosen.map(
+      (key) => byKey.get(key.toLocaleLowerCase()) ?? { key, count: 0, sample: '' },
+    );
+    const seen = new Set(selected.map((option) => option.key.toLocaleLowerCase()));
+    const rest = detectedIncomingChoices.filter(
+      (option) => !seen.has(option.key.toLocaleLowerCase()),
+    );
+    const mappedOnly = Object.keys(payloadKeyLabels)
+      .filter((key) => !seen.has(key.toLocaleLowerCase()) && !byKey.has(key.toLocaleLowerCase()))
+      .map((key) => ({ key, count: 0, sample: '' }));
+    return [...selected, ...rest, ...mappedOnly];
+  }, [detectedIncomingChoices, jobColumns, payloadKeyLabels]);
 
   /**
    * Base set: station, search, dates and payload filters, with the status
@@ -448,6 +482,7 @@ export default function WebControlJobs() {
         dateTo,
         keyFilters,
         searchTechnical,
+        keyLabels: payloadKeyLabels,
       })
         .filteredJobs.filter((job) => {
           if (outcomeFilter === 'ALL') return true;
@@ -464,6 +499,7 @@ export default function WebControlJobs() {
       searchTechnical,
       statusFilter,
       outcomeFilter,
+      payloadKeyLabels,
     ],
   );
 
@@ -607,8 +643,19 @@ export default function WebControlJobs() {
         dateTo,
         keyFilters: keyFilters.filter((filter) => filter.key !== pendingKey),
         searchTechnical,
+        keyLabels: payloadKeyLabels,
       }).filteredJobs,
-    [scopeJobs, jobSearch, datePreset, dateFrom, dateTo, keyFilters, pendingKey],
+    [
+      scopeJobs,
+      jobSearch,
+      datePreset,
+      dateFrom,
+      dateTo,
+      keyFilters,
+      pendingKey,
+      searchTechnical,
+      payloadKeyLabels,
+    ],
   );
 
   const suggestedPayloadValueCounts = useMemo(
@@ -774,13 +821,31 @@ export default function WebControlJobs() {
     if (jobSearch.trim() === '') return hints;
     for (const job of sortedVisibleJobs) {
       const hidden = hiddenSearchMatches(
-        describeJobSearchMatches(job, jobSearch, { includeTechnical: searchTechnical }),
+        describeJobSearchMatches(job, jobSearch, {
+          includeTechnical: searchTechnical,
+          keyLabels: payloadKeyLabels,
+        }),
         visibleColumnIdSet,
       );
       if (hidden.length > 0) hints.set(job.id, hidden);
     }
     return hints;
-  }, [sortedVisibleJobs, jobSearch, visibleColumnIdSet, searchTechnical]);
+  }, [sortedVisibleJobs, jobSearch, visibleColumnIdSet, searchTechnical, payloadKeyLabels]);
+
+  const updatePayloadKeyLabels = useCallback((next: PayloadKeyLabels) => {
+    const normalized = normalizePayloadKeyLabels(next);
+    setPayloadKeyLabels(normalized);
+    writeStoredPayloadKeyLabels(normalized);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== PAYLOAD_KEY_LABELS_STORAGE_KEY) return;
+      setPayloadKeyLabels(readStoredPayloadKeyLabels());
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   /**
    * Batch reprint needs `job:retry`, in any scope. A job carries its own
@@ -1216,14 +1281,16 @@ export default function WebControlJobs() {
       { value: 'printer', label: t('control.jobs.groupPrinter') },
       { value: 'source', label: t('control.jobs.groupSource') },
     ];
-    for (const key of availablePayloadKeys) {
+    for (const key of filterablePayloadKeys) {
       options.push({
         value: `key:${key}`,
-        label: formatMsg(t('control.jobs.groupKeyPrefix'), { key }),
+        label: formatMsg(t('control.jobs.groupKeyPrefix'), {
+          key: formatPayloadKeyLabel(key, payloadKeyLabels, { includeRawKey: true }),
+        }),
       });
     }
     return options;
-  }, [availablePayloadKeys, t]);
+  }, [filterablePayloadKeys, payloadKeyLabels, t]);
 
   const groupByLabel = groupOptions.find((option) => option.value === groupBy)?.label ?? '';
 
@@ -1261,8 +1328,16 @@ export default function WebControlJobs() {
   const keyConditions = keyFilters.map((filter) => ({
     key: filter.key,
     value: filter.value,
-    label: formatMsg(t('control.jobs.filterKey'), { key: filter.key, value: filter.value }),
+    label: formatMsg(t('control.jobs.filterKey'), {
+      key: formatPayloadKeyLabel(filter.key, payloadKeyLabels),
+      value: filter.value,
+    }),
   }));
+  const mappedKeyCount = Object.keys(payloadKeyLabels).length;
+  const keyLabelsButtonLabel =
+    mappedKeyCount > 0
+      ? formatMsg(t('control.jobs.keyLabelsButtonWithCount'), { count: mappedKeyCount })
+      : t('control.jobs.keyLabelsButton');
   /**
    * Excluding the technical fields changes what a search means, so it is a
    * condition like any other: visible while it is on, removable in one click.
@@ -1405,9 +1480,13 @@ export default function WebControlJobs() {
     const value = shorten(match.value);
     switch (match.field) {
       case 'incoming-key':
-        return `${t('control.jobs.detailIncomingData')} · ${match.key ?? ''}`;
+        return `${t('control.jobs.detailIncomingData')} · ${
+          match.key ? formatPayloadKeyLabel(match.key, payloadKeyLabels) : ''
+        }`;
       case 'incoming-value':
-        return `${t('control.jobs.detailIncomingData')} · ${match.key ?? ''} = ${value}`;
+        return `${t('control.jobs.detailIncomingData')} · ${
+          match.key ? formatPayloadKeyLabel(match.key, payloadKeyLabels) : ''
+        } = ${value}`;
       case 'technical':
         return t('control.jobs.detailTechnical');
       case 'reference':
@@ -1456,10 +1535,7 @@ export default function WebControlJobs() {
   const renderJobCell = (job: ControlSyncedJobItem, column: JobTableView): ReactNode => {
     if (column.kind === 'payload') {
       const payload = extractJobPayload(job);
-      const lower = column.key.toLocaleLowerCase();
-      const value =
-        payload[column.key] ??
-        Object.entries(payload).find(([key]) => key.toLocaleLowerCase() === lower)?.[1];
+      const value = resolvePayloadValueForKey(payload, column.key);
       return value ? (
         <Mono size="label" wrap className="wcj-payload-cell" title={value}>
           {value}
@@ -1590,10 +1666,15 @@ export default function WebControlJobs() {
     () =>
       visibleColumns.map((column) =>
         column.kind === 'payload'
-          ? { id: column.id, kind: 'payload' as const, key: column.key, label: column.key }
+          ? {
+              id: column.id,
+              kind: 'payload' as const,
+              key: column.key,
+              label: formatPayloadKeyLabel(column.key, payloadKeyLabels),
+            }
           : { id: column.id, kind: 'builtin' as const, label: jobColumnLabel(column.id) },
       ),
-    [visibleColumns],
+    [visibleColumns, payloadKeyLabels, t],
   );
 
   const resizer: JobTableResizer = {
@@ -1934,7 +2015,7 @@ export default function WebControlJobs() {
                         onChange={(event) => setSearchTechnical(event.target.checked)}
                       />
 
-                      {availablePayloadKeys.length > 0 && (
+                      {filterablePayloadKeys.length > 0 && (
                         <Grid columns={3} gap="md">
                           <FormField label={t('control.jobs.keyFilterKeyLabel')}>
                             {(control) => (
@@ -1947,9 +2028,11 @@ export default function WebControlJobs() {
                                 }}
                               >
                                 <option value="">{t('control.jobs.keyFilterKeyPlaceholder')}</option>
-                                {availablePayloadKeys.map((key) => (
+                                {filterablePayloadKeys.map((key) => (
                                   <option key={key} value={key}>
-                                    {key}
+                                    {formatPayloadKeyLabel(key, payloadKeyLabels, {
+                                      includeRawKey: true,
+                                    })}
                                   </option>
                                 ))}
                               </Select>
@@ -2004,8 +2087,8 @@ export default function WebControlJobs() {
                         </Grid>
                       )}
 
-                      {availablePayloadKeys.length > 0 && (
-                        <Inline gap="sm">
+                      <Inline gap="sm">
+                        {filterablePayloadKeys.length > 0 && (
                           <Button
                             variant="secondary"
                             disabled={!pendingKey || !pendingValue.trim()}
@@ -2013,8 +2096,11 @@ export default function WebControlJobs() {
                           >
                             {t('control.jobs.addKeyFilter')}
                           </Button>
-                        </Inline>
-                      )}
+                        )}
+                        <Button variant="secondary" onClick={() => setKeyLabelsOpen(true)}>
+                          {keyLabelsButtonLabel}
+                        </Button>
+                      </Inline>
                     </Stack>
                   </Panel>
                 )}
@@ -2256,6 +2342,7 @@ export default function WebControlJobs() {
         stationName={drawerJob ? stationNameFor(drawerJob.deviceId) : ''}
         canReprint={canReprint}
         reviewBusy={drawerJob !== null && reviewBusyJobId === drawerJob.id}
+        keyLabels={payloadKeyLabels}
         onClose={() => setDrawerJobId(null)}
         onPreviewPaper={(job) => {
           setDrawerJobId(null);
@@ -2367,8 +2454,21 @@ export default function WebControlJobs() {
         onClose={() => setColumnsOpen(false)}
         columns={jobColumns}
         incomingChoices={incomingColumnChoices}
+        keyLabels={payloadKeyLabels}
+        onManageKeyLabels={() => {
+          setColumnsOpen(false);
+          setKeyLabelsOpen(true);
+        }}
         onToggle={toggleJobColumn}
         onReset={() => updateJobColumns([...DEFAULT_JOB_COLUMNS])}
+      />
+
+      <PayloadKeyLabelsDialog
+        open={keyLabelsOpen}
+        onClose={() => setKeyLabelsOpen(false)}
+        labels={payloadKeyLabels}
+        incomingChoices={detectedIncomingChoices}
+        onSave={updatePayloadKeyLabels}
       />
 
       <CinemaDisplayDialog
@@ -2376,6 +2476,7 @@ export default function WebControlJobs() {
         onClose={() => setFieldsOpen(false)}
         fields={cinemaFields}
         fieldChoices={cinemaFieldChoices}
+        keyLabels={payloadKeyLabels}
         showReference={cinemaShowReference}
         onShowReferenceChange={setCinemaShowReference}
         labelWidth={cinemaLabelWidth}

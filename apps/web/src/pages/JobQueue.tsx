@@ -55,6 +55,16 @@ import {
   type JobColumnId,
 } from '../lib/jobColumns.js';
 import {
+  PAYLOAD_KEY_LABELS_STORAGE_KEY,
+  formatPayloadKeyLabel,
+  mergeAvailablePayloadKeys,
+  normalizePayloadKeyLabels,
+  readStoredPayloadKeyLabels,
+  resolvePayloadValueForKey,
+  writeStoredPayloadKeyLabels,
+  type PayloadKeyLabels,
+} from '../lib/payloadKeyLabels.js';
+import {
   Alert,
   Button,
   CardDetail,
@@ -96,6 +106,7 @@ import {
 } from '../features/cinema/cinemaModel.js';
 import { JobColumnsDialog } from '../features/job-list/JobColumnsDialog.js';
 import { JobDetailDrawer } from '../features/job-list/JobDetailDrawer.js';
+import { PayloadKeyLabelsDialog } from '../features/job-list/PayloadKeyLabelsDialog.js';
 import {
   JobPaperPreviewDialog,
   type JobPaperPreviewData,
@@ -229,6 +240,10 @@ export default function JobQueue() {
   // ---- list presentation ----------------------------------------------------
   const [jobColumns, setJobColumns] = useState<string[]>(() => readStoredJobColumns());
   const [columnsOpen, setColumnsOpen] = useState(false);
+  const [payloadKeyLabels, setPayloadKeyLabels] = useState<PayloadKeyLabels>(() =>
+    readStoredPayloadKeyLabels(),
+  );
+  const [keyLabelsOpen, setKeyLabelsOpen] = useState(false);
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
   const resizeRef = useRef<{
     id: string;
@@ -295,24 +310,39 @@ export default function JobQueue() {
   );
 
   const availablePayloadKeys = useMemo(() => collectPayloadKeys(jobs), [jobs]);
+  const filterablePayloadKeys = useMemo(
+    () => mergeAvailablePayloadKeys(availablePayloadKeys, payloadKeyLabels),
+    [availablePayloadKeys, payloadKeyLabels],
+  );
+  const detectedIncomingChoices = useMemo(() => describeCinemaFields(cinemaJobs), [cinemaJobs]);
 
   /** The incoming keys the scope carries, with the chosen ones first. */
   const cinemaFieldChoices = useMemo(() => {
-    const described = describeCinemaFields(cinemaJobs);
-    const byKey = new Map(described.map((option) => [option.key, option]));
-    const selected = cinemaFields.map((key) => byKey.get(key) ?? { key, count: 0, sample: '' });
-    const rest = described.filter((option) => !cinemaFields.includes(option.key));
-    return [...selected, ...rest];
-  }, [cinemaJobs, cinemaFields]);
+    const byKey = new Map(detectedIncomingChoices.map((option) => [option.key.toLocaleLowerCase(), option]));
+    const selected = cinemaFields.map(
+      (key) => byKey.get(key.toLocaleLowerCase()) ?? { key, count: 0, sample: '' },
+    );
+    const seen = new Set(selected.map((option) => option.key.toLocaleLowerCase()));
+    const rest = detectedIncomingChoices.filter((option) => !seen.has(option.key.toLocaleLowerCase()));
+    const mappedOnly = Object.keys(payloadKeyLabels)
+      .filter((key) => !seen.has(key.toLocaleLowerCase()) && !byKey.has(key.toLocaleLowerCase()))
+      .map((key) => ({ key, count: 0, sample: '' }));
+    return [...selected, ...rest, ...mappedOnly];
+  }, [detectedIncomingChoices, cinemaFields, payloadKeyLabels]);
 
   const incomingColumnChoices = useMemo(() => {
-    const described = describeCinemaFields(cinemaJobs);
     const chosen = jobColumns.filter((id) => isPayloadColumnId(id)).map(payloadColumnKey);
-    const byKey = new Map(described.map((option) => [option.key, option]));
-    const selected = chosen.map((key) => byKey.get(key) ?? { key, count: 0, sample: '' });
-    const rest = described.filter((option) => !chosen.includes(option.key));
-    return [...selected, ...rest];
-  }, [cinemaJobs, jobColumns]);
+    const byKey = new Map(detectedIncomingChoices.map((option) => [option.key.toLocaleLowerCase(), option]));
+    const selected = chosen.map(
+      (key) => byKey.get(key.toLocaleLowerCase()) ?? { key, count: 0, sample: '' },
+    );
+    const seen = new Set(selected.map((option) => option.key.toLocaleLowerCase()));
+    const rest = detectedIncomingChoices.filter((option) => !seen.has(option.key.toLocaleLowerCase()));
+    const mappedOnly = Object.keys(payloadKeyLabels)
+      .filter((key) => !seen.has(key.toLocaleLowerCase()) && !byKey.has(key.toLocaleLowerCase()))
+      .map((key) => ({ key, count: 0, sample: '' }));
+    return [...selected, ...rest, ...mappedOnly];
+  }, [detectedIncomingChoices, jobColumns, payloadKeyLabels]);
 
   // ---- filter pipeline ------------------------------------------------------
   // Search, `key = value`, dates and grouping are the shared pipeline, so these
@@ -329,8 +359,19 @@ export default function JobQueue() {
         dateTo,
         keyFilters,
         searchTechnical,
+        keyLabels: payloadKeyLabels,
       }).filteredJobs,
-    [jobs, jobSearch, datePreset, dateFrom, dateTo, keyFilters, searchTechnical, statusFilter],
+    [
+      jobs,
+      jobSearch,
+      datePreset,
+      dateFrom,
+      dateTo,
+      keyFilters,
+      searchTechnical,
+      statusFilter,
+      payloadKeyLabels,
+    ],
   );
 
   const counts = useMemo(() => countStatusBuckets(baseJobs), [baseJobs]);
@@ -387,8 +428,19 @@ export default function JobQueue() {
         dateTo,
         keyFilters: keyFilters.filter((filter) => filter.key !== pendingKey),
         searchTechnical,
+        keyLabels: payloadKeyLabels,
       }).filteredJobs,
-    [jobs, jobSearch, datePreset, dateFrom, dateTo, keyFilters, pendingKey, searchTechnical],
+    [
+      jobs,
+      jobSearch,
+      datePreset,
+      dateFrom,
+      dateTo,
+      keyFilters,
+      pendingKey,
+      searchTechnical,
+      payloadKeyLabels,
+    ],
   );
 
   const suggestedPayloadValueCounts = useMemo(
@@ -451,13 +503,31 @@ export default function JobQueue() {
     if (jobSearch.trim() === '') return hints;
     for (const job of sortedVisibleJobs) {
       const hidden = hiddenSearchMatches(
-        describeJobSearchMatches(job, jobSearch, { includeTechnical: searchTechnical }),
+        describeJobSearchMatches(job, jobSearch, {
+          includeTechnical: searchTechnical,
+          keyLabels: payloadKeyLabels,
+        }),
         visibleColumnIdSet,
       );
       if (hidden.length > 0) hints.set(job.id, hidden);
     }
     return hints;
-  }, [sortedVisibleJobs, jobSearch, visibleColumnIdSet, searchTechnical]);
+  }, [sortedVisibleJobs, jobSearch, visibleColumnIdSet, searchTechnical, payloadKeyLabels]);
+
+  const updatePayloadKeyLabels = useCallback((next: PayloadKeyLabels) => {
+    const normalized = normalizePayloadKeyLabels(next);
+    setPayloadKeyLabels(normalized);
+    writeStoredPayloadKeyLabels(normalized);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== PAYLOAD_KEY_LABELS_STORAGE_KEY) return;
+      setPayloadKeyLabels(readStoredPayloadKeyLabels());
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   const updateJobColumns = useCallback((next: string[]) => {
     const normalized = normalizeJobColumns(next).filter(
@@ -843,14 +913,16 @@ export default function JobQueue() {
       { value: 'printer', label: t('control.jobs.groupPrinter') },
       { value: 'source', label: t('control.jobs.groupSource') },
     ];
-    for (const key of availablePayloadKeys) {
+    for (const key of filterablePayloadKeys) {
       options.push({
         value: `key:${key}`,
-        label: formatMsg(t('control.jobs.groupKeyPrefix'), { key }),
+        label: formatMsg(t('control.jobs.groupKeyPrefix'), {
+          key: formatPayloadKeyLabel(key, payloadKeyLabels, { includeRawKey: true }),
+        }),
       });
     }
     return options;
-  }, [availablePayloadKeys, t]);
+  }, [filterablePayloadKeys, payloadKeyLabels, t]);
 
   const groupByLabel = groupOptions.find((option) => option.value === groupBy)?.label ?? '';
   const hasCustomDate = dateFrom !== '' || dateTo !== '';
@@ -895,8 +967,16 @@ export default function JobQueue() {
   const keyConditions = keyFilters.map((filter) => ({
     key: filter.key,
     value: filter.value,
-    label: formatMsg(t('control.jobs.filterKey'), { key: filter.key, value: filter.value }),
+    label: formatMsg(t('control.jobs.filterKey'), {
+      key: formatPayloadKeyLabel(filter.key, payloadKeyLabels),
+      value: filter.value,
+    }),
   }));
+  const mappedKeyCount = Object.keys(payloadKeyLabels).length;
+  const keyLabelsButtonLabel =
+    mappedKeyCount > 0
+      ? formatMsg(t('control.jobs.keyLabelsButtonWithCount'), { count: mappedKeyCount })
+      : t('control.jobs.keyLabelsButton');
   const hasActiveConditions = Boolean(
     searchCondition ||
       bucketCondition ||
@@ -959,9 +1039,13 @@ export default function JobQueue() {
     const value = shorten(match.value);
     switch (match.field) {
       case 'incoming-key':
-        return `${t('control.jobs.detailIncomingData')} · ${match.key ?? ''}`;
+        return `${t('control.jobs.detailIncomingData')} · ${
+          match.key ? formatPayloadKeyLabel(match.key, payloadKeyLabels) : ''
+        }`;
       case 'incoming-value':
-        return `${t('control.jobs.detailIncomingData')} · ${match.key ?? ''} = ${value}`;
+        return `${t('control.jobs.detailIncomingData')} · ${
+          match.key ? formatPayloadKeyLabel(match.key, payloadKeyLabels) : ''
+        } = ${value}`;
       case 'technical':
         return t('control.jobs.detailTechnical');
       case 'reference':
@@ -1007,10 +1091,7 @@ export default function JobQueue() {
   const renderJobCell = (job: Job, column: JobTableView): ReactNode => {
     if (column.kind === 'payload') {
       const payload = extractJobPayload(job);
-      const lower = column.key.toLocaleLowerCase();
-      const value =
-        payload[column.key] ??
-        Object.entries(payload).find(([key]) => key.toLocaleLowerCase() === lower)?.[1];
+      const value = resolvePayloadValueForKey(payload, column.key);
       return value ? (
         <Mono size="label" wrap className="wcj-payload-cell" title={value}>
           {value}
@@ -1106,16 +1187,21 @@ export default function JobQueue() {
   const hasCustomWidths = Object.keys(columnWidths).length > 0;
   const tableClassName = `wcj-jobs-table${hasCustomWidths ? ' wcj-jobs-table--fixed' : ''}`;
 
-  // `t` is a dependency because every label is localized: without it a locale
-  // switch would keep the previous language in the table head.
+  // `t` and `payloadKeyLabels` are dependencies because every label is localized
+  // or operator-mapped: without them a change would keep stale table headers.
   const columnViews = useMemo<JobTableView[]>(
     () =>
       visibleColumns.map((column) =>
         column.kind === 'payload'
-          ? { id: column.id, kind: 'payload' as const, key: column.key, label: column.key }
+          ? {
+              id: column.id,
+              kind: 'payload' as const,
+              key: column.key,
+              label: formatPayloadKeyLabel(column.key, payloadKeyLabels),
+            }
           : { id: column.id, kind: 'builtin' as const, label: jobColumnLabel(column.id) },
       ),
-    [visibleColumns, t],
+    [visibleColumns, payloadKeyLabels, t],
   );
 
   const resizer: JobTableResizer = {
@@ -1375,86 +1461,90 @@ export default function JobQueue() {
                     onChange={(event) => setSearchTechnical(event.target.checked)}
                   />
 
-                  {availablePayloadKeys.length > 0 && (
-                    <>
-                      <Grid columns={3} gap="md">
-                        <FormField label={t('control.jobs.keyFilterKeyLabel')}>
-                          {(control) => (
-                            <Select
-                              {...control}
-                              value={pendingKey}
-                              onChange={(event) => {
-                                setPendingKey(event.target.value);
-                                setPendingValue('');
-                              }}
-                            >
-                              <option value="">{t('control.jobs.keyFilterKeyPlaceholder')}</option>
-                              {availablePayloadKeys.map((key) => (
-                                <option key={key} value={key}>
-                                  {key}
-                                </option>
-                              ))}
-                            </Select>
-                          )}
-                        </FormField>
-                        <FormField label={t('control.jobs.keyFilterValueLabel')}>
-                          {(control) => (
-                            <Select
-                              {...control}
-                              value=""
-                              disabled={!pendingKey || suggestedPayloadValueCounts.length === 0}
-                              onChange={(event) => handlePickPayloadValue(event.target.value)}
-                            >
-                              <option value="">
-                                {formatMsg(t('control.jobs.keyFilterPickValuePlaceholder'), {
-                                  count: suggestedPayloadValueCounts.length,
-                                })}
+                  {filterablePayloadKeys.length > 0 && (
+                    <Grid columns={3} gap="md">
+                      <FormField label={t('control.jobs.keyFilterKeyLabel')}>
+                        {(control) => (
+                          <Select
+                            {...control}
+                            value={pendingKey}
+                            onChange={(event) => {
+                              setPendingKey(event.target.value);
+                              setPendingValue('');
+                            }}
+                          >
+                            <option value="">{t('control.jobs.keyFilterKeyPlaceholder')}</option>
+                            {filterablePayloadKeys.map((key) => (
+                              <option key={key} value={key}>
+                                {formatPayloadKeyLabel(key, payloadKeyLabels, { includeRawKey: true })}
                               </option>
+                            ))}
+                          </Select>
+                        )}
+                      </FormField>
+                      <FormField label={t('control.jobs.keyFilterValueLabel')}>
+                        {(control) => (
+                          <Select
+                            {...control}
+                            value=""
+                            disabled={!pendingKey || suggestedPayloadValueCounts.length === 0}
+                            onChange={(event) => handlePickPayloadValue(event.target.value)}
+                          >
+                            <option value="">
+                              {formatMsg(t('control.jobs.keyFilterPickValuePlaceholder'), {
+                                count: suggestedPayloadValueCounts.length,
+                              })}
+                            </option>
+                            {suggestedPayloadValueCounts.map((entry) => (
+                              <option key={entry.value} value={entry.value}>
+                                {entry.value} ({entry.count})
+                              </option>
+                            ))}
+                          </Select>
+                        )}
+                      </FormField>
+                      <FormField label={t('control.jobs.keyFilterValueLabel')}>
+                        {(control) => (
+                          <>
+                            <Input
+                              {...control}
+                              list={valueListId}
+                              placeholder={t('control.jobs.keyFilterValuePlaceholder')}
+                              value={pendingValue}
+                              disabled={!pendingKey}
+                              onChange={(event) => setPendingValue(event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') {
+                                  event.preventDefault();
+                                  handleAddKeyFilter();
+                                }
+                              }}
+                            />
+                            <datalist id={valueListId}>
                               {suggestedPayloadValueCounts.map((entry) => (
-                                <option key={entry.value} value={entry.value}>
-                                  {entry.value} ({entry.count})
-                                </option>
+                                <option key={entry.value} value={entry.value} />
                               ))}
-                            </Select>
-                          )}
-                        </FormField>
-                        <FormField label={t('control.jobs.keyFilterValueLabel')}>
-                          {(control) => (
-                            <>
-                              <Input
-                                {...control}
-                                list={valueListId}
-                                placeholder={t('control.jobs.keyFilterValuePlaceholder')}
-                                value={pendingValue}
-                                disabled={!pendingKey}
-                                onChange={(event) => setPendingValue(event.target.value)}
-                                onKeyDown={(event) => {
-                                  if (event.key === 'Enter') {
-                                    event.preventDefault();
-                                    handleAddKeyFilter();
-                                  }
-                                }}
-                              />
-                              <datalist id={valueListId}>
-                                {suggestedPayloadValueCounts.map((entry) => (
-                                  <option key={entry.value} value={entry.value} />
-                                ))}
-                              </datalist>
-                            </>
-                          )}
-                        </FormField>
-                      </Grid>
-                      <Inline gap="sm">
-                        <Button
-                          variant="secondary"
-                          disabled={!pendingKey || !pendingValue.trim()}
-                          onClick={handleAddKeyFilter}
-                        >
-                          {t('control.jobs.addKeyFilter')}
-                        </Button>
-                      </Inline>
-                    </>
+                            </datalist>
+                          </>
+                        )}
+                      </FormField>
+                    </Grid>
                   )}
+
+                  <Inline gap="sm">
+                    {filterablePayloadKeys.length > 0 && (
+                      <Button
+                        variant="secondary"
+                        disabled={!pendingKey || !pendingValue.trim()}
+                        onClick={handleAddKeyFilter}
+                      >
+                        {t('control.jobs.addKeyFilter')}
+                      </Button>
+                    )}
+                    <Button variant="secondary" onClick={() => setKeyLabelsOpen(true)}>
+                      {keyLabelsButtonLabel}
+                    </Button>
+                  </Inline>
                 </Stack>
               </Panel>
             )}
@@ -1614,6 +1704,7 @@ export default function JobQueue() {
         job={drawerJob}
         canReprint={canReprint}
         canReview={false}
+        keyLabels={payloadKeyLabels}
         onClose={() => setDrawerJobId(null)}
         onPreviewPaper={(job) => {
           setDrawerJobId(null);
@@ -1809,8 +1900,21 @@ export default function JobQueue() {
         columns={jobColumns}
         options={STATION_COLUMN_OPTIONS}
         incomingChoices={incomingColumnChoices}
+        keyLabels={payloadKeyLabels}
+        onManageKeyLabels={() => {
+          setColumnsOpen(false);
+          setKeyLabelsOpen(true);
+        }}
         onToggle={toggleJobColumn}
         onReset={() => updateJobColumns([...DEFAULT_JOB_COLUMNS])}
+      />
+
+      <PayloadKeyLabelsDialog
+        open={keyLabelsOpen}
+        onClose={() => setKeyLabelsOpen(false)}
+        labels={payloadKeyLabels}
+        incomingChoices={detectedIncomingChoices}
+        onSave={updatePayloadKeyLabels}
       />
 
       <CinemaDisplayDialog
@@ -1818,6 +1922,7 @@ export default function JobQueue() {
         onClose={() => setFieldsOpen(false)}
         fields={cinemaFields}
         fieldChoices={cinemaFieldChoices}
+        keyLabels={payloadKeyLabels}
         showReference={cinemaShowReference}
         onShowReferenceChange={setCinemaShowReference}
         labelWidth={cinemaLabelWidth}

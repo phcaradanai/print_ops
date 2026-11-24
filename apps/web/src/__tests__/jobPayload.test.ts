@@ -252,4 +252,103 @@ describe('jobPayload utilities', () => {
     });
     expect(filteredByKeyFilters.filteredJobs.map((j) => j.id)).toEqual(['rx_1']);
   });
+
+  it('supports Thai keys, Thai values, and operator-mapped Thai labels across search, key filters, and grouping', () => {
+    const thaiJobs: FilterableJob[] = [
+      {
+        id: 'th_1',
+        status: 'SUCCESS',
+        printerId: 'p1',
+        payload: {
+          drug_name: 'พาราเซตามอล 500 มก.',
+          hn: 'HN-101',
+          ชื่อแผนก: 'ผู้ป่วยนอก',
+        },
+        createdAt: '2026-11-17T08:00:00.000Z',
+      },
+      {
+        id: 'th_2',
+        status: 'SUCCESS',
+        printerId: 'p1',
+        payload: {
+          rx: { drug_name: 'อะม็อกซีซิลลิน 500 มก.' },
+          hn: 'HN-102',
+          ชื่อแผนก: 'ห้องยาใน',
+        },
+        createdAt: '2026-11-17T08:05:00.000Z',
+      },
+    ];
+    const keyLabels = {
+      drug_name: 'ชื่อยาภาษาไทย',
+      hn: 'รหัส ผู้ป่วย',
+    };
+
+    // Parse Thai key = Thai value directly
+    expect(parseJobSearchQuery('ชื่อยาภาษาไทย = พาราเซตามอล 500 มก.', keyLabels)).toEqual({
+      keyQueries: [{ key: 'ชื่อยาภาษาไทย', value: 'พาราเซตามอล 500 มก.', exact: false }],
+      textTerms: [],
+    });
+
+    // Parse multi-word mapped Thai label on LHS
+    expect(parseJobSearchQuery('รหัส ผู้ป่วย = HN-102', keyLabels)).toEqual({
+      keyQueries: [{ key: 'รหัส ผู้ป่วย', value: 'HN-102', exact: false }],
+      textTerms: [],
+    });
+
+    // Search using mapped Thai label binds to `drug_name` (and nested `rx.drug_name`)
+    expect(
+      filterAndGroupJobs(thaiJobs, {
+        status: 'ALL',
+        search: 'ชื่อยาภาษาไทย = พาราเซตามอล',
+        keyLabels,
+        now: NOW,
+      }).filteredJobs.map((j) => j.id),
+    ).toEqual(['th_1']);
+
+    expect(
+      filterAndGroupJobs(thaiJobs, {
+        status: 'ALL',
+        search: 'ชื่อยาภาษาไทย = อะม็อกซีซิลลิน',
+        keyLabels,
+        now: NOW,
+      }).filteredJobs.map((j) => j.id),
+    ).toEqual(['th_2']);
+
+    // Search using literal Thai payload key directly (even without a custom mapping)
+    expect(
+      filterAndGroupJobs(thaiJobs, {
+        status: 'ALL',
+        search: 'ชื่อแผนก = ผู้ป่วยนอก',
+        keyLabels,
+        now: NOW,
+      }).filteredJobs.map((j) => j.id),
+    ).toEqual(['th_1']);
+
+    // Free-text search for the mapped Thai label matches jobs carrying the bound key
+    expect(
+      filterAndGroupJobs(thaiJobs, {
+        status: 'ALL',
+        search: 'ชื่อยาภาษาไทย',
+        keyLabels,
+        now: NOW,
+      }).filteredJobs.map((j) => j.id),
+    ).toEqual(['th_1', 'th_2']);
+
+    // Value counts and grouping bind to both flat and nested leaf keys
+    expect(collectPayloadValueCounts(thaiJobs, 'drug_name')).toEqual([
+      { value: 'พาราเซตามอล 500 มก.', count: 1 },
+      { value: 'อะม็อกซีซิลลิน 500 มก.', count: 1 },
+    ]);
+    const grouped = filterAndGroupJobs(thaiJobs, {
+      status: 'ALL',
+      search: '',
+      groupBy: 'key:drug_name',
+      keyLabels,
+      now: NOW,
+    });
+    expect(grouped.groups.map((g) => g.groupLabel)).toEqual([
+      'พาราเซตามอล 500 มก.',
+      'อะม็อกซีซิลลิน 500 มก.',
+    ]);
+  });
 });
