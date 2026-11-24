@@ -155,6 +155,10 @@ export interface ControlSyncedJob {
   templateCode?: string;
   resolvedTemplateCode?: string;
   paperProfileId?: string;
+  paperProfileCode?: string;
+  rotate?: number;
+  flipHorizontal?: boolean;
+  flipVertical?: boolean;
   sourceSystem?: string;
   sourceReference?: string;
   status: string;

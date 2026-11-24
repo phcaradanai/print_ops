@@ -72,6 +72,8 @@ export interface DialogProps {
   dismissOnBackdrop?: boolean;
   /** Escape normally performs a safe cancel; disable only for flows that require an explicit choice. */
   dismissOnEscape?: boolean;
+  /** Optional extra class name on the dialog surface (e.g. wider inspection modal). */
+  className?: string;
 }
 
 export function Dialog({
@@ -84,8 +86,10 @@ export function Dialog({
   warning,
   dismissOnBackdrop = true,
   dismissOnEscape = true,
+  className,
 }: DialogProps) {
   const titleId = useId();
+  const dialogClassName = className ? `ui-dialog ${className}` : 'ui-dialog';
 
   if (!open) return null;
 
@@ -128,7 +132,7 @@ export function Dialog({
   if (typeof document === 'undefined') {
     return (
       <div
-        className="ui-dialog"
+        className={dialogClassName}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
@@ -150,7 +154,7 @@ export function Dialog({
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="ui-dialog-overlay" />
         <DialogPrimitive.Content
-          className="ui-dialog"
+          className={dialogClassName}
           aria-modal="true"
           aria-labelledby={titleId}
           aria-describedby={undefined}

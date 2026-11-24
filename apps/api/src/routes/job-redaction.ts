@@ -87,6 +87,13 @@ function toIsoString(value: Date | string | undefined): string | undefined {
 
 export function jobToControlSyncedJob(job: Job, deviceId: string): ControlSyncedJob {
   const meta = asPlainRecord(job.metadata);
+  const paperMeta = asPlainRecord(meta?.['paperProfile']);
+  const paperProfileCode =
+    (typeof meta?.['code_profile'] === 'string' && meta['code_profile'].trim())
+      ? meta['code_profile'].trim()
+      : (typeof paperMeta?.['code'] === 'string' && paperMeta['code'].trim())
+        ? paperMeta['code'].trim()
+        : undefined;
   return {
     id: job.id,
     deviceId,
@@ -96,6 +103,10 @@ export function jobToControlSyncedJob(job: Job, deviceId: string): ControlSynced
     ...(job.templateCode ? { templateCode: job.templateCode } : {}),
     ...(job.resolvedTemplateCode ? { resolvedTemplateCode: job.resolvedTemplateCode } : {}),
     ...(job.paperProfileId ? { paperProfileId: job.paperProfileId } : {}),
+    ...(paperProfileCode ? { paperProfileCode } : {}),
+    ...(job.rotate !== undefined ? { rotate: job.rotate } : {}),
+    ...(job.flipHorizontal !== undefined ? { flipHorizontal: job.flipHorizontal } : {}),
+    ...(job.flipVertical !== undefined ? { flipVertical: job.flipVertical } : {}),
     ...(job.sourceSystem ? { sourceSystem: job.sourceSystem } : {}),
     ...(job.sourceReference ? { sourceReference: job.sourceReference } : {}),
     status: job.status,

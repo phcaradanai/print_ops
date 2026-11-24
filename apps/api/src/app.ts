@@ -145,6 +145,7 @@ import { readFileSync } from 'node:fs';
 import { initDatabase, getDb } from './infra/db/sqlite.js';
 import { pruneOldRecords, retentionArchiveDirFromEnv, retentionDaysFromEnv, retentionMaxRowsFromEnv } from './infra/db/retention.js';
 import { ReprintJobService } from './services/reprint-job.service.js';
+import { JobPreviewService } from './services/job-preview.service.js';
 import { IntakeOutcomeCallbackService } from './services/intake-outcome-callback.service.js';
 import { runtimeArchitectureFromEnv } from './infra/runtime-architecture.js';
 import { hashPassword } from './infra/auth/password.js';
@@ -618,6 +619,7 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
     ? new CupsProvisioningService(cups, printerRepo, createPrinter, auditRepo)
     : undefined;
   const createJob = new CreatePrintJobService(jobRepo, printerRepo, queue, traceRepo, auditRepo, eventBus, calibrationRepo, paperRepo, printAdmissionGate);
+  const jobPreview = new JobPreviewService(templateRepo, paperRepo, templateRenderer);
   const reprintJob = new ReprintJobService(
     jobRepo,
     createJob,
@@ -1457,7 +1459,7 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
       runnerBootstrapSecret: process.env['PRINTOPS_RUNNER_BOOTSTRAP_SECRET'],
     });
     await printerRoutes(api, { printers: printerRepo, createPrinter, getPrinterStatus, registry, cups, cupsSettings, cupsAdmin, cupsProvisioning });
-    await jobRoutes(api, { jobs: jobRepo, traces: traceRepo, createJob, executeJob, reprintJob });
+    await jobRoutes(api, { jobs: jobRepo, traces: traceRepo, createJob, executeJob, reprintJob, jobPreview });
     await runnerRoutes(api, { runners: runnerRepo, jobs: jobRepo, registerRunner, runnerHeartbeat, runnerLifecycle });
     await auditRoutes(api, { audit: auditRepo });
     await exportRoutes(api, { exportJobs, audit: auditRepo, printers: printerRepo, exporter });
@@ -1701,6 +1703,7 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
       storage: releaseStorageService,
       jobs: jobRepo,
       reprintJob,
+      jobPreview,
       localDeviceId: () => deviceIdentityStore.getIdentity().deviceId,
       localInstallationId: () => deviceIdentityStore.getIdentity().installationId,
       localDeviceToken: () => deviceIdentityStore.getDeviceToken(),

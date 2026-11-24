@@ -93,6 +93,10 @@ import { CinemaDisplayDialog } from '../features/cinema/CinemaDisplayDialog.js';
 import { JobColumnsDialog } from '../features/job-list/JobColumnsDialog.js';
 import { JobDetailDrawer } from '../features/job-list/JobDetailDrawer.js';
 import {
+  JobPaperPreviewDialog,
+  type JobPaperPreviewData,
+} from '../features/job-list/JobPaperPreviewDialog.js';
+import {
   JobTable,
   type JobTableColumn as JobTableView,
   type JobTableResizer,
@@ -299,6 +303,7 @@ export default function WebControlJobs() {
   const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [drawerJobId, setDrawerJobId] = useState<string | null>(null);
+  const [previewTarget, setPreviewTarget] = useState<{ id: string; deviceId: string } | null>(null);
   const [fieldsOpen, setFieldsOpen] = useState(false);
   /** Cinema row layout: session state, arranged live and not remembered. */
   const [cinemaShowReference, setCinemaShowReference] = useState(true);
@@ -1326,6 +1331,22 @@ export default function WebControlJobs() {
     () => (drawerJobId ? scopeJobs.find((job) => job.id === drawerJobId) ?? null : null),
     [drawerJobId, scopeJobs],
   );
+  const previewJob = useMemo(
+    () =>
+      previewTarget
+        ? scopeJobs.find(
+            (job) => job.id === previewTarget.id && job.deviceId === previewTarget.deviceId,
+          ) ?? null
+        : null,
+    [previewTarget, scopeJobs],
+  );
+  const loadControlJobPreview = useCallback(
+    (job: ControlSyncedJobItem) =>
+      apiFetch<JobPaperPreviewData>(
+        `/v1/control/devices/${encodeURIComponent(job.deviceId)}/jobs/${encodeURIComponent(job.id)}/preview`,
+      ),
+    [],
+  );
   const onlineDeviceCount = devices.filter((device) => device.connectionState === 'ONLINE').length;
   const allStationsTone: StatusTone =
     devices.length === 0
@@ -1545,9 +1566,18 @@ export default function WebControlJobs() {
         );
       case 'actions':
         return (
-          <Button size="sm" variant="secondary" onClick={() => setDrawerJobId(job.id)}>
-            {t('control.jobs.viewJob')}
-          </Button>
+          <Inline gap="xs">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => setPreviewTarget({ id: job.id, deviceId: job.deviceId })}
+            >
+              {t('control.jobs.previewPaper')}
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setDrawerJobId(job.id)}>
+              {t('control.jobs.viewJob')}
+            </Button>
+          </Inline>
         );
     }
   };
@@ -2227,12 +2257,23 @@ export default function WebControlJobs() {
         canReprint={canReprint}
         reviewBusy={drawerJob !== null && reviewBusyJobId === drawerJob.id}
         onClose={() => setDrawerJobId(null)}
+        onPreviewPaper={(job) => {
+          setDrawerJobId(null);
+          setPreviewTarget({ id: job.id, deviceId: job.deviceId });
+        }}
         onToggleReview={(job) => void handleReview(job, !job.reviewedAt)}
         onResolve={(job, outcome) => void handleReview(job, true, outcome)}
         onReprint={(job) => {
           setDrawerJobId(null);
           openReprintDialog([job]);
         }}
+      />
+
+      <JobPaperPreviewDialog<ControlSyncedJobItem>
+        job={previewJob}
+        stationName={previewJob ? stationNameFor(previewJob.deviceId) : ''}
+        loadPreview={loadControlJobPreview}
+        onClose={() => setPreviewTarget(null)}
       />
 
       {/* Reprint confirmation: never opened from a row, always explicit. */}

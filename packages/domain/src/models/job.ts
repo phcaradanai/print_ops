@@ -169,3 +169,39 @@ export type CreateJobInput = Pick<
   flipVertical?: boolean;
   payloadSnapshot?: string;
 };
+
+export interface JobPreviewPaperInfo {
+  id?: string;
+  code?: string;
+  name?: string;
+  widthMm: number;
+  heightMm: number;
+  orientation?: 'portrait' | 'landscape';
+  dpi?: number;
+  marginTopMm?: number;
+  marginRightMm?: number;
+  marginBottomMm?: number;
+  marginLeftMm?: number;
+}
+
+export type JobPreviewSource =
+  | 'stored-html'
+  | 'rendered-template'
+  | 'stored-raw'
+  | 'stored-image'
+  | 'control-template-fallback'
+  | 'unavailable';
+
+export interface JobPreviewResponse {
+  jobId: string;
+  available: boolean;
+  source: JobPreviewSource;
+  renderedPreview?: string;
+  engine?: string;
+  templateCode?: string;
+  mimeType?: string;
+  paper?: JobPreviewPaperInfo;
+  warnings: string[];
+  reasonCode?: string;
+  reason?: string;
+}

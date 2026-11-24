@@ -97,6 +97,10 @@ import {
 import { JobColumnsDialog } from '../features/job-list/JobColumnsDialog.js';
 import { JobDetailDrawer } from '../features/job-list/JobDetailDrawer.js';
 import {
+  JobPaperPreviewDialog,
+  type JobPaperPreviewData,
+} from '../features/job-list/JobPaperPreviewDialog.js';
+import {
   JobTable,
   MAX_COLUMN_WIDTH,
   MIN_COLUMN_WIDTH,
@@ -238,6 +242,7 @@ export default function JobQueue() {
   const [selectedJobIds, setSelectedJobIds] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [drawerJobId, setDrawerJobId] = useState<string | null>(null);
+  const [previewJobId, setPreviewJobId] = useState<string | null>(null);
   const [selectionBarHeight, setSelectionBarHeight] = useState(0);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [reprintResults, setReprintResults] = useState<ReprintResult[] | null>(null);
@@ -904,6 +909,11 @@ export default function JobQueue() {
   const removeLabel = (condition: string) => formatMsg(t('control.jobs.removeFilter'), { filter: condition });
 
   const drawerJob = useMemo(() => jobs.find((job) => job.id === drawerJobId) ?? null, [jobs, drawerJobId]);
+  const previewJob = useMemo(() => jobs.find((job) => job.id === previewJobId) ?? null, [jobs, previewJobId]);
+  const loadJobPreview = useCallback(
+    (job: Job) => apiFetch<JobPaperPreviewData>(`/jobs/${encodeURIComponent(job.id)}/preview`),
+    [],
+  );
   const selectedCount = selectedJobIds.length;
 
   const jobColumnLabel = (id: JobColumnId): string => {
@@ -1081,9 +1091,14 @@ export default function JobQueue() {
         );
       case 'actions':
         return (
-          <Button size="sm" variant="secondary" onClick={() => setDrawerJobId(job.id)}>
-            {t('control.jobs.viewJob')}
-          </Button>
+          <Inline gap="xs">
+            <Button size="sm" variant="secondary" onClick={() => setPreviewJobId(job.id)}>
+              {t('control.jobs.previewPaper')}
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setDrawerJobId(job.id)}>
+              {t('control.jobs.viewJob')}
+            </Button>
+          </Inline>
         );
     }
   };
@@ -1600,6 +1615,10 @@ export default function JobQueue() {
         canReprint={canReprint}
         canReview={false}
         onClose={() => setDrawerJobId(null)}
+        onPreviewPaper={(job) => {
+          setDrawerJobId(null);
+          setPreviewJobId(job.id);
+        }}
         onReprint={(job) => {
           setDrawerJobId(null);
           void openReprintDialog([job]);
@@ -1609,6 +1628,12 @@ export default function JobQueue() {
           setDrawerJobId(null);
           if (job) openJobFull(job.id);
         }}
+      />
+
+      <JobPaperPreviewDialog<Job>
+        job={previewJob}
+        loadPreview={loadJobPreview}
+        onClose={() => setPreviewJobId(null)}
       />
 
       {/* Reprint confirmation: never one click, and never on a job the list could

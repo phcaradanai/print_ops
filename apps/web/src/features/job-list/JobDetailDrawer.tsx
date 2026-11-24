@@ -101,6 +101,8 @@ export interface JobDetailDrawerProps<T extends DrawerJob = DrawerJob> {
   /** Confirm what actually happened to the paper, when the station could not. */
   onResolve?: (job: T, outcome: 'PRINTED' | 'NOT_PRINTED') => void;
   onReprint: (job: T) => void;
+  /** Opens the read-only printed paper preview for this job. */
+  onPreviewPaper?: (job: T) => void;
   /**
    * Open the full detail page for this job. The station's queue has one; the
    * control plane's drawer reads the mirrored summary and stops there.
@@ -142,6 +144,7 @@ export function JobDetailDrawer<T extends DrawerJob = DrawerJob>({
   onToggleReview,
   onResolve,
   onReprint,
+  onPreviewPaper,
   onOpenFullDetail,
   openFullDetailLabel,
 }: JobDetailDrawerProps<T>) {
@@ -246,6 +249,11 @@ export function JobDetailDrawer<T extends DrawerJob = DrawerJob>({
       className="wcj-detail-drawer"
       footer={
         <>
+          {job && onPreviewPaper && (
+            <Button variant="secondary" onClick={() => onPreviewPaper(job)}>
+              {t('control.jobs.previewPaper')}
+            </Button>
+          )}
           {onOpenFullDetail && (
             <Button variant="secondary" onClick={onOpenFullDetail}>
               {openFullDetailLabel ?? t('control.jobs.detailOpenFull')}

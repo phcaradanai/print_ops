@@ -5,6 +5,7 @@ import type { JobRepositoryPort, TraceRepositoryPort } from '@printerops/domain'
 import { redactJob, redactJobs } from './job-redaction.js';
 import { requirePermission } from './v1/permission-guard.js';
 import type { ReprintJobService, ReprintJobInput } from '../services/reprint-job.service.js';
+import type { JobPreviewService } from '../services/job-preview.service.js';
 import { AppError } from '@printerops/shared';
 
 export async function jobRoutes(
@@ -15,6 +16,7 @@ export async function jobRoutes(
     createJob: CreatePrintJobService;
     executeJob: ExecuteJobService;
     reprintJob: ReprintJobService;
+    jobPreview?: JobPreviewService;
   }
 ): Promise<void> {
   // These legacy internal-dashboard routes previously only checked
@@ -51,6 +53,23 @@ export async function jobRoutes(
     const job = await deps.jobs.findById(id);
     if (!job) return reply.status(404).send({ error: 'Job not found' });
     return redactJob(job);
+  });
+
+  app.get('/jobs/:id/preview', read, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const job = await deps.jobs.findById(id);
+    if (!job) return reply.status(404).send({ error: 'Job not found' });
+    if (!deps.jobPreview) {
+      return reply.send({
+        jobId: job.id,
+        available: false,
+        source: 'unavailable',
+        warnings: [],
+        reasonCode: 'PREVIEW_SERVICE_UNAVAILABLE',
+        reason: 'Paper preview service is not enabled on this server.',
+      });
+    }
+    return deps.jobPreview.renderForJob(job);
   });
 
   app.post('/jobs/:id/reprint', reprint, async (req, reply) => {

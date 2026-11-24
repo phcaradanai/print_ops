@@ -718,7 +718,8 @@ test('B. every row is reference + destination + status + received + one View job
     expect(text, `${job.requestId} status`).toContain(job.status);
     expect(text, `${job.requestId} received time`).toMatch(RECEIVED_TIME);
 
-    await expect(row.getByRole('button')).toHaveCount(1);
+    await expect(row.getByRole('button')).toHaveCount(2);
+    await expect(row.getByRole('button', { name: 'Preview paper', exact: true })).toHaveCount(1);
     await expect(row.getByRole('button', { name: s('en').viewJob, exact: true })).toHaveCount(1);
     await expect(row.getByRole('button', { name: /reprint|พิมพ์ซ้ำ/i })).toHaveCount(0);
     await expect(row.getByRole('checkbox')).toHaveCount(1);
@@ -754,7 +755,8 @@ test('B. All stations rows name the station and are selectable across stations',
     expect(text).toContain(job.printerCode);
     expect(text).toContain(job.status);
     expect(text).toMatch(RECEIVED_TIME);
-    await expect(row.getByRole('button')).toHaveCount(1);
+    await expect(row.getByRole('button')).toHaveCount(2);
+    await expect(row.getByRole('button', { name: /reprint|พิมพ์ซ้ำ/i })).toHaveCount(0);
     for (const token of FORBIDDEN_ROW_TOKENS) {
       expect(text, `${job.requestId} leaks "${token}"`).not.toContain(token);
     }

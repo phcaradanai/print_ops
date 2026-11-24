@@ -19,6 +19,7 @@ import type { ReleaseCatalogService } from '../../services/release-catalog.servi
 import type { ControlContentSyncService } from '../../services/control-content-sync.service.js';
 import type { ReleaseStorageService, MinioStorageConfig } from '../../services/release-storage.service.js';
 import type { ReprintJobService, ReprintJobInput } from '../../services/reprint-job.service.js';
+import type { JobPreviewService } from '../../services/job-preview.service.js';
 import { AppError, ValidationError, generateId } from '@printerops/shared';
 import { requirePermission, requirePermissionOrInternal, actor } from './permission-guard.js';
 import { jobToControlSyncedJob } from '../job-redaction.js';
@@ -41,6 +42,7 @@ export interface ControlRoutesDeps {
   storage?: ReleaseStorageService;
   jobs?: JobRepositoryPort;
   reprintJob?: ReprintJobService;
+  jobPreview?: JobPreviewService;
   localDeviceId?: () => string;
   localInstallationId?: () => string;
   /** This station's enrollment token, when enrolled — used to accept job-mirror pulls. */
@@ -296,6 +298,23 @@ export async function controlRoutes(
         ...(localInstallationId ? { installationId: localInstallationId } : {}),
         jobs: jobs.map((job) => jobToControlSyncedJob(job, localId)),
       });
+    },
+  );
+
+  app.get(
+    '/control/local-jobs/:jobId/preview',
+    { onRequest: [stationJobMirrorGuard({ permission: 'control:read', ...stationMirrorGuardOptions })] },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      if (!deps.jobs || !deps.jobPreview) {
+        return reply.status(503).send({ error: 'Local preview service is unavailable' });
+      }
+      const { jobId } = req.params as { jobId: string };
+      const existing = await deps.jobs.findById(jobId);
+      if (!existing) {
+        return reply.status(404).send({ error: `Job not found: ${jobId}` });
+      }
+      const preview = await deps.jobPreview.renderForJob(existing);
+      return reply.send(preview);
     },
   );
 
@@ -601,6 +620,71 @@ export async function controlRoutes(
         });
       }
       return reply.status(201).send(created);
+    },
+  );
+
+  app.get(
+    '/control/devices/:id/jobs/:jobId/preview',
+    { onRequest: [requirePermission('control:read')] },
+    async (req: FastifyRequest, reply: FastifyReply) => {
+      const { id, jobId } = req.params as { id: string; jobId: string };
+      const device = await deps.registry.getDevice(id);
+      if (!device) {
+        return reply.status(404).send({ error: `Device not found: ${id}` });
+      }
+
+      // 1. Local PrintOps job when this instance owns the job record
+      const localJob = deps.jobs ? await deps.jobs.findById(jobId) : undefined;
+      if (localJob && deps.jobPreview) {
+        const preview = await deps.jobPreview.renderForJob(localJob);
+        return reply.send(preview);
+      }
+
+      // 2. Pull the exact station-rendered preview over HTTP when the station is reachable
+      const hosts = (device.ipAddresses ?? []).map((ip) => ip.trim()).filter(Boolean);
+      const stationHeaders = stationPullCredentialHeaders(device);
+      for (const host of hosts) {
+        const baseUrl = stationBaseUrl(host);
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3000);
+        try {
+          const res = await fetch(
+            `${baseUrl}/api/v1/control/local-jobs/${encodeURIComponent(jobId)}/preview`,
+            {
+              method: 'GET',
+              headers: { ...stationHeaders },
+              signal: controller.signal,
+            },
+          );
+          if (res.ok) {
+            const remotePreview = await res.json();
+            return reply.send(remotePreview);
+          }
+        } catch {
+          // Try next host or fall back to control-plane template reconstruction
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+
+      // 3. Fall back to the synced job snapshot + control-plane template catalog
+      const syncedJobs = await deps.registry.getDeviceJobs(id);
+      const synced = syncedJobs.find((job) => job.id === jobId);
+      if (!synced) {
+        return reply.status(404).send({ error: `Job not found on device ${id}: ${jobId}` });
+      }
+      if (!deps.jobPreview) {
+        return reply.send({
+          jobId: synced.id,
+          available: false,
+          source: 'unavailable',
+          warnings: [],
+          reasonCode: 'PREVIEW_SERVICE_UNAVAILABLE',
+          reason: 'Paper preview service is not enabled on this server.',
+        });
+      }
+      const fallback = await deps.jobPreview.renderForSyncedJob(synced);
+      return reply.send(fallback);
     },
   );
 
