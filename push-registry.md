@@ -1,3 +1,73 @@
+# PrintOps App 0.1.61 & Web Control 1.0.30
+
+Published for `linux/amd64` from `e66da25` on 2026-11-24. Supersedes PrintOps App
+0.1.60 and Web Control 1.0.29. This release carries the portable field-label
+export/import and custom table column header mapping committed in `cac4174`:
+
+- **Portable Export / Import (`printops-field-labels.json` v2)**: exports
+  incoming payload field labels (`labels`), custom built-in table column
+  headers (`columnLabels`), and visible column selections (`columns`) together
+  via `saveOrDownloadJsonFile` (Tauri save dialog, File System Access API, or
+  browser download). Imports v1/v2 PrintOps JSON, plain JSON maps,
+  `{ key, label }` arrays, or line-based `.txt` files (`drug_name = ชื่อยาภาษาไทย`
+  and `column:job = เลขที่ใบสั่งยา`) so one setup can be reused across stations
+  without reconfiguring.
+- **Custom table column headers & 1-click show-as-column**: operators can
+  rename built-in queue table headers (`job`, `destination`, `station`, `status`,
+  `received`, `copies`, `template`, `source`, `runner`, `error`, `actions`) and
+  toggle any incoming key to appear as a table column directly inside the
+  mapping dialog on both PrintOps (`/jobs`) and Web Control (`/control/jobs`).
+  Mapped payload column headers render in system sans font (`title={column.key}`)
+  instead of monospace.
+
+Web Control 1.0.30 rebuilds both images so the shared web bundle and API version
+stay aligned. Version defaults move together across root/API/web/desktop/Cargo/
+Tauri, the Compose files and the env examples.
+
+| Image | Verified registry digest (`linux/amd64`) |
+| --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.61` | `sha256:79aa6978266ab7ae40ba877669f4ebeb14402a94a47527508fb1924de1ec7528` |
+| `registry.pg.xenex.io/printops-control-plane-api:1.0.30` | `sha256:c5cb2eb2580ce580c9a93822f07b319621a3c469677aa4e8678cc4dbfba966f2` |
+| `registry.pg.xenex.io/printops-control-plane-web:1.0.30` | `sha256:df7567775f53f22661759863b872ae4fed1c6d730f0e2b7a917e4cdcb7e48ab8` |
+
+Verified for this publish:
+
+- `docker buildx imagetools inspect` returns those digests for the
+  `linux/amd64` manifest of each OCI index (`printops-app` built with
+  `--build-arg APP_VERSION=0.1.61 --build-arg SOURCE_REVISION=e66da25`;
+  Web Control built via `scripts/publish-control-plane-images.mjs` with
+  `PRINTOPS_CONTROL_PLANE_VERSION=1.0.30`).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.61` →
+  PASS: health/version, SPA/assets/deep links, owner/login, SQLite persistence,
+  runner binary, single API worker.
+- Typecheck & build: monorepo `npm run typecheck` (TS workspaces + Go runner and
+  updater) and `npm run build` passed.
+- Web unit tests: 85 files / 847 tests passed (including `designTokens.test.ts`,
+  `layoutContract.test.ts`, `payloadKeyLabels.test.ts`, and
+  `payloadKeyLabelsDialog.test.tsx`).
+- Browser suite: `payload-key-labels.spec.ts` passed on PrintOps (`/jobs`,
+  verifying built-in & payload column header customization and v2 JSON
+  export → clear → import round-trip) and on Web Control (`VITE_CONTROL_APP=true`,
+  verifying `.txt` import with `column:job`, 1-click show column, and zero
+  horizontal overflow at 1440px, 1024px, and 390px).
+- Version consistency: `0.1.61` across root/API/web/desktop/Cargo/Tauri.
+
+Desktop installers (`npm run desktop:bundle` from `e66da25`, Tauri v2, signed
+stable OTA envelope; `release:verify --post-bundle` passed and confirmed each
+installer contains the current resource build):
+
+| Installer | Size | SHA-256 |
+| --- | --- | --- |
+| `PrintOps_0.1.61_x64_en-US.msi` | 48,750,592 B | `1ee38146b0c22513d56f8f16b0c02871d336500bc17ee908faad9f0e1ac53058` |
+| `PrintOps_0.1.61_x64-setup.exe` (NSIS) | 37,543,654 B | `600e84693bc033e0b77190002cc6eb9ec9b8a3a21d271b35da516ec0114be24e` |
+
+`artifacts/prod-01/release-manifest.json` records the post-bundle checks and
+`artifacts/prod-01/ota-manifest.json` the signed stable envelope (min supported
+0.1.31, schema v11); the OTA manifest has not been uploaded to a release host.
+
+Deploy using `PRINTOPS_APP_VERSION=0.1.61` and
+`PRINTOPS_CONTROL_PLANE_VERSION=1.0.30`. Services have not been redeployed.
+
 # PrintOps App 0.1.60 & Web Control 1.0.29
 
 Published for `linux/amd64` from `ef94b79` on 2026-11-24. Supersedes PrintOps App
