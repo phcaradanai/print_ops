@@ -1,3 +1,69 @@
+# PrintOps App 0.1.60 & Web Control 1.0.29
+
+Published for `linux/amd64` from `ef94b79` on 2026-11-24. Supersedes PrintOps App
+0.1.59 and Web Control 1.0.28. This release carries all changes committed after
+`54a7f38` (`12f58ef`, `ebfacf3`, `c4e23bc`):
+
+- **Fixed responsive paper canvas**: keeps paper-profile canvas dimensions stable
+  across responsive layouts (`12f58ef`).
+- **Printed paper preview on both queues**: read-only paper proof dialog
+  (`JobPaperPreviewDialog`) plus `/jobs/:id/preview` and
+  `/api/v1/control/devices/:id/jobs/:jobId/preview` endpoints for PrintOps App
+  and Web Control (`ebfacf3`).
+- **Thai display labels for incoming payload filters**: operators can map
+  detected or pre-added incoming payload keys to Thai display labels (such as
+  `drug_name = ชื่อยาภาษาไทย`) across both PrintOps (`/jobs`) and Web Control
+  (`/control/jobs`), with case-insensitive and nested dot-path leaf binding
+  across filters, Unicode/Thai `key = value` search queries, grouping, table
+  columns, detail drawer/page, and cinema field picker (`c4e23bc`).
+
+Web Control 1.0.29 rebuilds both images because the API preview endpoints and
+the shared web bundle changed. Version defaults move together across
+root/API/web/desktop/Cargo/Tauri, the Compose files and the env examples.
+
+| Image | Verified registry digest (`linux/amd64`) |
+| --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.60` | `sha256:5abf58b764c78e381c788dfd2feb348b7ba51197cb3a06463df197fef60ca19f` |
+| `registry.pg.xenex.io/printops-control-plane-api:1.0.29` | `sha256:94abf327873a4de9b5dd68e47ff816a45231aaea9abc38ea48d1f85d50a759ea` |
+| `registry.pg.xenex.io/printops-control-plane-web:1.0.29` | `sha256:eaf15cdc70155efab00ee4cd2686df8de7182c0facf3ab90b14b8db21af4f893` |
+
+Verified for this publish:
+
+- `docker buildx imagetools inspect` returns those digests for the
+  `linux/amd64` manifest of each OCI index (`printops-app` built with
+  `--build-arg APP_VERSION=0.1.60 --build-arg SOURCE_REVISION=ef94b79`;
+  Web Control built via `scripts/publish-control-plane-images.mjs` with
+  `PRINTOPS_CONTROL_PLANE_VERSION=1.0.29`).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.60` →
+  PASS: health/version, SPA/assets/deep links, owner/login, SQLite persistence,
+  runner binary, single API worker.
+- Typecheck & build: monorepo `npm run typecheck` (TS workspaces + Go runner and
+  updater) and `npm run build` passed.
+- Web unit tests: 85 files / 846 tests passed (including `designTokens.test.ts`,
+  `layoutContract.test.ts`, `payloadKeyLabels.test.ts`,
+  `payloadKeyLabelsDialog.test.tsx`, and Thai cases in `jobPayload.test.ts`).
+- Browser suite: `payload-key-labels.spec.ts` passed on PrintOps (`/jobs`);
+  Web Control (`VITE_CONTROL_APP=true`) passed 65/65 across
+  `payload-key-labels.spec.ts` and `web-control-jobs.spec.ts` at 1440px, 1024px,
+  and 390px.
+- Version consistency: `0.1.60` across root/API/web/desktop/Cargo/Tauri.
+
+Desktop installers (`npm run desktop:bundle` from `ef94b79`, Tauri v2, signed
+stable OTA envelope; `release:verify --post-bundle` passed and confirmed each
+installer contains the current resource build):
+
+| Installer | Size | SHA-256 |
+| --- | --- | --- |
+| `PrintOps_0.1.60_x64_en-US.msi` | 48,742,400 B | `c30be877fa0fe53d382a205aa70474baa94f05197c3f4b47c7389fe54c1e7456` |
+| `PrintOps_0.1.60_x64-setup.exe` (NSIS) | 37,538,554 B | `c582ab971880250a07a34bccad7f9a9251e377c874bda6247cb68b2b68ba2e39` |
+
+`artifacts/prod-01/release-manifest.json` records the post-bundle checks and
+`artifacts/prod-01/ota-manifest.json` the signed stable envelope (min supported
+0.1.31, schema v11); the OTA manifest has not been uploaded to a release host.
+
+Deploy using `PRINTOPS_APP_VERSION=0.1.60` and
+`PRINTOPS_CONTROL_PLANE_VERSION=1.0.29`. Services have not been redeployed.
+
 # PrintOps App 0.1.59 & Web Control 1.0.28
 
 Published for `linux/amd64` from `bae2104` on 2026-11-24. Supersedes PrintOps App
