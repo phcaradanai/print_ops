@@ -1,3 +1,75 @@
+# PrintOps App 0.1.66
+
+Published for `linux/amd64` from `3e85070` on 2026-11-27. App-only release
+(Web Control stays on 1.0.30). Fixes the CUPS administrator-account failure
+operators hit when adding a printer (`403 CUPS_ADMIN_REQUIRED`, "CUPS needs
+administrator credentials … HTTP 401") and keeps the 0.1.65 task-tabbed dialog:
+
+- **Verify the CUPS account when it is saved** — `PUT /printers/cups-admin` now
+  proves the account against CUPS' @SYSTEM-protected
+  `/admin/conf/cupsd.conf` (side-effect-free Basic-auth probe over TCP or the
+  local CUPS socket). A rejected account answers `403 CUPS_ADMIN_REQUIRED` with
+  lpadmin guidance and is **not saved**; a temporarily unreachable scheduler
+  still saves it as `verified: false` so offline setup keeps working.
+- **Actionable UI** — when adding a printer fails with that code, the dialog
+  explains that the user must exist on the CUPS host and belong to `lpadmin`,
+  and offers a direct **Go to connection settings** action instead of a bare
+  error. EN/TH copy updated.
+- Carries 0.1.65 unchanged: task-tabbed CUPS dialog, in-app queue creation with
+  PPD selection, empty-queue connectivity fix, localized calendar picker.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.66` | `sha256:dd2d13d6395172b20637cd4a57f4ee14e9dbf87120401ed8059cc7389d0fda26` | `sha256:e4f0dbba86e15293c9197890c052b6984c2cd1f80097956a3c8213f4e466bc6e` |
+
+Verified for this publish:
+
+- Build from a pristine worktree of `3e85070` with
+  `--build-arg APP_VERSION=0.1.66 --build-arg SOURCE_REVISION=3e85070ccf651705e04d833f74d9dab02771128e`;
+  the in-image gate printed
+  `Compiled CUPS integration check passed: adapter contract and route build match.`
+- `docker buildx imagetools inspect` returns the digests above; `docker pull`
+  confirms the tag resolves to the same index digest; labels report 0.1.66 /
+  `3e85070`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.66` →
+  PASS: health/version, SPA/assets/deep links, owner/login, SQLite persistence,
+  runner binary, single API worker.
+- `node scripts/cups-integration-check.mjs --image registry.pg.xenex.io/printops-app:0.1.66`
+  → **20/20 PASS** against a real CUPS with zero queues, including: a wrong
+  administrator password is rejected with `403 CUPS_ADMIN_REQUIRED` before any
+  queue work; a valid account is verified (`verified: true`); Epson TM queue
+  creation with vendor PPD + `escposack://` (201, confirmed on the CUPS side);
+  raw default for socket devices; unsafe PPD rejection; unreachable/DNS
+  separation; server persistence.
+- Test suites: `packages/adapters` 192 passed (new real-HTTP credential probe),
+  `apps/api` 818 passed (save/refuse/offline cases), `apps/web` unit 865
+  passed, CUPS Playwright spec 9/9 (including the rejected-account guidance),
+  full Playwright 189 passed / 75 skipped with one `settings-linux` timeout that
+  passes in isolation (flaky under full-suite load).
+- Version consistency: `0.1.66` across root/API/web/desktop/Cargo/Tauri and the
+  Compose/env-default app image tags. Web Control version remains `1.0.30`.
+
+Desktop installers (`npm run desktop:bundle` from `3e85070`, Tauri v2, signed
+stable OTA envelope; `release:verify --post-bundle` passed and confirmed each
+installer contains the current resource build):
+
+| Installer | Size | SHA-256 |
+| --- | --- | --- |
+| `PrintOps_0.1.66_x64_en-US.msi` | 48,783,360 B | `c396d2f1e4d86086a092709dc6392bfcad8cde4bf36cd16fb5aba4d5c17f8684` |
+| `PrintOps_0.1.66_x64-setup.exe` (NSIS) | 37,566,779 B | `9a53ef5ccb39e29c3995a8c369b059dc7e19039c9d115e3fbb5ea4cabdae7d01` |
+
+`artifacts/prod-01/release-manifest.json` records the bundle checks and
+`artifacts/prod-01/ota-manifest.json` the signed stable envelope (schema v11).
+The OTA manifest has not been uploaded to a release host.
+
+Deploy using `PRINTOPS_APP_VERSION=0.1.66`
+(`docker service update --image registry.pg.xenex.io/printops-app:0.1.66 <app-service>`).
+Rollback: redeploy `0.1.65` — no schema, data or network change is involved.
+The CUPS host must still have a user in its administrator group (`lpadmin`);
+this release only makes a rejected account impossible to save silently and
+points the operator at the fix.
+Services have not been redeployed by this publish.
+
 # PrintOps App 0.1.65
 
 Published for `linux/amd64` from `173b979` on 2026-11-27. App-only release
