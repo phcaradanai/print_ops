@@ -1,3 +1,66 @@
+# PrintOps App 0.1.63
+
+Published for `linux/amd64` from `0773108` on 2026-11-27. App-only release
+(Web Control stays on 1.0.30). Adds the in-app CUPS printer creation flow and
+fixes the per-request CUPS administrator credential handling:
+
+- **Add a printer to CUPS from the Printers page** — new "Add a printer by
+  address" section takes a device URI (`escposack://IP:9100`, `socket://`,
+  `ipp://`, `ipps://`), a queue name and a driver (Automatic, Raw, IPP
+  Everywhere, or any PPD installed on the CUPS server via the new
+  `GET /printers/cups-ppds` driver search). PrintOps creates the queue, resumes
+  it, accepts jobs, reads readiness and registers the printer in one call — no
+  `lpadmin` and no CUPS web UI.
+- **Epson TM queues** — `ppdName` is passed through CUPS-Add-Modify-Printer, so
+  the vendor PPD (`EPSON/tm-ba-thermal-rastertotmtr-203.ppd`) works with the
+  `escposack://` backend. Omitted drivers default to IPP Everywhere for
+  `ipp/ipps` and a raw queue for `socket/escposack/lpd/usb`. Unsafe PPD names
+  are rejected with `400 VALIDATION_ERROR` before CUPS is contacted.
+- **CUPS administrator account fix** — per-request `adminUser/adminPassword`
+  were validated with the wrong field names, so a queue was created in CUPS but
+  the API answered 400 before saving the account. The validator now receives
+  `user/password` explicitly.
+- **CUPS admin channel** — a 401 HTML login page is reported as
+  `CUPS_ADMIN_REQUIRED` instead of an IPP parse error, and `lpinfo -m` supplies
+  the scheduler's driver list (cached for 60s).
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.63` | `sha256:c4c2a53adfb4264432f4ead78988183b9876e8bca77a7096cba8ef1dcf5fb1d6` | `sha256:ca6603cc158a1cafc08bf0311e4b13cf676152578d28666833e9310d399c9596` |
+
+Verified for this publish:
+
+- Build: `docker build -f infra/docker/Dockerfile.app --build-arg
+  APP_VERSION=0.1.63 --build-arg SOURCE_REVISION=07731081ef459950d448e501eb10ce2102d4771c`
+  from a pristine worktree of `0773108`; the in-image gate printed
+  `Compiled CUPS integration check passed: adapter contract and route build match.`
+- `docker buildx imagetools inspect registry.pg.xenex.io/printops-app:0.1.63`
+  returns the digests above (attestation manifest attached to the index);
+  `docker pull` confirms the tag resolves to the same index digest.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.63` →
+  PASS: health/version, SPA/assets/deep links, owner/login, SQLite persistence,
+  runner binary, single API worker.
+- `node scripts/cups-integration-check.mjs --image registry.pg.xenex.io/printops-app:0.1.63`
+  → 18/18 PASS against a real CUPS container with zero queues, including:
+  PUT server 200, `cups-queues` `[]`, Epson TM driver listed,
+  `POST /printers/cups-queues` creates `epsonTM-L100` with
+  `escposack://192.168.10.164:9100` + vendor PPD (201, verified on the CUPS
+  side), a socket device defaults to a raw queue, an unsafe PPD name is rejected
+  before CUPS, unreachable → 422 `CUPS_UNREACHABLE`, DNS → 422
+  `CUPS_DNS_FAILED`, rejected servers are not saved.
+- Test suites: `packages/adapters` 189 passed, `apps/api` 815 passed with one
+  pre-existing 5s-timeout flake (`local-worker-rehydration` passes in
+  isolation), `apps/web` unit 865 passed, Playwright `cups-printers` 8/8.
+- Version consistency: `0.1.63` across root/API/web/desktop/Cargo/Tauri and the
+  Compose/env-default app image tags. Web Control version remains `1.0.30`.
+
+Deploy using `PRINTOPS_APP_VERSION=0.1.63`
+(`docker service update --image registry.pg.xenex.io/printops-app:0.1.63 <app-service>`).
+Rollback: redeploy `0.1.62` — no schema, data or network change is involved.
+Services have not been redeployed by this publish, and the desktop bundle has
+not been rebuilt for 0.1.63 (installers remain the 0.1.62 builds). The
+uncommitted web WIP in the working tree is not part of this image.
+
 # PrintOps App 0.1.62
 
 Published for `linux/amd64` from `26b9327` on 2026-11-27. App-only release
