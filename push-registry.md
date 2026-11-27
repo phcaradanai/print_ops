@@ -1,3 +1,60 @@
+# PrintOps App 0.1.62
+
+Published for `linux/amd64` from `26b9327` on 2026-11-27. App-only release
+(Web Control stays on 1.0.30). Carries the CUPS connectivity fix from
+`81453f0` plus its tests and image build gate:
+
+- **Empty CUPS is connected, not unreachable**: `PUT /printers/cups-server`
+  validates the scheduler with an IPP root probe (no printer queue required)
+  and `lpstat -r`, so a reachable CUPS with zero queues saves successfully
+  instead of returning `422 CUPS_UNREACHABLE`.
+- **Queue enumeration returns `[]`**: `lpstat -p` / `-v` exit code 1 with
+  `No destinations added.` is the successful empty result, so
+  `GET /printers/cups-queues` returns an empty array and the operator can
+  discover and add the first printer.
+- **Typed CUPS failures + diagnostics**: DNS, unreachable, timeout, auth,
+  permission, scheduler unavailable, missing/not-executable client and
+  unexpected internal errors now have separate API codes/statuses and
+  structured, secret-free diagnostics; the original exception is logged
+  instead of being swallowed.
+- **Runtime + build contract checks**: routes refuse an adapter build missing
+  the CUPS control methods (`CUPS_ADAPTER_CONTRACT_MISMATCH`), and
+  `infra/docker/Dockerfile.app` fails the build when the compiled adapter and
+  route disagree.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.62` | `sha256:f290bb33145b0293bbdce8b3f0d3cdce7d21617091e5492df44544a844b204fd` | `sha256:94a7be102075ff915e8fa47cfbf7994687d60e248fe22ebe7d3e83c69ed1b270` |
+
+Verified for this publish:
+
+- Build: `docker build -f infra/docker/Dockerfile.app --build-arg
+  APP_VERSION=0.1.62 --build-arg SOURCE_REVISION=26b9327ace49c78f082e93281be83e2adf553eb9`
+  from a pristine worktree of `26b9327`; the in-image gate printed
+  `Compiled CUPS integration check passed: adapter contract and route build match.`
+- `docker buildx imagetools inspect registry.pg.xenex.io/printops-app:0.1.62`
+  returns the digests above; the `linux/amd64` manifest is
+  `sha256:f290bb33…` and an attestation manifest is attached to the index.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.62` →
+  PASS: health/version `0.1.62`, SPA/assets/deep links, owner/login, SQLite
+  persistence, runner binary, single API worker.
+- `node scripts/cups-integration-check.mjs --image registry.pg.xenex.io/printops-app:0.1.62`
+  → 12/12 PASS against a real CUPS container with zero queues: PUT `200`,
+  `cups-queues` `[]`, server persisted, existing queue listed, unreachable
+  endpoint `422 CUPS_UNREACHABLE`, DNS failure `422 CUPS_DNS_FAILED`, rejected
+  server not saved, image contract intact.
+- Test suites: `packages/adapters` 183 passed (21 new), `apps/api` 803 passed
+  / 1 skipped (16 new), release verifier 31 passed / 1 skipped.
+- Version consistency: `0.1.62` across root/API/web/desktop/Cargo/Tauri and the
+  Compose/env-default app image tags. Web Control version remains `1.0.30`.
+
+Deploy using `PRINTOPS_APP_VERSION=0.1.62`
+(`docker service update --image registry.pg.xenex.io/printops-app:0.1.62 <app-service>`).
+Rollback: redeploy `0.1.61` — no schema, data or network change is involved.
+Services have not been redeployed by this publish. The SQLite/Swarm persistence
+symptoms seen in the same incident are a separate issue documented in
+`docs/cups-hotfix-sqlite-swarm-findings.md`.
+
 # PrintOps App 0.1.61 & Web Control 1.0.30
 
 Published for `linux/amd64` from `e66da25` on 2026-11-24. Supersedes PrintOps App
