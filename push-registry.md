@@ -1,3 +1,52 @@
+# PrintOps App 0.1.64
+
+Published for `linux/amd64` from `6eafa25` on 2026-11-27. App-only release
+(Web Control stays on 1.0.30). Adds the localized calendar date picker on the
+job queue pages; the 0.1.63 in-app CUPS printer creation and admin-credential
+fix are included unchanged:
+
+- **Localized calendar date picker** (`f0e7089`) — the job-queue date inputs on
+  PrintOps (`/jobs`) and Web Control (`/control/jobs`) now open a Thai/English
+  aware calendar (`DatePicker` primitive + `datePickerModel`) instead of raw
+  text/native date fields, with keyboard navigation, range/clear behaviour and
+  responsive layout on 1440/1024/390px.
+- Carries 0.1.63: **add a printer to CUPS from the Printers page** (device URI,
+  driver/PPD search, Epson TM via vendor PPD + `escposack://`, raw default for
+  byte-stream devices, unsafe PPD rejected) and the per-request CUPS
+  administrator credential validation fix.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.64` | `sha256:2f68167bb7cf5f2ae6f730dac1e4c7e41b4ba61e5d9281017012e546304e4b93` | `sha256:003f69d5610322daea27541186da4de5d2be1bd1102e69cbc2c64a2a62ef0ac6` |
+
+Verified for this publish:
+
+- Build from a pristine worktree of `6eafa25` with
+  `--build-arg APP_VERSION=0.1.64 --build-arg SOURCE_REVISION=6eafa2569b4f98d5f581b5e3ccc5abd2607e8c5f`;
+  the in-image gate printed
+  `Compiled CUPS integration check passed: adapter contract and route build match.`
+- `docker buildx imagetools inspect` returns the digests above; `docker pull`
+  confirms the tag resolves to the same index digest.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.64` →
+  PASS: health/version, SPA/assets/deep links, owner/login, SQLite persistence,
+  runner binary, single API worker.
+- `node scripts/cups-integration-check.mjs --image registry.pg.xenex.io/printops-app:0.1.64`
+  → 18/18 PASS against a real CUPS with zero queues, including Epson TM queue
+  creation from the app (`ppdName` + `escposack://`, HTTP 201 verified on the
+  CUPS side), raw default for socket devices, and rejection of unsafe PPD names.
+- Test suites: `apps/web` unit 865 passed; **full Playwright 189 passed,
+  75 skipped, 0 failed** against a web build of this commit; `packages/adapters`
+  189 passed; `apps/api` 815 passed with one pre-existing 5s-timeout flake
+  (`local-worker-rehydration`, passes in isolation).
+- Version consistency: `0.1.64` across root/API/web/desktop/Cargo/Tauri and the
+  Compose/env-default app image tags. Web Control version remains `1.0.30`.
+
+Deploy using `PRINTOPS_APP_VERSION=0.1.64`
+(`docker service update --image registry.pg.xenex.io/printops-app:0.1.64 <app-service>`).
+Rollback: redeploy `0.1.63` — no schema, data or network change is involved.
+Services have not been redeployed by this publish, and the desktop bundle has
+not been rebuilt for 0.1.64 (installers remain the 0.1.62 builds).
+
 # PrintOps App 0.1.63
 
 Published for `linux/amd64` from `0773108` on 2026-11-27. App-only release
