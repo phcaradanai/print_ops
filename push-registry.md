@@ -48,6 +48,21 @@ Verified for this publish:
 - Version consistency: `0.1.62` across root/API/web/desktop/Cargo/Tauri and the
   Compose/env-default app image tags. Web Control version remains `1.0.30`.
 
+Desktop installers (`npm run desktop:bundle` from `2f5c7f8`, Tauri v2, signed
+stable OTA envelope; `release:verify --post-bundle` passed and confirmed each
+installer contains the current resource build):
+
+| Installer | Size | SHA-256 |
+| --- | --- | --- |
+| `PrintOps_0.1.62_x64_en-US.msi` | 48,762,880 B | `fe7da74ba856911e8aea31dc8093f8c1521f4b4f1de2159688df5fe635470475` |
+| `PrintOps_0.1.62_x64-setup.exe` (NSIS) | 37,562,286 B | `41a281a856a924afa44183f40e4eefc5ce0c3675fb99b68271e232f9d4e13fa7` |
+
+`artifacts/prod-01/release-manifest.json` records the bundle checks and
+`artifacts/prod-01/ota-manifest.json` the signed stable envelope (schema v11).
+The OTA manifest has not been uploaded to a release host. Installers were built
+from commit `2f5c7f8` while the unrelated web WIP in the working tree was
+stashed, so neither the image nor the installers contain uncommitted changes.
+
 Deploy using `PRINTOPS_APP_VERSION=0.1.62`
 (`docker service update --image registry.pg.xenex.io/printops-app:0.1.62 <app-service>`).
 Rollback: redeploy `0.1.61` — no schema, data or network change is involved.
