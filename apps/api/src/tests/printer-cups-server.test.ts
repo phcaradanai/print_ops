@@ -1,0 +1,336 @@
+import Fastify from 'fastify';
+import jwt from '@fastify/jwt';
+import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  AdapterRegistry,
+  CupsPrinterAdapter,
+  type CupsCommandCapture,
+  type CupsCommandResult,
+} from '@printerops/adapters';
+import { printerRoutes } from '../routes/printer.routes.js';
+import { InMemoryPrinterRepository } from '../infra/repos/in-memory-printer.repo.js';
+import { InMemoryEventBus } from '../infra/eventbus/in-memory-eventbus.js';
+import { InMemoryAuditRepository } from '../infra/repos/in-memory-audit.repo.js';
+import { CreatePrinterService } from '../services/create-printer.service.js';
+import { GetPrinterStatusService } from '../services/get-printer-status.service.js';
+import { cupsServerSettings } from '../infra/cups-server-settings.js';
+
+const apps: ReturnType<typeof Fastify>[] = [];
+const dataDirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(apps.splice(0).map((app) => app.close()));
+  for (const dir of dataDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** Minimal well-formed IPP response (status + request id + end tag). */
+function ippResponse(statusCode = 0x0406): Buffer {
+  const body = Buffer.alloc(9);
+  body[0] = 0x02;
+  body[1] = 0x00;
+  body.writeUInt16BE(statusCode, 2);
+  body.writeUInt32BE(1, 4);
+  body[8] = 0x03;
+  return body;
+}
+
+function probeOk(statusCode = 0x0406) {
+  return vi.fn(async (_target?: unknown, _path?: string, _body?: Buffer, _options?: unknown) => ({ httpStatus: 200, body: ippResponse(statusCode) }));
+}
+
+type Outcome = {
+  exitCode?: number | null;
+  stdout?: string;
+  stderr?: string;
+  timedOut?: boolean;
+  spawnError?: { code: string; message: string };
+};
+
+function capture(outcomes: Record<string, Outcome>): CupsCommandCapture {
+  return async (file, args): Promise<CupsCommandResult> => {
+    const outcome = outcomes[`${file} ${args.join(' ')}`.trim()]
+      ?? outcomes[file]
+      ?? { exitCode: 0, stdout: '', stderr: '' };
+    return {
+      file,
+      args,
+      exitCode: outcome.exitCode ?? 0,
+      stdout: outcome.stdout ?? '',
+      stderr: outcome.stderr ?? '',
+      timedOut: outcome.timedOut ?? false,
+      ...(outcome.spawnError ? { spawnError: outcome.spawnError } : {}),
+    };
+  };
+}
+
+const reachableClient = () => capture({ 'lpstat -r': { exitCode: 0, stdout: 'scheduler is running\n' } });
+
+type Harness = Awaited<ReturnType<typeof buildHarness>>;
+
+async function buildHarness(options: {
+  cups?: unknown;
+  cupsSettings?: boolean;
+  runCapture?: CupsCommandCapture;
+  adminPost?: ReturnType<typeof probeOk>;
+  server?: string;
+  logLines?: string[];
+} = {}) {
+  const logLines = options.logLines;
+  const app = Fastify({
+    logger: logLines
+      ? { level: 'warn', stream: { write: (line: string) => { logLines.push(line); } } }
+      : false,
+  });
+  apps.push(app);
+  await app.register(jwt, { secret: 'cups-server-test-secret' });
+
+  const dataDir = mkdtempSync(join(tmpdir(), 'printops-cups-server-'));
+  dataDirs.push(dataDir);
+  const cupsSettings = cupsServerSettings(dataDir);
+  const printers = new InMemoryPrinterRepository();
+  const registry = new AdapterRegistry();
+  const adapter = options.cups !== undefined
+    ? options.cups
+    : new CupsPrinterAdapter({
+        server: options.server ?? 'env-default:631',
+        runCapture: options.runCapture ?? reachableClient(),
+        adminPost: options.adminPost ?? probeOk(),
+      });
+  if (options.cups === undefined) registry.registerAdapter(adapter as CupsPrinterAdapter);
+  await printerRoutes(app, {
+    printers,
+    registry,
+    createPrinter: new CreatePrinterService(printers, new InMemoryEventBus(), new InMemoryAuditRepository()),
+    getPrinterStatus: new GetPrinterStatusService(printers, registry),
+    cups: adapter as CupsPrinterAdapter,
+    cupsSettings: options.cupsSettings === false ? undefined : cupsSettings,
+  });
+  return {
+    app,
+    adapter: adapter as CupsPrinterAdapter,
+    token: app.jwt.sign({ sub: 'operator', role: 'ADMIN' }),
+    dataDir,
+    settingsFile: join(dataDir, 'cups-server.conf'),
+  };
+}
+
+function putServer(h: Harness, server: string) {
+  return h.app.inject({
+    method: 'PUT',
+    url: '/printers/cups-server',
+    headers: { authorization: `Bearer ${h.token}` },
+    payload: { server },
+  });
+}
+
+function getJson(h: Harness, url: string) {
+  return h.app.inject({ method: 'GET', url, headers: { authorization: `Bearer ${h.token}` } });
+}
+
+describe('PUT /printers/cups-server', () => {
+  it('connects to a reachable CUPS that has zero printer queues', async () => {
+    const h = await buildHarness({
+      runCapture: capture({
+        'lpstat -r': { exitCode: 0, stdout: 'scheduler is running\n' },
+        'lpstat -p': { exitCode: 1, stderr: 'lpstat: No destinations added.\n' },
+        'lpstat -v': { exitCode: 1, stderr: 'lpstat: No destinations added.\n' },
+      }),
+    });
+
+    const response = await putServer(h, 'printops-cups:631');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ server: 'printops-cups:631' });
+
+    // The setting is saved and applied.
+    expect(readFileSync(h.settingsFile, 'utf8').trim()).toBe('printops-cups:631');
+    expect(h.adapter.getServer()).toBe('printops-cups:631');
+
+    // The queue endpoint is an empty array, not a connectivity error.
+    const queues = await getJson(h, '/printers/cups-queues');
+    expect(queues.statusCode).toBe(200);
+    expect(queues.json()).toEqual([]);
+
+    // The UI's own server read reflects the accepted value.
+    const stored = await getJson(h, '/printers/cups-server');
+    expect(stored.json()).toEqual({ server: 'printops-cups:631' });
+  });
+
+  it('lists the queues that already exist', async () => {
+    const h = await buildHarness({
+      runCapture: capture({
+        'lpstat -r': { exitCode: 0, stdout: 'scheduler is running\n' },
+        'lpstat -p': { exitCode: 0, stdout: 'printer RAWTEST is idle.  enabled since Thu 27 Nov 2026\n' },
+        'lpstat -v': { exitCode: 0, stdout: 'device for RAWTEST: socket://192.0.2.10:9100\n' },
+      }),
+      adminPost: probeOk(0x0000),
+    });
+
+    expect((await putServer(h, 'printops-cups:631')).statusCode).toBe(200);
+    const queues = await getJson(h, '/printers/cups-queues');
+    expect(queues.statusCode).toBe(200);
+    expect(queues.json()).toEqual([{ name: 'RAWTEST', registered: false, deviceUri: 'socket://192.0.2.10:9100' }]);
+  });
+
+  it.each([
+    {
+      outcome: 'an unreachable endpoint',
+      adminPost: vi.fn(async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); }),
+      status: 422,
+      code: 'CUPS_UNREACHABLE',
+    },
+    {
+      outcome: 'a DNS failure',
+      adminPost: vi.fn(async () => { throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }); }),
+      status: 422,
+      code: 'CUPS_DNS_FAILED',
+    },
+    {
+      outcome: 'a connection timeout',
+      adminPost: vi.fn(async () => { throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }); }),
+      status: 504,
+      code: 'CUPS_TIMEOUT',
+    },
+    {
+      outcome: 'rejected credentials',
+      adminPost: vi.fn(async () => ({ httpStatus: 401, body: Buffer.alloc(0) })),
+      status: 502,
+      code: 'CUPS_AUTH_FAILED',
+    },
+  ])('reports $outcome with its own status and never saves the server', async ({ adminPost, status, code }) => {
+    const h = await buildHarness({ adminPost: adminPost as never });
+    const response = await putServer(h, 'broken-cups:631');
+    expect(response.statusCode).toBe(status);
+    const body = response.json() as { code: string; message: string; diagnostics: { operation: string; endpoint: string } };
+    expect(body.code).toBe(code);
+    expect(body.diagnostics).toMatchObject({ operation: 'assertServerReachable', endpoint: 'broken-cups:631' });
+    expect(existsSync(h.settingsFile)).toBe(false);
+    expect(h.adapter.getServer()).toBe('env-default:631');
+  });
+
+  it('reports a missing CUPS client as a broken image, not a network outage', async () => {
+    const h = await buildHarness({
+      runCapture: capture({ 'lpstat -r': { spawnError: { code: 'ENOENT', message: 'spawn lpstat ENOENT' } } }),
+    });
+    const response = await putServer(h, 'printops-cups:631');
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toMatchObject({ code: 'CUPS_CLIENT_MISSING' });
+    expect(existsSync(h.settingsFile)).toBe(false);
+  });
+
+  it('uses the requested server, not the environment or saved default', async () => {
+    const adminPost = probeOk();
+    const h = await buildHarness({ adminPost, server: 'env-default:631' });
+    const response = await putServer(h, 'printops-cups:631');
+
+    expect(response.statusCode).toBe(200);
+    expect(adminPost).toHaveBeenCalledTimes(1);
+    const target = adminPost.mock.calls[0]![0] as unknown as { hostname?: string };
+    expect(target.hostname).toBe('printops-cups');
+    expect(h.adapter.getServer()).toBe('printops-cups:631');
+  });
+
+  it('reports a stale adapter build instead of CUPS_UNREACHABLE', async () => {
+    // Simulates an image that copied an older @printerops/adapters/dist.
+    const staleAdapter = {
+      adapterName: 'CupsPrinterAdapter',
+      getServer: () => '',
+      setServer: () => undefined,
+      listPrinters: async () => [],
+      listQueueDevices: async () => ({}),
+      // assertServerReachable is absent
+    };
+    const h = await buildHarness({ cups: staleAdapter });
+    const response = await putServer(h, 'printops-cups:631');
+    expect(response.statusCode).toBe(500);
+    const body = response.json() as { code: string; message: string };
+    expect(body.code).toBe('CUPS_ADAPTER_CONTRACT_MISMATCH');
+    expect(body.message).toContain('assertServerReachable');
+  });
+
+  it('propagates an unexpected internal error as a real 500 with diagnostics and a log', async () => {
+    const logLines: string[] = [];
+    class ExplodingAdapter extends CupsPrinterAdapter {
+      override async assertServerReachable(): Promise<void> {
+        throw new Error('internal adapter bug: cannot read state');
+      }
+    }
+    const h = await buildHarness({
+      cups: new ExplodingAdapter({ runCapture: reachableClient() }),
+      logLines,
+    });
+    const response = await putServer(h, 'printops-cups:631');
+    expect(response.statusCode).toBe(500);
+    const body = response.json() as { code: string; message: string; diagnostics: { message: string } };
+    expect(body.code).toBe('CUPS_INTERNAL_ERROR');
+    expect(body.message).toContain('internal adapter bug');
+    expect(body.diagnostics.message).toContain('internal adapter bug');
+
+    // The original exception is logged, not swallowed.
+    const logs = logLines.join('');
+    expect(logs).toContain('CUPS failure: CUPS_INTERNAL_ERROR');
+    expect(logs).toContain('assertServerReachable');
+    expect(logs).toContain('internal adapter bug');
+  });
+
+  it('logs structured diagnostics for a network failure', async () => {
+    const logLines: string[] = [];
+    const h = await buildHarness({
+      adminPost: vi.fn(async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); }) as never,
+      logLines,
+    });
+    expect((await putServer(h, 'printops-cups:631')).statusCode).toBe(422);
+    const logs = logLines.join('');
+    expect(logs).toContain('CUPS failure: CUPS_UNREACHABLE');
+    expect(logs).toContain('printops-cups:631');
+    expect(logs).toContain('ECONNREFUSED');
+  });
+
+  it('validates the address before touching CUPS', async () => {
+    const h = await buildHarness();
+    const response = await putServer(h, 'http://not-a-host:631');
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+
+  it('reports a scheduler that is not running separately from an unreachable host', async () => {
+    const h = await buildHarness({
+      runCapture: capture({ 'lpstat -r': { exitCode: 0, stdout: 'scheduler is not running\n' } }),
+    });
+    const response = await putServer(h, 'printops-cups:631');
+    expect(response.statusCode).toBe(502);
+    expect(response.json()).toMatchObject({ code: 'CUPS_SCHEDULER_UNAVAILABLE' });
+  });
+
+  it('returns an error for queue enumeration when CUPS is genuinely unreachable', async () => {
+    const h = await buildHarness({
+      runCapture: capture({ 'lpstat -p': { exitCode: 1, stderr: 'lpstat: Scheduler is not running.\n' } }),
+      adminPost: probeOk(),
+    });
+    const response = await getJson(h, '/printers/cups-queues');
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({ code: 'CUPS_UNREACHABLE' });
+  });
+
+  it('still rejects the setting when settings persistence is unavailable', async () => {
+    const h = await buildHarness({ cupsSettings: false });
+    const response = await putServer(h, 'printops-cups:631');
+    expect(response.statusCode).toBe(404);
+  });
+});
+
+describe('GET /printers/cups-queues', () => {
+  it('returns an empty array instead of CUPS_UNREACHABLE for zero queues', async () => {
+    const h = await buildHarness({
+      runCapture: capture({
+        'lpstat -p': { exitCode: 1, stderr: 'lpstat: No destinations added.\n' },
+        'lpstat -v': { exitCode: 1, stderr: 'lpstat: No destinations added.\n' },
+      }),
+    });
+    const response = await getJson(h, '/printers/cups-queues');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual([]);
+  });
+});

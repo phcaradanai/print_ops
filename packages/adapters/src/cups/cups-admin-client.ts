@@ -38,6 +38,23 @@ export type CupsAdminResult =
       httpStatus?: number;
     };
 
+/**
+ * Answer to "is a CUPS scheduler answering here?", which is deliberately
+ * independent of whether any printer queue exists.
+ *
+ * A healthy CUPS with zero queues answers a root Get-Printer-Attributes request
+ * with a well-formed IPP response carrying `client-error-gone` (0x0406) — the
+ * resource `/` is not a queue. That is proof the scheduler is alive, so any
+ * decodable IPP response counts as success except an authentication rejection.
+ */
+export type CupsSchedulerProbe =
+  | { ok: true; httpStatus: number; ippStatus: number }
+  | { ok: false; reason: 'transport'; message: string; errorCode?: string; timedOut: boolean }
+  | { ok: false; reason: 'auth'; message: string; httpStatus: number; ippStatus?: number }
+  | { ok: false; reason: 'permission'; message: string; httpStatus: number; ippStatus?: number }
+  | { ok: false; reason: 'not-ipp'; message: string; httpStatus: number; errorType: string }
+  | { ok: false; reason: 'scheduler-error'; message: string; httpStatus: number; ippStatus?: number };
+
 const DEFAULT_SOCKET = '/run/cups/cups.sock';
 const DEFAULT_CUPS_PORT = 631;
 
@@ -98,6 +115,11 @@ function unauthorizedStatus(httpStatus: number, statusCode: number | undefined):
   return statusCode === 0x0401 || statusCode === 0x0402 || statusCode === 0x0403;
 }
 
+/** Four-digit hexadecimal IPP status, as it appears in CUPS diagnostics. */
+function hex(status: number): string {
+  return status.toString(16).padStart(4, '0');
+}
+
 function failure(
   transport: CupsAdminTarget,
   operation: string,
@@ -133,6 +155,86 @@ export class CupsAdminClient {
 
   get target(): CupsAdminTarget {
     return this.transport;
+  }
+
+  /**
+   * Ask the scheduler itself whether it is alive. No queue is required, which
+   * is what makes this usable on a freshly deployed CUPS with no printers.
+   */
+  async probeScheduler(options: IppRequestOptions = {}): Promise<CupsSchedulerProbe> {
+    const authority = this.transport.kind === 'socket'
+      ? `localhost:${DEFAULT_CUPS_PORT}`
+      : `${hostnameForUri(this.transport.hostname)}:${this.transport.port}`;
+    const body = encodeIppRequest(IPP_OPERATIONS.getPrinterAttributes, [
+      { tag: IPP_TAGS.charset, name: 'attributes-charset', value: 'utf-8' },
+      { tag: IPP_TAGS.naturalLanguage, name: 'attributes-natural-language', value: 'en' },
+      { tag: IPP_TAGS.uri, name: 'printer-uri', value: `ipp://${authority}/` },
+      { tag: IPP_TAGS.name, name: 'requesting-user-name', value: options.credentials?.user ?? 'printops' },
+      ...requestedAttributeList(['printer-name']),
+    ]);
+    const timeoutMs = options.timeoutMs ?? 5_000;
+    let response: { httpStatus: number; body: Buffer };
+    try {
+      response = await this.post(targetOf(this.transport), '/', body, {
+        timeoutMs,
+        credentials: options.credentials,
+        timeoutError: `CUPS scheduler probe timed out after ${timeoutMs}ms`,
+      });
+    } catch (error) {
+      const failure = error as NodeJS.ErrnoException;
+      const errorCode = typeof failure.code === 'string' ? failure.code : undefined;
+      return {
+        ok: false,
+        reason: 'transport',
+        message: failure.message || String(error),
+        ...(errorCode ? { errorCode } : {}),
+        timedOut: errorCode === 'ETIMEDOUT' || /timed out/i.test(failure.message ?? ''),
+      };
+    }
+
+    const httpStatus = response.httpStatus;
+    const statusMessage = `CUPS answered HTTP ${httpStatus} at ${authority}`;
+    if (httpStatus === 401) return { ok: false, reason: 'auth', message: statusMessage, httpStatus };
+    if (httpStatus === 403) return { ok: false, reason: 'permission', message: statusMessage, httpStatus };
+
+    let decoded: ReturnType<typeof decodeIppResponse>;
+    try {
+      decoded = decodeIppResponse(response.body);
+    } catch (error) {
+      const described = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        reason: 'not-ipp',
+        message: `The address answered HTTP ${httpStatus} but not with an IPP response (${described})`,
+        httpStatus,
+        errorType: error instanceof Error ? error.name : typeof error,
+      };
+    }
+
+    const ippStatus = decoded.statusCode;
+    // client-error-forbidden / client-error-not-authenticated
+    if (ippStatus === 0x0401 || ippStatus === 0x0402) {
+      return {
+        ok: false,
+        reason: 'auth',
+        message: decoded.statusMessage ?? `CUPS requires authentication (IPP status 0x${hex(ippStatus)})`,
+        httpStatus,
+        ippStatus,
+      };
+    }
+    if (ippStatus === 0x0403) {
+      return {
+        ok: false,
+        reason: 'permission',
+        message: decoded.statusMessage ?? `CUPS denied the probe (IPP status 0x${hex(ippStatus)})`,
+        httpStatus,
+        ippStatus,
+      };
+    }
+    if (httpStatus < 200 || httpStatus >= 300) {
+      return { ok: false, reason: 'scheduler-error', message: statusMessage, httpStatus, ippStatus };
+    }
+    return { ok: true, httpStatus, ippStatus };
   }
 
   /**

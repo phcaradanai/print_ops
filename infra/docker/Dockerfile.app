@@ -16,8 +16,14 @@ COPY packages/shared ./packages/shared
 COPY packages/adapters ./packages/adapters
 COPY apps/api ./apps/api
 COPY apps/web ./apps/web
+COPY scripts/verify-compiled-cups-adapter.mjs ./scripts/verify-compiled-cups-adapter.mjs
 RUN npm ci --no-audit --no-fund
 RUN npm run build:packages && npm run build -w apps/api
+# The runtime image only ships compiled workspaces. Fail the build when the
+# compiled CUPS adapter and the compiled route disagree (stale adapter dist,
+# missing contract method, or a route that still swallows every failure into
+# CUPS_UNREACHABLE), instead of discovering it at runtime.
+RUN node scripts/verify-compiled-cups-adapter.mjs --root /app
 RUN VITE_CONTROL_APP=false npm run build -w apps/web
 
 FROM node:22-bookworm-slim

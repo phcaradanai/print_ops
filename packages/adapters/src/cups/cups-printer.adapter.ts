@@ -1,7 +1,5 @@
 import type { PrinterAdapterPort, PrinterAdapterResult, QueueEntry, PrinterCapability, PrinterStatus, PrintCommand } from '@printerops/domain';
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { promisify } from 'node:util';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,8 +24,22 @@ import {
   type CupsAdminTarget,
   type CupsCredentials,
 } from './cups-admin-client.js';
-
-const exec = promisify(execFile);
+import {
+  CUPS_COMMAND_TIMEOUT_MS,
+  CUPS_QUERY_TIMEOUT_MS,
+  captureCupsCommand,
+  cupsCommandCaptureFromRunner,
+  cupsCommandError,
+  isEmptyDestinationList,
+  type CupsCommandCapture,
+  type CupsCommandResult,
+  type CupsCommandRunner,
+} from './cups-command.js';
+import {
+  CupsError,
+  createCupsDiagnostic,
+  type CupsErrorCode,
+} from './cups-errors.js';
 
 /** Compact vector artwork; CUPS uses the queue's default media and resolution. */
 function testPagePdf(): Buffer {
@@ -61,7 +73,10 @@ function testPagePdf(): Buffer {
 }
 
 export interface CupsPrinterDeps {
-  run: (file: string, args: string[], server?: string, timeoutMs?: number) => Promise<string>;
+  /** Throwing runner (legacy test seam). A rejected call means the command failed. */
+  run?: CupsCommandRunner;
+  /** Structured runner: resolves with exit code/streams instead of throwing. */
+  runCapture?: CupsCommandCapture;
   server?: string;
   queryPrinterJobs: typeof queryIppJobs;
   deviceVerifyTimeoutMs: number;
@@ -70,6 +85,8 @@ export interface CupsPrinterDeps {
   /** Injected printer-attribute reader used by network discovery. */
   probePrinter?: typeof getPrinterAttributes;
   credentials?: CupsCredentials;
+  /** Budget for one scheduler/connectivity probe; never applied to a print. */
+  connectivityTimeoutMs?: number;
 }
 
 /** A printer found on the network by asking the device itself, not CUPS. */
@@ -103,9 +120,26 @@ const nativeFormats = new Set([
   'application/epl', 'application/pcl', 'application/dpl', 'application/vnd.datamax-dpl',
 ]);
 
+/** errno values that mean the host name itself never resolved. */
+const DNS_FAILURE_ERRNOS = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NODATA', 'ENODATA']);
+
+/** errno values that mean the name resolved but nothing usable answered. */
+const TRANSPORT_FAILURE_ERRNOS = new Set([
+  'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNRESET',
+  'EPIPE', 'ENOENT', 'EADDRNOTAVAIL', 'EHOSTDOWN', 'ECONNABORTED',
+]);
+
+function isDnsFailure(code: string | undefined): boolean {
+  return code !== undefined && DNS_FAILURE_ERRNOS.has(code);
+}
+
+function isTransportFailure(code: string | undefined): boolean {
+  return code !== undefined && TRANSPORT_FAILURE_ERRNOS.has(code);
+}
+
 /**
  * Prefer the URI advertised for the transport that actually answered: printers
- * commonly advertise both `ipps://…` and `ipp://…`, and a queue created with
+ * commonly advertise both `ipps://ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦` and `ipp://ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â¦`, and a queue created with
  * the plain URI prints nothing when the device only serves TLS.
  */
 function preferredDeviceUri(endpoint: IppEndpoint, advertised: string[]): string {
@@ -197,12 +231,14 @@ function matchAttempt(jobs: IppRemoteJob[], jobTitle: string): AttemptMatch {
 export class CupsPrinterAdapter implements PrinterAdapterPort {
   readonly protocol = 'cups';
   readonly adapterName = 'CupsPrinterAdapter';
-  private readonly run: CupsPrinterDeps['run'];
+  private readonly run: CupsCommandRunner;
+  private readonly capture: CupsCommandCapture;
   private server: string | undefined;
   private readonly queryPrinterJobs: typeof queryIppJobs;
   private readonly deviceVerifyTimeoutMs: number;
   private readonly adminPost: typeof ippPostRequest;
   private readonly probePrinter: typeof getPrinterAttributes;
+  private readonly connectivityTimeoutMs: number;
   private credentials: CupsCredentials | undefined;
 
   constructor(deps: Partial<CupsPrinterDeps> = {}) {
@@ -211,13 +247,19 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
     this.deviceVerifyTimeoutMs = deps.deviceVerifyTimeoutMs ?? 40_000;
     this.adminPost = deps.adminPost ?? ippPostRequest;
     this.probePrinter = deps.probePrinter ?? getPrinterAttributes;
+    this.connectivityTimeoutMs = deps.connectivityTimeoutMs ?? 8_000;
     this.credentials = deps.credentials;
-    this.run = deps.run ?? (async (file, args, server, timeoutMs = 60_000) => {
-      const { stdout } = await exec(file, args, {
-        timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024,
-        env: { ...process.env, ...(server ? { CUPS_SERVER: server } : {}), LC_ALL: 'C.UTF-8' },
-      });
-      return stdout;
+    // Prefer the structured seam. The throwing seam stays supported for the
+    // existing tests, and is adapted so an injected failure still carries the
+    // exit code/streams when the caller can inspect them.
+    this.capture = deps.runCapture
+      ?? (deps.run ? cupsCommandCaptureFromRunner(deps.run) : captureCupsCommand);
+    this.run = deps.run ?? (async (file, args, server, timeoutMs = CUPS_COMMAND_TIMEOUT_MS) => {
+      const result = await this.capture(file, args, server, timeoutMs);
+      if (result.spawnError || result.timedOut || result.exitCode !== 0) {
+        throw cupsCommandError(result, `${file} ${args.join(' ')}`.trim(), this.endpoint(server));
+      }
+      return result.stdout;
     });
   }
 
@@ -229,9 +271,129 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
     this.server = server;
   }
 
+  /** Human-readable endpoint used in messages and diagnostics. */
+  private endpoint(server?: string): string {
+    return server ?? this.server ?? 'local CUPS socket';
+  }
+
+  /**
+   * Prove the configured address is a live CUPS scheduler.
+   *
+   * Connectivity, scheduler availability and queue enumeration are separate
+   * facts, so this check deliberately does not enumerate printers:
+   *   1. an IPP request to the scheduler root proves a CUPS scheduler answers
+   *      even when it has zero queues (a queue-less CUPS replies with a valid
+   *      IPP status for the root URI, not a connection error);
+   *   2. the CUPS client tools must exist and reach that scheduler, because
+   *      every other operation in this adapter shells out to them.
+   * A non-zero exit code alone is never treated as CUPS_UNREACHABLE.
+   */
   async assertServerReachable(server: string): Promise<void> {
-    const status = await this.run('lpstat', ['-r', '-p'], server, 8_000);
-    if (!/^scheduler is running\s*$/m.test(status)) throw new Error('CUPS scheduler did not respond');
+    const endpoint = this.endpoint(server);
+    const operation = 'assertServerReachable';
+    const target = this.adminFor(server);
+    const probe = await target.probeScheduler({
+      timeoutMs: this.connectivityTimeoutMs,
+      ...(this.credentials ? { credentials: this.credentials } : {}),
+    });
+    const base = { operation, endpoint };
+    let probeFacts: { httpStatus?: number; ippStatus?: number } = {};
+    let probeInconclusive: { message: string; httpStatus: number; errorType: string } | undefined;
+
+    if (!probe.ok) {
+      switch (probe.reason) {
+        case 'transport': {
+          // Only a recognised network errno or timeout is a connectivity
+          // failure; an unrecognised error keeps its own category so an
+          // internal bug is never disguised as CUPS_UNREACHABLE.
+          const connectivityCode: CupsErrorCode | undefined = probe.timedOut
+            ? 'CUPS_TIMEOUT'
+            : isDnsFailure(probe.errorCode)
+              ? 'CUPS_DNS_FAILED'
+              : isTransportFailure(probe.errorCode)
+                ? 'CUPS_UNREACHABLE'
+                : undefined;
+          const code: CupsErrorCode = connectivityCode ?? 'CUPS_OPERATION_FAILED';
+          throw new CupsError(
+            code,
+            code === 'CUPS_TIMEOUT'
+              ? `CUPS at ${endpoint} did not answer within ${this.connectivityTimeoutMs}ms.`
+              : code === 'CUPS_DNS_FAILED'
+                ? `Cannot resolve the CUPS host name in ${endpoint}.`
+                : code === 'CUPS_UNREACHABLE'
+                  ? `Cannot connect to CUPS at ${endpoint}: nothing answered on the CUPS port.`
+                  : `The CUPS connectivity probe for ${endpoint} failed unexpectedly: ${probe.message}`,
+            createCupsDiagnostic({
+              ...base,
+              errorType: probe.errorCode ?? (probe.timedOut ? 'TimeoutError' : 'UnexpectedError'),
+              message: probe.message,
+              originalError: { name: probe.errorCode ?? 'Error', ...(probe.errorCode ? { code: probe.errorCode } : {}), message: probe.message },
+              timedOut: probe.timedOut,
+            }),
+          );
+        }
+        case 'auth':
+          throw new CupsError(
+            'CUPS_AUTH_FAILED',
+            `CUPS at ${endpoint} requires authentication for a connectivity check. Enter the CUPS administrator credentials.`,
+            createCupsDiagnostic({ ...base, message: probe.message, httpStatus: probe.httpStatus, ippStatus: probe.ippStatus }),
+          );
+        case 'permission':
+          throw new CupsError(
+            'CUPS_PERMISSION_DENIED',
+            `CUPS at ${endpoint} denied the connectivity check for the configured user.`,
+            createCupsDiagnostic({ ...base, message: probe.message, httpStatus: probe.httpStatus, ippStatus: probe.ippStatus }),
+          );
+        case 'scheduler-error':
+          throw new CupsError(
+            'CUPS_SCHEDULER_UNAVAILABLE',
+            `CUPS at ${endpoint} answered with an error instead of an IPP response (HTTP ${probe.httpStatus}).`,
+            createCupsDiagnostic({ ...base, message: probe.message, httpStatus: probe.httpStatus, ippStatus: probe.ippStatus }),
+          );
+        case 'not-ipp': {
+          // A CUPS configured with `DefaultEncryption Required` answers a
+          // plaintext IPP request with HTTP 426; the CUPS client tools upgrade
+          // to TLS themselves, so let lpstat decide instead of rejecting a
+          // hardened but healthy scheduler. Anything else that answers without
+          // IPP is not a CUPS scheduler.
+          if (probe.httpStatus !== 426) {
+            throw new CupsError(
+              'CUPS_SCHEDULER_UNAVAILABLE',
+              `Something answered at ${endpoint}, but it is not a CUPS scheduler (no IPP response).`,
+              createCupsDiagnostic({ ...base, message: probe.message, httpStatus: probe.httpStatus, errorType: probe.errorType }),
+            );
+          }
+          probeInconclusive = { message: probe.message, httpStatus: probe.httpStatus, errorType: probe.errorType };
+          probeFacts = { httpStatus: probe.httpStatus };
+          break;
+        }
+      }
+    } else {
+      probeFacts = { httpStatus: probe.httpStatus, ippStatus: probe.ippStatus };
+    }
+
+    const client = await this.capture('lpstat', ['-r'], server, this.connectivityTimeoutMs);
+    if (client.spawnError || client.timedOut || client.exitCode !== 0) {
+      throw cupsCommandError(client, `${operation} (lpstat -r)`, endpoint);
+    }
+    // `lpstat -r` reports scheduler reachability, not queue state; zero queues
+    // still prints "scheduler is running".
+    if (!/scheduler is running/i.test(client.stdout)) {
+      throw new CupsError(
+        'CUPS_SCHEDULER_UNAVAILABLE',
+        `CUPS at ${endpoint} did not report a running scheduler.`,
+        createCupsDiagnostic({
+          ...base,
+          message: probeInconclusive?.message
+            ?? ((client.stderr || client.stdout).trim() || 'lpstat -r did not report a running scheduler'),
+          exitCode: client.exitCode,
+          stdout: client.stdout,
+          stderr: client.stderr,
+          errorType: probeInconclusive?.errorType,
+          ...probeFacts,
+        }),
+      );
+    }
   }
 
   /** CUPS runs as a station-local spooler, so PrintOps manages its queues. */
@@ -252,8 +414,12 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
     return resolved ? { credentials: resolved } : {};
   }
 
+  private adminFor(server?: string): CupsAdminClient {
+    return new CupsAdminClient(resolveCupsAdminTarget(server ?? this.server), this.adminPost);
+  }
+
   private admin(): CupsAdminClient {
-    return new CupsAdminClient(this.getAdminTarget(), this.adminPost);
+    return this.adminFor();
   }
 
   /** Create the CUPS queue for a discovered device, without running lpadmin. */
@@ -282,9 +448,13 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
     return this.admin().queueAttributes(name, this.adminOptions(credentials));
   }
 
-  /** Device URIs of every configured queue, keyed by queue name. */
+  /**
+   * Device URIs of every configured queue, keyed by queue name.
+   * A scheduler with zero queues answers `lpstat -v` with exit code 1 and
+   * "No destinations added." ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â that is an empty map, not a failure.
+   */
   async listQueueDevices(): Promise<Record<string, string>> {
-    const output = await this.run('lpstat', ['-v'], this.server, 8_000);
+    const output = await this.queryDestinations(['-v'], 'listQueueDevices');
     const devices: Record<string, string> = {};
     for (const line of output.split('\n')) {
       const match = /^device for (\S+): (.+)$/.exec(line.trim());
@@ -359,8 +529,21 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
     return match[1]!;
   }
 
+  /**
+   * Enumerate a destination set without conflating an empty CUPS with a broken
+   * one. `lpstat` signals "no destinations added" with exit code 1 on a healthy
+   * scheduler, so the real operation result decides instead of the exit code.
+   */
+  private async queryDestinations(args: string[], operation: string): Promise<string> {
+    const result: CupsCommandResult = await this.capture('lpstat', args, this.server, CUPS_QUERY_TIMEOUT_MS);
+    if (!result.spawnError && !result.timedOut && (result.exitCode === 0 || isEmptyDestinationList(result))) {
+      return result.stdout;
+    }
+    throw cupsCommandError(result, `lpstat ${args.join(' ')} (${operation})`, this.endpoint());
+  }
+
   async listPrinters(): Promise<string[]> {
-    const output = await this.run('lpstat', ['-p'], this.server, 8_000);
+    const output = await this.queryDestinations(['-p'], 'listPrinters');
     return output.split('\n').flatMap((line) => {
       const name = /^printer (\S+) /.exec(line)?.[1];
       return name && queueName.test(name) ? [name] : [];

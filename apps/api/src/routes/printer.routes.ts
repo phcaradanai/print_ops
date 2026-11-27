@@ -1,8 +1,13 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { CreatePrinterService } from '../services/create-printer.service.js';
 import type { GetPrinterStatusService } from '../services/get-printer-status.service.js';
 import { evaluatePrinterReadiness, type PrinterRepositoryPort } from '@printerops/domain';
-import type { AdapterRegistry, CupsPrinterAdapter } from '@printerops/adapters';
+import {
+  missingCupsServerMethods,
+  type AdapterRegistry,
+  type CupsPrinterAdapter,
+  type CupsServerControlMethod,
+} from '@printerops/adapters';
 import { AppError, NotFoundError, ValidationError } from '@printerops/shared';
 import {
   cupsAdminSettings,
@@ -10,6 +15,7 @@ import {
   normalizeCupsServer,
   type cupsServerSettings,
 } from '../infra/cups-server-settings.js';
+import { replyCupsFailure } from '../infra/http/cups-failure.js';
 import { parseNetworkTargets } from '../services/network-printer-search.service.js';
 import type { CupsProvisioningService, CupsQueueInput } from '../services/cups-provisioning.service.js';
 import { requirePermission } from './v1/permission-guard.js';
@@ -50,6 +56,33 @@ export async function printerRoutes(
   const control = { onRequest: [requirePermission('printer:control')] };
   const update = { onRequest: [requirePermission('printer:update')] };
 
+  /**
+   * Resolve the CUPS adapter and prove the runtime build actually implements
+   * the methods this route calls. A stale `@printerops/adapters/dist` makes
+   * them undefined; calling one used to be caught by a bare `catch` and
+   * reported as CUPS_UNREACHABLE, which hid a broken build behind a network
+   * diagnosis.
+   */
+  function requireCups(
+    methods: readonly CupsServerControlMethod[],
+    req: FastifyRequest,
+  ): CupsPrinterAdapter {
+    if (!deps.cups) throw new NotFoundError('CUPS', 'local adapter');
+    const missing = missingCupsServerMethods(deps.cups, methods);
+    if (missing.length === 0) return deps.cups;
+    req.log.error(
+      { url: req.raw.url, missingMethods: missing },
+      'CUPS adapter is missing required methods; the installed adapter build is stale',
+    );
+    throw new AppError(
+      'CUPS_ADAPTER_CONTRACT_MISMATCH',
+      `The installed CUPS adapter does not implement ${missing.join(', ')}. `
+        + 'The @printerops/adapters build in this image is stale or incomplete; rebuild and redeploy the app image.',
+      500,
+      { missingMethods: missing, adapterName: (deps.cups as { adapterName?: string }).adapterName },
+    );
+  }
+
   app.get('/printers', read, async () => {
     return deps.printers.findAll();
   });
@@ -60,9 +93,8 @@ export async function printerRoutes(
     return reply.status(201).send(printer);
   });
 
-  app.get('/printers/cups-server', read, async () => {
-    if (!deps.cups) throw new NotFoundError('CUPS', 'local adapter');
-    return { server: deps.cups.getServer() };
+  app.get('/printers/cups-server', read, async (req) => {
+    return { server: requireCups(['getServer'], req).getServer() };
   });
 
   app.put<{ Body: { server: string } }>('/printers/cups-server', {
@@ -70,32 +102,61 @@ export async function printerRoutes(
     schema: { body: {
       type: 'object', required: ['server'], properties: { server: { type: 'string', maxLength: 260 } },
     } },
-  }, async (req) => {
-    if (!deps.cups || !deps.cupsSettings) throw new NotFoundError('CUPS', 'local adapter');
+  }, async (req, reply) => {
+    const cups = requireCups(['getServer', 'setServer', 'assertServerReachable'], req);
+    if (!deps.cupsSettings) throw new NotFoundError('CUPS', 'local adapter');
+    // The requested server is the one that must be probed and saved; it is not
+    // validated against the environment default or a previously saved value.
     const server = normalizeCupsServer(req.body.server);
+    const context = { operation: 'PUT /printers/cups-server', endpoint: server };
     try {
-      await deps.cups.assertServerReachable(server);
-    } catch {
-      throw new AppError('CUPS_UNREACHABLE', `Cannot connect to CUPS at ${server}`, 422);
+      await cups.assertServerReachable(server);
+    } catch (error) {
+      // Keep the original exception: it is logged with structured diagnostics
+      // and mapped to a status that matches its actual failure category.
+      return replyCupsFailure(reply, req, error, context);
     }
-    await deps.cupsSettings.save(server);
-    deps.cups.setServer(server);
+    try {
+      await deps.cupsSettings.save(server);
+    } catch (error) {
+      req.log.error(
+        { operation: context.operation, endpoint: server, errorType: error instanceof Error ? error.name : typeof error },
+        'unable to persist the CUPS server setting',
+      );
+      throw new AppError(
+        'CUPS_SETTINGS_WRITE_FAILED',
+        `Cannot save the CUPS server setting: ${error instanceof Error ? error.message : String(error)}`,
+        500,
+      );
+    }
+    cups.setServer(server);
     return { server };
   });
 
-  app.get('/printers/cups-queues', read, async () => {
-    if (!deps.cups) throw new NotFoundError('CUPS', 'local adapter');
-    const [queues, printers, devices] = await Promise.all([
-      deps.cups.listPrinters(),
-      deps.printers.findAll(),
-      deps.cups.listQueueDevices(),
-    ]);
-    const registered = new Set(printers.filter((printer) => printer.protocol === 'cups').map((printer) => printer.connectionUri));
-    return queues.map((name) => ({
-      name,
-      registered: registered.has(`cups://${name}`),
-      deviceUri: devices[name],
-    }));
+  app.get('/printers/cups-queues', read, async (req, reply) => {
+    const cups = requireCups(['getServer', 'listPrinters', 'listQueueDevices'], req);
+    const context = {
+      operation: 'GET /printers/cups-queues',
+      endpoint: cups.getServer() || 'local CUPS socket',
+    };
+    try {
+      // A reachable CUPS with zero queues returns [] here: "no destinations
+      // added" is the successful empty result of the query, not an outage.
+      const [queues, printers, devices] = await Promise.all([
+        cups.listPrinters(),
+        deps.printers.findAll(),
+        cups.listQueueDevices(),
+      ]);
+      const registered = new Set(printers.filter((printer) => printer.protocol === 'cups').map((printer) => printer.connectionUri));
+      return queues.map((name) => ({
+        name,
+        registered: registered.has(`cups://${name}`),
+        deviceUri: devices[name],
+      }));
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      return replyCupsFailure(reply, req, error, context);
+    }
   });
 
   app.get('/printers/cups-admin', read, async () => {
@@ -163,31 +224,47 @@ export async function printerRoutes(
   }, async (req, reply) => {
     if (!deps.cupsProvisioning) throw new NotFoundError('CUPS', 'local adapter');
     const credentials = await adminCredentials({ user: req.body.adminUser, password: req.body.adminPassword });
-    const result = await deps.cupsProvisioning.createQueue({
-      queue: req.body.queue,
-      host: req.body.host,
-      deviceUri: req.body.deviceUri,
-      info: req.body.info,
-      location: req.body.location,
-    }, (req.user as { sub: string }).sub, credentials);
-    if (req.body.adminUser && req.body.adminPassword && deps.cupsAdmin && deps.cups) {
-      const stored = normalizeCupsAdminCredentials(req.body);
-      await deps.cupsAdmin.save(stored);
-      deps.cups.setAdminCredentials(stored);
+    try {
+      const result = await deps.cupsProvisioning.createQueue({
+        queue: req.body.queue,
+        host: req.body.host,
+        deviceUri: req.body.deviceUri,
+        info: req.body.info,
+        location: req.body.location,
+      }, (req.user as { sub: string }).sub, credentials);
+      if (req.body.adminUser && req.body.adminPassword && deps.cupsAdmin && deps.cups) {
+        const stored = normalizeCupsAdminCredentials(req.body);
+        await deps.cupsAdmin.save(stored);
+        deps.cups.setAdminCredentials(stored);
+      }
+      return reply.status(result.created ? 201 : 200).send(result);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      return replyCupsFailure(reply, req, error, {
+        operation: 'POST /printers/cups-queues',
+        endpoint: deps.cups?.getServer() || 'local CUPS socket',
+      });
     }
-    return reply.status(result.created ? 201 : 200).send(result);
   });
 
   // Register a queue that already exists in CUPS (created by a vendor tool).
   app.post<{ Params: { queue: string } }>('/printers/cups-queues/:queue', create, async (req, reply) => {
     const { queue } = req.params;
-    if (!deps.cups) throw new NotFoundError('CUPS', 'local adapter');
+    const cups = requireCups(['getServer', 'listPrinters'], req);
     const actorId = (req.user as { sub: string }).sub;
-    if (deps.cupsProvisioning) {
-      const result = await deps.cupsProvisioning.registerQueue(queue, actorId);
-      return reply.status(result.registered ? 201 : 200).send(result.printer);
+    try {
+      if (deps.cupsProvisioning) {
+        const result = await deps.cupsProvisioning.registerQueue(queue, actorId);
+        return reply.status(result.registered ? 201 : 200).send(result.printer);
+      }
+      if (!(await cups.listPrinters()).includes(queue)) throw new NotFoundError('CUPS queue', queue);
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      return replyCupsFailure(reply, req, error, {
+        operation: 'POST /printers/cups-queues/:queue',
+        endpoint: cups.getServer() || 'local CUPS socket',
+      });
     }
-    if (!(await deps.cups.listPrinters()).includes(queue)) throw new NotFoundError('CUPS queue', queue);
     const connectionUri = `cups://${queue}`;
     const existing = (await deps.printers.findAll()).find(
       (printer) => printer.protocol === 'cups' && printer.connectionUri === connectionUri,

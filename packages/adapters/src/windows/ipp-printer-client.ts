@@ -477,7 +477,11 @@ export function ippPostRequest(
       response.on('error', reject);
     });
     request.setTimeout(timeoutMs, () => {
-      request.destroy(new Error(options.timeoutError ?? `IPP request timed out after ${timeoutMs}ms`));
+      const timeout = new Error(options.timeoutError ?? `IPP request timed out after ${timeoutMs}ms`);
+      // Tag the failure so callers can distinguish "no answer in time" from
+      // "the endpoint answered with an error" without parsing the message.
+      (timeout as NodeJS.ErrnoException).code = 'ETIMEDOUT';
+      request.destroy(timeout);
     });
     request.on('error', reject);
     request.end(body);
