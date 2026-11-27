@@ -17,6 +17,8 @@ import { InMemoryAuditRepository } from '../infra/repos/in-memory-audit.repo.js'
 import { CreatePrinterService } from '../services/create-printer.service.js';
 import { GetPrinterStatusService } from '../services/get-printer-status.service.js';
 import { cupsServerSettings } from '../infra/cups-server-settings.js';
+import type { CupsProvisioningService } from '../services/cups-provisioning.service.js';
+import { AppError } from '@printerops/shared';
 
 const apps: ReturnType<typeof Fastify>[] = [];
 const dataDirs: string[] = [];
@@ -73,6 +75,7 @@ type Harness = Awaited<ReturnType<typeof buildHarness>>;
 async function buildHarness(options: {
   cups?: unknown;
   cupsSettings?: boolean;
+  cupsProvisioning?: unknown;
   runCapture?: CupsCommandCapture;
   adminPost?: ReturnType<typeof probeOk>;
   server?: string;
@@ -107,6 +110,9 @@ async function buildHarness(options: {
     getPrinterStatus: new GetPrinterStatusService(printers, registry),
     cups: adapter as CupsPrinterAdapter,
     cupsSettings: options.cupsSettings === false ? undefined : cupsSettings,
+    ...(options.cupsProvisioning
+      ? { cupsProvisioning: options.cupsProvisioning as CupsProvisioningService }
+      : {}),
   });
   return {
     app,
@@ -332,5 +338,127 @@ describe('GET /printers/cups-queues', () => {
     const response = await getJson(h, '/printers/cups-queues');
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual([]);
+  });
+});
+
+describe('GET /printers/cups-ppds', () => {
+  it('lists the drivers the CUPS server can install, filtered by search', async () => {
+    const h = await buildHarness({ runCapture: capture({ 'lpinfo -m': { stdout: `EPSON/tm-ba-thermal-rastertotmtr-203.ppd EPSON TM Thermal (203dpi)\nEPSON/tm-ba-thermal-rastertotmtr-180.ppd EPSON TM Thermal (180dpi)\nfoomatic-db-compressed-ppds:0/ppd/foomatic-ppd/HP-LaserJet-4.ppd HP LaserJet 4 Foomatic/ljet4` } }) });
+    const response = await getJson(h, '/printers/cups-ppds?search=epson&limit=10');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      ppds: [
+        { name: 'EPSON/tm-ba-thermal-rastertotmtr-203.ppd', makeModel: 'EPSON TM Thermal (203dpi)' },
+        { name: 'EPSON/tm-ba-thermal-rastertotmtr-180.ppd', makeModel: 'EPSON TM Thermal (180dpi)' },
+      ],
+    });
+  });
+
+  it('returns an empty list when no driver matches', async () => {
+    const h = await buildHarness({ runCapture: capture({ 'lpinfo -m': { stdout: `EPSON/tm-ba-thermal-rastertotmtr-203.ppd EPSON TM Thermal (203dpi)\nEPSON/tm-ba-thermal-rastertotmtr-180.ppd EPSON TM Thermal (180dpi)\nfoomatic-db-compressed-ppds:0/ppd/foomatic-ppd/HP-LaserJet-4.ppd HP LaserJet 4 Foomatic/ljet4` } }) });
+    const response = await getJson(h, '/printers/cups-ppds?search=no-such-driver');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ ppds: [] });
+  });
+
+  it('reports a stale adapter build instead of an empty driver list', async () => {
+    const staleAdapter = {
+      adapterName: 'CupsPrinterAdapter',
+      getServer: () => 'cups:631',
+      setServer: () => undefined,
+      assertServerReachable: async () => undefined,
+      listPrinters: async () => [],
+      listQueueDevices: async () => ({}),
+      // listPpds is absent
+    };
+    const h = await buildHarness({ cups: staleAdapter });
+    const response = await getJson(h, '/printers/cups-ppds');
+    expect(response.statusCode).toBe(500);
+    expect(response.json()).toMatchObject({ code: 'CUPS_ADAPTER_CONTRACT_MISMATCH' });
+  });
+
+  it('maps a driver-list failure to the CUPS error contract', async () => {
+    const h = await buildHarness({
+      runCapture: capture({ 'lpinfo -m': { exitCode: 1, stderr: 'lpstat: Scheduler is not running.\n' } }),
+    });
+    const response = await getJson(h, '/printers/cups-ppds');
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({ code: 'CUPS_UNREACHABLE' });
+  });
+});
+
+describe('POST /printers/cups-queues with a chosen driver', () => {
+  function fakeProvisioning(overrides: { created?: boolean; error?: unknown } = {}) {
+    const calls: Array<Record<string, unknown>> = [];
+    const createQueue = vi.fn(async (input: Record<string, unknown>) => {
+      calls.push(input);
+      if (overrides.error) throw overrides.error;
+      return {
+        queue: input['queue'] ?? 'PRINT_192_168_10_164',
+        deviceUri: input['deviceUri'],
+        ppdName: input['ppdName'] ?? 'raw',
+        created: overrides.created ?? true,
+        registered: true,
+        printer: { id: 'printer-1', code: 'CUPS_x', name: 'x', protocol: 'cups', connectionUri: 'cups://x', isActive: true },
+        device: { host: '192.168.10.164', uri: input['deviceUri'], secure: false, formats: [], driverless: false },
+        readiness: { ready: true, reasons: [] },
+      };
+    });
+    return { createQueue, calls };
+  }
+
+  it('creates an Epson TM queue from a device URI and vendor PPD', async () => {
+    const provisioning = fakeProvisioning();
+    const h = await buildHarness({ cupsProvisioning: provisioning });
+    const response = await h.app.inject({
+      method: 'POST',
+      url: '/printers/cups-queues',
+      headers: { authorization: `Bearer ${h.token}` },
+      payload: {
+        queue: 'epsonTM-L100',
+        deviceUri: 'escposack://192.168.10.164:9100',
+        ppdName: 'EPSON/tm-ba-thermal-rastertotmtr-203.ppd',
+        adminUser: 'printops',
+        adminPassword: 'Passw0rd!',
+      },
+    });
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({
+      queue: 'epsonTM-L100',
+      ppdName: 'EPSON/tm-ba-thermal-rastertotmtr-203.ppd',
+      created: true,
+    });
+    expect(provisioning.calls[0]).toMatchObject({
+      queue: 'epsonTM-L100',
+      deviceUri: 'escposack://192.168.10.164:9100',
+      ppdName: 'EPSON/tm-ba-thermal-rastertotmtr-203.ppd',
+    });
+  });
+
+  it('keeps the automatic driver choice when no PPD is sent', async () => {
+    const provisioning = fakeProvisioning();
+    const h = await buildHarness({ cupsProvisioning: provisioning });
+    const response = await h.app.inject({
+      method: 'POST',
+      url: '/printers/cups-queues',
+      headers: { authorization: `Bearer ${h.token}` },
+      payload: { queue: 'AUTO_QUEUE', deviceUri: 'socket://192.168.10.30:9100' },
+    });
+    expect(response.statusCode).toBe(201);
+    expect(provisioning.calls[0]).toMatchObject({ queue: 'AUTO_QUEUE', deviceUri: 'socket://192.168.10.30:9100' });
+    expect(provisioning.calls[0]!['ppdName']).toBeUndefined();
+  });
+
+  it('returns the CUPS administrator-required error unchanged', async () => {
+    const provisioning = fakeProvisioning({ error: new AppError('CUPS_ADMIN_REQUIRED', 'CUPS needs administrator credentials', 403) });
+    const h = await buildHarness({ cupsProvisioning: provisioning });
+    const response = await h.app.inject({
+      method: 'POST',
+      url: '/printers/cups-queues',
+      headers: { authorization: `Bearer ${h.token}` },
+      payload: { queue: 'Q1', deviceUri: 'socket://192.168.10.30:9100' },
+    });
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toMatchObject({ code: 'CUPS_ADMIN_REQUIRED' });
   });
 });

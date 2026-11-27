@@ -14,7 +14,14 @@ import { readFile, access } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { join, resolve } from 'node:path';
 
-const REQUIRED_METHODS = ['getServer', 'setServer', 'assertServerReachable', 'listPrinters', 'listQueueDevices'];
+const REQUIRED_METHODS = [
+  'getServer',
+  'setServer',
+  'assertServerReachable',
+  'listPrinters',
+  'listQueueDevices',
+  'listPpds',
+];
 
 function parseArgs(argv) {
   let root = process.cwd();

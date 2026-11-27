@@ -35,6 +35,8 @@ export type CupsScanReport = {
 export type CupsQueueCreation = {
   queue: string;
   deviceUri: string;
+  /** PPD installed for this queue (`raw` for byte-stream backends). */
+  ppdName: string;
   /** True when this call created the queue in CUPS. */
   created: boolean;
   /** True when this call registered the printer record in PrintOps. */
@@ -48,9 +50,36 @@ export type CupsQueueInput = {
   queue?: string;
   host?: string;
   deviceUri?: string;
+  /** CUPS PPD to install: `raw`, `everywhere`, or an installed PPD name. */
+  ppdName?: string;
   info?: string;
   location?: string;
 };
+
+/** CUPS backends PrintOps may hand to a queue as its device URI. */
+const DEVICE_URI_SCHEME = /^(ipps?|socket|lpd|usb|escposack):\/\//i;
+
+/**
+ * A PPD name is either one of CUPS' two special names or a scheduler-local
+ * name such as `EPSON/tm-ba-thermal-rastertotmtr-203.ppd`. Reject path
+ * traversal and anything the scheduler would have to interpret.
+ */
+const PPD_NAME = /^(?:raw|everywhere|[A-Za-z0-9][A-Za-z0-9._+:-]{0,127}(?:\/[A-Za-z0-9][A-Za-z0-9._+:-]{0,127})*)$/;
+
+function normalizePpdName(value: string | undefined, deviceUri: string): string {
+  const requested = value?.trim();
+  if (!requested) {
+    // Driverless IPP printers can use CUPS' synthetic PPD; byte-stream
+    // backends (socket/escposack/usb/lpd) need a raw queue.
+    return /^ipps?:\/\//i.test(deviceUri) ? 'everywhere' : 'raw';
+  }
+  if (requested.length > 256 || !PPD_NAME.test(requested) || requested.includes('..')) {
+    throw new ValidationError(
+      'Choose the CUPS driver by its PPD name, such as raw, everywhere or EPSON/tm-ba-thermal-rastertotmtr-203.ppd',
+    );
+  }
+  return requested;
+}
 
 export class CupsProvisioningService {
   constructor(
@@ -83,6 +112,7 @@ export class CupsProvisioningService {
     const device = await this.resolveDevice(input, credentials);
     const queue = this.normalizeQueueName(input.queue, device);
     const connectionUri = `cups://${queue}`;
+    const ppdName = normalizePpdName(input.ppdName, device.uri);
 
     const existingQueues = await this.cups.listPrinters();
     let created = false;
@@ -91,6 +121,7 @@ export class CupsProvisioningService {
         {
           name: queue,
           deviceUri: device.uri,
+          ppdName,
           info: input.info ?? device.makeModel ?? device.info ?? queue,
           location: input.location,
           shared: true,
@@ -121,7 +152,7 @@ export class CupsProvisioningService {
       connectionUri,
       input.info ?? device.makeModel ?? device.info ?? queue,
       actorId,
-      { deviceUri: device.uri, host: device.host, created },
+      { deviceUri: device.uri, host: device.host, ppdName, created },
     );
 
     await this.audit.create({
@@ -130,10 +161,10 @@ export class CupsProvisioningService {
       actorId,
       resourceType: 'printer',
       resourceId: printer.id,
-      metadata: { queue, deviceUri: device.uri, created, registered, readiness },
+      metadata: { queue, deviceUri: device.uri, ppdName, created, registered, readiness },
     });
 
-    return { queue, deviceUri: device.uri, created, registered, printer, device, readiness };
+    return { queue, deviceUri: device.uri, ppdName, created, registered, printer, device, readiness };
   }
 
   /** Register an existing CUPS queue; the legacy import path shares this. */
@@ -215,10 +246,12 @@ export class CupsProvisioningService {
     if (!rawUri) {
       throw new ValidationError('Enter the printer host or its device URI');
     }
-    if (!/^(ipps?|socket|lpd|usb):\/\//i.test(rawUri)) {
-      throw new ValidationError('Use an ipp://, ipps://, socket://, lpd:// or usb:// device URI');
+    if (!DEVICE_URI_SCHEME.test(rawUri)) {
+      throw new ValidationError(
+        'Use an ipp://, ipps://, socket://, escposack://, lpd:// or usb:// device URI',
+      );
     }
-    const host = /^(?:ipps?):\/\/(?:\[([^\]]+)\]|([^/:]+))/i.exec(rawUri);
+    const host = /^(?:ipps?|socket|escposack|lpd):\/\/(?:\[([^\]]+)\]|([^/:]+))/i.exec(rawUri);
     return {
       host: host?.[1] ?? host?.[2] ?? rawUri,
       uri: rawUri,

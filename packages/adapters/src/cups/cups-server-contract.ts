@@ -13,6 +13,7 @@ export const CUPS_SERVER_CONTROL_METHODS = [
   'assertServerReachable',
   'listPrinters',
   'listQueueDevices',
+  'listPpds',
 ] as const;
 
 export type CupsServerControlMethod = (typeof CUPS_SERVER_CONTROL_METHODS)[number];

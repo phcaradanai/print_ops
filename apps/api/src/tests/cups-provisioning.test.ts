@@ -6,6 +6,7 @@ import {
   type IppTarget,
 } from '@printerops/adapters';
 import { CupsPrinterAdapter } from '@printerops/adapters';
+import { ValidationError } from '@printerops/shared';
 import { InMemoryAuditRepository } from '../infra/repos/in-memory-audit.repo.js';
 import { InMemoryEventBus } from '../infra/eventbus/in-memory-eventbus.js';
 import { InMemoryPrinterRepository } from '../infra/repos/in-memory-printer.repo.js';
@@ -31,6 +32,16 @@ function ippResponse(
   }
   chunks.push(Buffer.from([0x03]));
   return Buffer.concat(chunks);
+}
+
+/** First string value of an attribute anywhere in an IPP request body. */
+function requestAttribute(body: Buffer, name: string): string | undefined {
+  const decoded = decodeIppResponse(body);
+  for (const group of decoded.groups) {
+    const found = group.attributes.get(name)?.[0];
+    if (typeof found === 'string') return found;
+  }
+  return undefined;
 }
 
 type Harness = Awaited<ReturnType<typeof harness>>;
@@ -184,5 +195,55 @@ describe('CUPS provisioning', () => {
     await expect(h.service.createQueue({ host: '192.168.10.11', queue: 'bad name' }, 'operator-1'))
       .rejects.toThrow();
     await expect(h.service.createQueue({ queue: 'NO_DEVICE' }, 'operator-1')).rejects.toThrow();
+  });
+
+  it('creates an Epson TM queue from a device URI and vendor PPD without a host probe', async () => {
+    const result = await h.service.createQueue({
+      queue: 'epsonTM-L100',
+      deviceUri: 'escposack://192.168.10.164:9100',
+      ppdName: 'EPSON/tm-ba-thermal-rastertotmtr-203.ppd',
+    }, 'operator-1');
+
+    expect(result.created).toBe(true);
+    expect(result.ppdName).toBe('EPSON/tm-ba-thermal-rastertotmtr-203.ppd');
+    expect(result.device.uri).toBe('escposack://192.168.10.164:9100');
+    expect(result.device.host).toBe('192.168.10.164');
+    const add = h.adminPosts.find((post) => post.body.readUInt16BE(2) === 0x4003)!;
+    expect(requestAttribute(add.body, 'device-uri')).toBe('escposack://192.168.10.164:9100');
+    expect(requestAttribute(add.body, 'ppd-name')).toBe('EPSON/tm-ba-thermal-rastertotmtr-203.ppd');
+  });
+
+  it('defaults byte-stream devices to a raw queue and IPP devices to IPP Everywhere', async () => {
+    const raw = await h.service.createQueue(
+      { queue: 'SOCKET_RAW', deviceUri: 'socket://192.168.10.30:9100' },
+      'operator-1',
+    );
+    const driverless = await h.service.createQueue(
+      { queue: 'IPP_EVERY', deviceUri: 'ipp://192.168.10.31/ipp/print' },
+      'operator-1',
+    );
+    expect(raw.ppdName).toBe('raw');
+    expect(driverless.ppdName).toBe('everywhere');
+    const ppdNames = h.adminPosts
+      .filter((post) => post.body.readUInt16BE(2) === 0x4003)
+      .map((post) => requestAttribute(post.body, 'ppd-name'));
+    expect(ppdNames).toEqual(['raw', 'everywhere']);
+  });
+
+  it('rejects unsafe or unknown driver names before touching CUPS', async () => {
+    for (const ppdName of ['../../etc/passwd', '/etc/passwd', 'bad name', 'x'.repeat(300), 'EPSON/../x.ppd']) {
+      await expect(h.service.createQueue(
+        { queue: 'BAD_PPD', deviceUri: 'socket://192.168.10.30:9100', ppdName },
+        'operator-1',
+      )).rejects.toBeInstanceOf(ValidationError);
+    }
+    expect(h.adminPosts.filter((post) => post.body.readUInt16BE(2) === 0x4003)).toHaveLength(0);
+  });
+
+  it('rejects a device URI scheme CUPS cannot print through', async () => {
+    await expect(h.service.createQueue(
+      { queue: 'HTTP_QUEUE', deviceUri: 'http://192.168.10.30/print' },
+      'operator-1',
+    )).rejects.toBeInstanceOf(ValidationError);
   });
 });

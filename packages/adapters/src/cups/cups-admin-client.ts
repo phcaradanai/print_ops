@@ -120,6 +120,48 @@ function hex(status: number): string {
   return status.toString(16).padStart(4, '0');
 }
 
+/**
+ * CUPS answers an unauthenticated administrative request with an HTTP 401 and
+ * an HTML login page, not an IPP body. Recognise that before decoding so a
+ * missing credential is reported as "credentials required" instead of a
+ * misleading IPP parse error.
+ */
+function isIppResponseBody(body: Buffer): boolean {
+  if (body.length < 9) return false;
+  // IPP/1.x and IPP/2.x both start with a major version byte of 1 or 2.
+  return body[0] === 0x01 || body[0] === 0x02;
+}
+
+/** Decode only when the body really is IPP; otherwise leave the status alone. */
+function tryDecodeIpp(body: Buffer): { statusCode: number; statusMessage?: string } | undefined {
+  if (!isIppResponseBody(body)) return undefined;
+  try {
+    const decoded = decodeIppResponse(body);
+    return { statusCode: decoded.statusCode, ...(decoded.statusMessage ? { statusMessage: decoded.statusMessage } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** HTTP-level failure for a response that carried no IPP body. */
+function httpFailure(
+  transport: CupsAdminTarget,
+  label: string,
+  httpStatus: number,
+): CupsAdminResult {
+  const unauthorized = httpStatus === 401 || httpStatus === 403;
+  return {
+    ok: false,
+    transport: targetOf(transport),
+    unauthorized,
+    notFound: httpStatus === 404,
+    message: unauthorized
+      ? `CUPS needs administrator credentials for ${label} (HTTP ${httpStatus})`
+      : `CUPS returned HTTP ${httpStatus} for ${label}`,
+    httpStatus,
+  };
+}
+
 function failure(
   transport: CupsAdminTarget,
   operation: string,
@@ -332,14 +374,15 @@ export class CupsAdminClient {
           credentials: options.credentials,
           timeoutError: 'Get-Printer-Attributes timed out',
         });
-        const decoded = decodeIppResponse(response.body);
-        if (response.httpStatus < 200 || response.httpStatus >= 300 || decoded.statusCode >= 0x0400) {
+        const decoded = tryDecodeIpp(response.body);
+        if (!decoded || response.httpStatus < 200 || response.httpStatus >= 300 || decoded.statusCode >= 0x0400) {
           return {
             ok: false,
-            message:
-              decoded.statusMessage ??
-              `CUPS returned ${response.httpStatus} / 0x${decoded.statusCode.toString(16).padStart(4, '0')}`,
-            unauthorized: unauthorizedStatus(response.httpStatus, decoded.statusCode),
+            message: decoded?.statusMessage
+              ?? (decoded
+                ? `CUPS returned ${response.httpStatus} / 0x${decoded.statusCode.toString(16).padStart(4, '0')}`
+                : `CUPS returned HTTP ${response.httpStatus}`),
+            unauthorized: unauthorizedStatus(response.httpStatus, decoded?.statusCode),
           };
         }
         const printer = readPrinterAttributes(response.body);
@@ -369,17 +412,29 @@ export class CupsAdminClient {
         credentials: options.credentials,
         timeoutError: `${label} timed out`,
       });
-      const decoded = decodeIppResponse(response.body);
-      if (response.httpStatus >= 200 && response.httpStatus < 300 && decoded.statusCode < 0x0400) {
-        return { ok: true, statusCode: decoded.statusCode, transport: targetOf(this.transport) };
+      // Check the HTTP status first: an unauthenticated CUPS answers 401 with
+      // an HTML login page, which must not be parsed as IPP.
+      const decoded = tryDecodeIpp(response.body);
+      if (response.httpStatus < 200 || response.httpStatus >= 300) {
+        if (decoded) {
+          return failure(this.transport, label, response.httpStatus, decoded.statusCode, decoded.statusMessage);
+        }
+        return httpFailure(this.transport, label, response.httpStatus);
       }
-      return failure(
-        this.transport,
-        label,
-        response.httpStatus,
-        decoded.statusCode,
-        decoded.statusMessage,
-      );
+      if (!decoded) {
+        return {
+          ok: false,
+          transport: targetOf(this.transport),
+          unauthorized: false,
+          notFound: false,
+          message: `CUPS answered ${label} with HTTP ${response.httpStatus} but no IPP response body`,
+          httpStatus: response.httpStatus,
+        };
+      }
+      if (decoded.statusCode >= 0x0400) {
+        return failure(this.transport, label, response.httpStatus, decoded.statusCode, decoded.statusMessage);
+      }
+      return { ok: true, statusCode: decoded.statusCode, transport: targetOf(this.transport) };
     } catch (error) {
       return {
         ok: false,

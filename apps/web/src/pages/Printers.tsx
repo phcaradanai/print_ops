@@ -69,6 +69,12 @@ interface CupsScanReport {
 
 type CupsReadinessCode = 'MISSING_FILTER' | 'INSECURE_FILTER' | 'STOPPED';
 
+/** A driver (PPD) the CUPS server can install for a queue. */
+interface CupsPpd {
+  name: string;
+  makeModel: string;
+}
+
 interface CupsQueueCreation {
   queue: string;
   deviceUri: string;
@@ -112,6 +118,10 @@ export default function Printers() {
   const [deviceDrafts, setDeviceDrafts] = useState<Record<string, string>>({});
   const [adminUser, setAdminUser] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
+  const [manualUri, setManualUri] = useState('');
+  const [manualQueue, setManualQueue] = useState('');
+  const [manualPpd, setManualPpd] = useState('');
+  const [ppdSearch, setPpdSearch] = useState('');
   const cupsServer = useApiResource(fetchCupsServer, { enabled: cupsOpen });
   const cupsQueues = useApiResource(fetchCupsQueues, { enabled: cupsOpen });
   const cupsAdmin = useApiResource(fetchCupsAdmin, { enabled: cupsOpen });
@@ -151,6 +161,27 @@ export default function Printers() {
     printersResource.refresh();
     cupsQueues.refresh();
     setFoundDevices((current) => current?.filter((device) => device.host !== input.host) ?? null);
+    return created;
+  });
+  // Drivers live on the CUPS host, so ask the server which PPDs it can install.
+  const loadPpds = useApiAction(async (search: string) => {
+    const report = await apiFetch<{ ppds: CupsPpd[] }>(
+      `/printers/cups-ppds?search=${encodeURIComponent(search.trim())}&limit=100`,
+    );
+    return report.ppds;
+  });
+  // Create a queue for an address the scan cannot reach (Epson TM on escposack://).
+  const createManualQueue = useApiAction(async () => {
+    const created = await apiFetch<CupsQueueCreation>('/printers/cups-queues', {
+      method: 'POST',
+      body: JSON.stringify({
+        deviceUri: manualUri.trim(),
+        queue: manualQueue.trim() || undefined,
+        ppdName: manualPpd || undefined,
+      }),
+    });
+    printersResource.refresh();
+    cupsQueues.refresh();
     return created;
   });
   const saveCupsAdmin = useApiAction(async () => {
@@ -394,6 +425,108 @@ export default function Printers() {
                   {createdQueue.readiness.reasons.length > 0 && (
                     <Alert tone="warning">
                       {t('page.printers.cupsReasons').replace('{reasons}', createdQueue.readiness.reasons.join(', '))}
+                    </Alert>
+                  )}
+                </>
+              )}
+            </Stack>
+
+            <Divider />
+
+            <Stack gap="sm">
+              <Text weight="semibold">{t('page.printers.cupsAddTitle')}</Text>
+              <Text tone="muted" size="label" wrap>{t('page.printers.cupsAddHint')}</Text>
+              <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                <div style={{ flex: '1 1 14rem', minWidth: 0 }}>
+                  <FormField label={t('page.printers.cupsDeviceUri')} hint={t('page.printers.cupsDeviceUriHint')}>
+                    {(control) => (
+                      <Input {...control} value={manualUri} placeholder="escposack://192.168.10.164:9100"
+                        disabled={createManualQueue.pending}
+                        onChange={(event) => {
+                          createManualQueue.reset();
+                          setManualUri(event.target.value);
+                        }} />
+                    )}
+                  </FormField>
+                </div>
+                <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
+                  <FormField label={t('page.printers.cupsManualQueue')}>
+                    {(control) => (
+                      <Input {...control} value={manualQueue} placeholder="epsonTM-L100"
+                        disabled={createManualQueue.pending}
+                        onChange={(event) => {
+                          createManualQueue.reset();
+                          setManualQueue(event.target.value);
+                        }} />
+                    )}
+                  </FormField>
+                </div>
+              </Inline>
+              <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
+                  <FormField label={t('page.printers.cupsDriverSearch')}>
+                    {(control) => (
+                      <Input {...control} value={ppdSearch} placeholder="EPSON TM"
+                        disabled={loadPpds.pending}
+                        onChange={(event) => {
+                          loadPpds.reset();
+                          setPpdSearch(event.target.value);
+                        }} />
+                    )}
+                  </FormField>
+                </div>
+                <Button variant="secondary" busy={loadPpds.pending}
+                  disabled={!ppdSearch.trim()}
+                  onClick={() => void loadPpds.run(ppdSearch)}>
+                  {t('page.printers.cupsDriverSearchAction')}
+                </Button>
+                <div style={{ flex: '1 1 14rem', minWidth: 0 }}>
+                  <FormField label={t('page.printers.cupsDriver')}>
+                    {(control) => (
+                      <Select {...control} value={manualPpd}
+                        disabled={createManualQueue.pending}
+                        onChange={(event) => {
+                          createManualQueue.reset();
+                          setManualPpd(event.target.value);
+                        }}>
+                        <option value="">{t('page.printers.cupsDriverAuto')}</option>
+                        <option value="raw">{t('page.printers.cupsDriverRaw')}</option>
+                        <option value="everywhere">{t('page.printers.cupsDriverEverywhere')}</option>
+                        {(loadPpds.result ?? []).map((ppd) => (
+                          <option key={ppd.name} value={ppd.name}>
+                            {ppd.makeModel ? `${ppd.makeModel} — ${ppd.name}` : ppd.name}
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </FormField>
+                </div>
+              </Inline>
+              {loadPpds.error != null && <ErrorState error={loadPpds.error} />}
+              {loadPpds.result && loadPpds.result.length === 0 && (
+                <Text tone="muted" wrap>{t('page.printers.cupsDriverEmpty')}</Text>
+              )}
+              <Inline gap="sm" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                <Button busy={createManualQueue.pending}
+                  disabled={!manualUri.trim()}
+                  onClick={() => void createManualQueue.run()}>
+                  {t('page.printers.cupsAddAction')}
+                </Button>
+                <Text tone="muted" size="label" wrap>{t('page.printers.cupsAddAdminHint')}</Text>
+              </Inline>
+              {createManualQueue.error != null && <ErrorState error={createManualQueue.error} />}
+              {createManualQueue.result && (
+                <>
+                  <Alert tone={createManualQueue.result.readiness.ready ? 'success' : 'warning'}>
+                    {`${t('page.printers.cupsAdded').replace('{queue}', createManualQueue.result.queue)}${
+                      readinessMessage(createManualQueue.result.readiness.code)
+                        ? ` ${readinessMessage(createManualQueue.result.readiness.code)}`
+                        : ''
+                    }`}
+                  </Alert>
+                  {createManualQueue.result.readiness.reasons.length > 0 && (
+                    <Alert tone="warning">
+                      {t('page.printers.cupsReasons').replace('{reasons}', createManualQueue.result.readiness.reasons.join(', '))}
                     </Alert>
                   )}
                 </>

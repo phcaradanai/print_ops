@@ -106,6 +106,14 @@ export type CupsDiscoveredDevice = {
 
 export type CupsProbeResult = { host: string; device?: CupsDiscoveredDevice; error?: string };
 
+/** One printer driver (PPD) the CUPS scheduler can install for a queue. */
+export type CupsPpd = {
+  /** PPD name accepted by CUPS-Add-Modify-Printer, e.g. `EPSON/tm-ba-thermal-rastertotmtr-203.ppd`. */
+  name: string;
+  /** Human-readable make and model shown next to the name. */
+  makeModel: string;
+};
+
 /** Printers that expose a raster/stream format CUPS can drive without a vendor PPD. */
 const DRIVERLESS_FORMATS = new Set([
   'image/urf',
@@ -240,6 +248,8 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
   private readonly probePrinter: typeof getPrinterAttributes;
   private readonly connectivityTimeoutMs: number;
   private credentials: CupsCredentials | undefined;
+  /** Short-lived driver list; a stock CUPS has thousands of PPDs. */
+  private ppdCache: { expiresAt: number; entries: CupsPpd[] } | undefined;
 
   constructor(deps: Partial<CupsPrinterDeps> = {}) {
     this.server = deps.server ?? process.env['CUPS_SERVER'];
@@ -401,6 +411,42 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
     this.credentials = credentials;
   }
 
+  /**
+   * List the printer drivers the scheduler can install for a queue.
+   *
+   * `lpinfo -m` asks the CUPS scheduler's driver service, so the answer is the
+   * driver list of the *CUPS* host, not of the PrintOps image. The list is
+   * cached briefly because a stock CUPS with the foomatic database returns more
+   * than 12,000 models and the operator only needs to search it.
+   */
+  async listPpds(options: { search?: string; limit?: number; timeoutMs?: number } = {}): Promise<CupsPpd[]> {
+    const search = options.search?.trim().toLowerCase() ?? '';
+    const limit = Math.min(200, Math.max(1, Math.trunc(options.limit ?? 50)));
+    const entries = await this.ppdEntries(options.timeoutMs);
+    const matched = search
+      ? entries.filter((entry) =>
+          entry.name.toLowerCase().includes(search) || entry.makeModel.toLowerCase().includes(search))
+      : entries;
+    return matched.slice(0, limit);
+  }
+
+  private async ppdEntries(timeoutMs = 15_000): Promise<CupsPpd[]> {
+    const now = Date.now();
+    if (this.ppdCache && this.ppdCache.expiresAt > now) return this.ppdCache.entries;
+    const result = await this.capture('lpinfo', ['-m'], this.server, timeoutMs);
+    if (result.spawnError || result.timedOut || result.exitCode !== 0) {
+      throw cupsCommandError(result, 'lpinfo -m (listPpds)', this.endpoint());
+    }
+    const entries = result.stdout.split('\n').flatMap((line) => {
+      // `lpinfo -m` prints "<ppd-name> <make and model>"; the name never has a
+      // space, the model may.
+      const match = /^(\S+)\s+(.+)$/.exec(line.trim());
+      return match ? [{ name: match[1]!, makeModel: match[2]!.trim() }] : [];
+    });
+    this.ppdCache = { expiresAt: now + 60_000, entries };
+    return entries;
+  }
+
   hasAdminCredentials(): boolean {
     return this.credentials !== undefined;
   }
@@ -424,7 +470,7 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
 
   /** Create the CUPS queue for a discovered device, without running lpadmin. */
   async addQueue(
-    input: { name: string; deviceUri: string; info?: string; location?: string; shared?: boolean },
+    input: { name: string; deviceUri: string; ppdName?: string; info?: string; location?: string; shared?: boolean },
     credentials?: CupsCredentials,
   ): Promise<CupsAdminResult> {
     return this.admin().addPrinter(input, this.adminOptions(credentials));

@@ -60,7 +60,9 @@ export async function captureCupsCommand(
   try {
     const { stdout, stderr } = await exec(file, args, {
       timeout: timeoutMs,
-      maxBuffer: 2 * 1024 * 1024,
+      // `lpinfo -m` lists every model the scheduler knows about; a stock CUPS
+      // with the foomatic database exceeds 1 MB.
+      maxBuffer: 8 * 1024 * 1024,
       // `CUPS_SERVER` is how the CUPS client selects the scheduler; the -h flag
       // would only cover lpstat and not lp/lpadmin/cancel.
       env: { ...process.env, ...(server ? { CUPS_SERVER: server } : {}), LC_ALL: 'C.UTF-8' },

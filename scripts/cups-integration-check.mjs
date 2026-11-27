@@ -17,6 +17,8 @@
  *   node scripts/cups-integration-check.mjs --image ... --keep
  */
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 const DEFAULT_IMAGE = 'printops-app:cups-hotfix';
 const DEFAULT_CUPS_IMAGE = 'olbat/cupsd:latest';
@@ -168,7 +170,7 @@ try {
   // 3. The image's compiled adapter must implement the route's contract.
   const adapter = appJson(`
 const mod = await import('/app/node_modules/@printerops/adapters/dist/index.js');
-const required = ['getServer', 'setServer', 'assertServerReachable', 'listPrinters', 'listQueueDevices'];
+const required = ['getServer', 'setServer', 'assertServerReachable', 'listPrinters', 'listQueueDevices', 'listPpds'];
 const missing = required.filter((method) => typeof mod.CupsPrinterAdapter.prototype[method] !== 'function');
 const route = await import('node:fs/promises').then((fs) => fs.readFile('/app/apps/api/dist/routes/printer.routes.js', 'utf8'));
 console.log(JSON.stringify({ missing, routeCallsContract: route.includes('missingCupsServerMethods'), routeCallsAssert: route.includes('assertServerReachable') }));
@@ -194,6 +196,59 @@ console.log(JSON.stringify({ missing, routeCallsContract: route.includes('missin
   const names = Array.isArray(withQueue.body) ? withQueue.body.map((rows) => rows.name) : [];
   check(withQueue.status === 200 && names.includes('RAWTEST'),
     `GET /printers/cups-queues lists an existing queue without a connectivity error (${names.join(', ') || 'none'})`);
+
+  // 6. The operator flow this check exists for: add an Epson TM queue from the
+  //    app itself (vendor PPD + escposack backend), with no lpadmin and no CUPS UI.
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+  docker(['exec', CUPS, 'sh', '-lc', 'mkdir -p /usr/share/cups/model/EPSON']);
+  docker(['cp', join(repoRoot, 'cups-epson/driver/ppd/tm-ba-thermal-rastertotmtr-203.ppd'),
+    `${CUPS}:/usr/share/cups/model/EPSON/tm-ba-thermal-rastertotmtr-203.ppd`]);
+  docker(['cp', join(repoRoot, 'cups-epson/backend/escposack'), `${CUPS}:/usr/lib/cups/backend/escposack`]);
+  docker(['exec', CUPS, 'sh', '-lc', 'chmod 0755 /usr/lib/cups/backend/escposack']);
+  docker(['restart', CUPS]);
+  await waitFor('CUPS scheduler with the Epson driver', () => docker(['exec', CUPS, 'lpstat', '-r']).includes('scheduler is running'));
+  docker(['exec', CUPS, 'sh', '-lc',
+    "useradd -m -s /bin/sh -G lpadmin printops 2>/dev/null || true; echo 'printops:Integration-Pass1!' | chpasswd"]);
+  const adminUser = 'printops';
+  const adminPassword = 'Integration-Pass1!';
+
+  const ppds = callApi('GET', '/printers/cups-ppds?search=EPSON&limit=10');
+  const epsonPpd = Array.isArray(ppds.body?.ppds)
+    ? ppds.body.ppds.find((entry) => entry.name === 'EPSON/tm-ba-thermal-rastertotmtr-203.ppd')
+    : undefined;
+  check(ppds.status === 200 && epsonPpd !== undefined,
+    `GET /printers/cups-ppds lists the Epson TM driver (HTTP ${ppds.status}, ${ppds.body?.ppds?.length ?? 0} match(es))`);
+
+  const epsonCreate = callApi('POST', '/printers/cups-queues', {
+    queue: 'epsonTM-L100',
+    deviceUri: 'escposack://192.168.10.164:9100',
+    ppdName: 'EPSON/tm-ba-thermal-rastertotmtr-203.ppd',
+    adminUser,
+    adminPassword,
+  });
+  check(epsonCreate.status === 201 && epsonCreate.body.created === true && epsonCreate.body.queue === 'epsonTM-L100',
+    `POST /printers/cups-queues creates the Epson TM queue from the app (HTTP ${epsonCreate.status}, ${JSON.stringify(epsonCreate.body?.code ?? epsonCreate.body?.queue)})`);
+
+  const epsonDevice = docker(['exec', CUPS, 'sh', '-lc', 'lpstat -v epsonTM-L100 2>&1']);
+  check(/escposack:\/\/192\.168\.10\.164:9100/.test(epsonDevice),
+    `CUPS created the Epson queue on its escposack backend (${epsonDevice.trim().replace(/\n/g, ' | ')})`);
+
+  const rawCreate = callApi('POST', '/printers/cups-queues', {
+    queue: 'SOCKET_RAW', deviceUri: 'socket://127.0.0.1:9100', adminUser, adminPassword,
+  });
+  check(rawCreate.status === 201 && rawCreate.body.created === true && rawCreate.body.ppdName === 'raw',
+    `a socket device defaults to a raw queue (HTTP ${rawCreate.status}, ppd ${rawCreate.body?.ppdName})`);
+
+  const invalidPpd = callApi('POST', '/printers/cups-queues', {
+    queue: 'BAD_PPD', deviceUri: 'socket://127.0.0.1:9100', ppdName: '../../etc/passwd', adminUser, adminPassword,
+  });
+  check(invalidPpd.status === 400 && invalidPpd.body.code === 'VALIDATION_ERROR',
+    `an unsafe PPD name is rejected before CUPS is touched (HTTP ${invalidPpd.status}, ${invalidPpd.body?.code})`);
+
+  const withEpson = callApi('GET', '/printers/cups-queues');
+  const epsonRow = Array.isArray(withEpson.body) ? withEpson.body.find((row) => row.name === 'epsonTM-L100') : undefined;
+  check(withEpson.status === 200 && epsonRow?.deviceUri === 'escposack://192.168.10.164:9100',
+    `GET /printers/cups-queues shows the Epson queue with its escposack device (${JSON.stringify(epsonRow)})`);
 
   // 6. Genuine failures keep their own category and never overwrite the saved server.
   const refused = callApi('PUT', '/printers/cups-server', { server: '127.0.0.1:1' });

@@ -146,3 +146,5 @@ still reports `CUPS_UNREACHABLE`, that is the known bug, not a regression from t
   the Printers page (`403 CUPS_ADMIN_REQUIRED` otherwise). Connectivity never implies that permission.
 - The SQLite / Swarm persistence symptoms seen in the same incident are a separate issue; see
   `docs/cups-hotfix-sqlite-swarm-findings.md`.
+
+- Adding a queue from the app (including Epson TM with the vendor PPD and `escposack://`) is documented in [cups-add-printer-from-app.md](cups-add-printer-from-app.md).

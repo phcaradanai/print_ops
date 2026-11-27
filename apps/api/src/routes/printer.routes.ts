@@ -159,6 +159,29 @@ export async function printerRoutes(
     }
   });
 
+  /**
+   * Driver list an operator can choose from when adding a queue by address.
+   * `lpinfo -m` runs against the configured CUPS server, so the result is the
+   * scheduler's own driver set (for example the Epson TM PPD shipped in the
+   * cups-epson image), not the app image's.
+   */
+  app.get<{ Querystring: { search?: string; limit?: string } }>('/printers/cups-ppds', read, async (req, reply) => {
+    const cups = requireCups(['getServer', 'listPpds'], req);
+    const context = {
+      operation: 'GET /printers/cups-ppds',
+      endpoint: cups.getServer() || 'local CUPS socket',
+    };
+    const search = typeof req.query.search === 'string' ? req.query.search.slice(0, 128) : '';
+    const requestedLimit = Number.parseInt(String(req.query.limit ?? ''), 10);
+    const limit = Number.isFinite(requestedLimit) ? Math.min(200, Math.max(1, requestedLimit)) : 50;
+    try {
+      return { ppds: await cups.listPpds({ search, limit }) };
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      return replyCupsFailure(reply, req, error, context);
+    }
+  });
+
   app.get('/printers/cups-admin', read, async () => {
     if (!deps.cupsAdmin) throw new NotFoundError('CUPS', 'local adapter');
     return deps.cupsAdmin.status();
@@ -215,6 +238,7 @@ export async function printerRoutes(
         queue: { type: 'string', maxLength: 127 },
         host: { type: 'string', maxLength: 260 },
         deviceUri: { type: 'string', maxLength: 512 },
+        ppdName: { type: 'string', maxLength: 256 },
         info: { type: 'string', maxLength: 127 },
         location: { type: 'string', maxLength: 127 },
         adminUser: { type: 'string', maxLength: 64 },
@@ -229,6 +253,7 @@ export async function printerRoutes(
         queue: req.body.queue,
         host: req.body.host,
         deviceUri: req.body.deviceUri,
+        ppdName: req.body.ppdName,
         info: req.body.info,
         location: req.body.location,
       }, (req.user as { sub: string }).sub, credentials);
