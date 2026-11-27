@@ -1,3 +1,72 @@
+# PrintOps App 0.1.65
+
+Published for `linux/amd64` from `173b979` on 2026-11-27. App-only release
+(Web Control stays on 1.0.30). Simplifies the CUPS printer dialog that shipped
+in 0.1.63/0.1.64; printing, discovery and queue provisioning are unchanged:
+
+- **Task-tabbed CUPS dialog** — the single long form is now three task tabs built
+  from existing primitives: **Add printer** (primary), **Existing queues** and
+  **Connection**. A status strip shows the saved CUPS server and administrator
+  account with one Edit action.
+- **Clear starting point** — the dialog opens on **Connection** while either
+  setting is missing; the Add tab explains what is missing and links straight to
+  it, then saving both settings returns to the primary task. The add form shows a
+  single method (network search or explicit address) with one full-width primary
+  action and a next-step hint under the disabled Search button.
+- **Readable copy** — shorter EN/TH titles, body-size guidance in fieldset
+  descriptions, and explicit Epson TM guidance (`escposack://IP:9100`). Two
+  obsolete string keys were removed; EN/TH parity is enforced by the i18n test.
+- Carries the 0.1.63/0.1.64 CUPS features and fixes unchanged (in-app queue
+  creation with PPD selection, empty-queue connectivity fix, admin-credential
+  fix, localized calendar picker).
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.65` | `sha256:05addc1e14910c79db73335b40c9af75de44c8352051e7aed80f6f530512b403` | `sha256:698b6f84379877868433fa2982eb6211738105d1fb54e02a8b5d0058a05b7cbf` |
+
+Verified for this publish:
+
+- Build from a pristine worktree of `173b979` with
+  `--build-arg APP_VERSION=0.1.65 --build-arg SOURCE_REVISION=173b9790499c702aa84f0ee9fbfa2688cc0f802f`;
+  the in-image gate printed
+  `Compiled CUPS integration check passed: adapter contract and route build match.`
+- `docker buildx imagetools inspect` returns the digests above; `docker pull`
+  confirms the tag resolves to the same index digest; labels report 0.1.65 /
+  `173b979`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.65` →
+  PASS: health/version, SPA/assets/deep links, owner/login, SQLite persistence,
+  runner binary, single API worker.
+- `node scripts/cups-integration-check.mjs --image registry.pg.xenex.io/printops-app:0.1.65`
+  → 18/18 PASS against a real CUPS with zero queues, including Epson TM queue
+  creation from the app (201, verified on the CUPS side), raw default for socket
+  devices, unsafe PPD rejection, unreachable/DNS separation and server
+  persistence.
+- Test suites: `apps/web` unit 865 passed; CUPS Playwright spec 8/8 (EN/TH at
+  1440/1024/390 plus network search and add-by-address); full Playwright 188
+  passed, 75 intentionally skipped, one `settings-linux` timeout that passes in
+  isolation; `packages/adapters` 189 passed; `apps/api` 815 passed with one
+  pre-existing 5s-timeout flake (`local-worker-rehydration`).
+- Version consistency: `0.1.65` across root/API/web/desktop/Cargo/Tauri and the
+  Compose/env-default app image tags. Web Control version remains `1.0.30`.
+
+Desktop installers (`npm run desktop:bundle` from `173b979`, Tauri v2, signed
+stable OTA envelope; `release:verify --post-bundle` passed and confirmed each
+installer contains the current resource build):
+
+| Installer | Size | SHA-256 |
+| --- | --- | --- |
+| `PrintOps_0.1.65_x64_en-US.msi` | 48,771,072 B | `467f88b8855465bd3e0971746558ab43f317e21ec1d0fe88bf66a672a263e12f` |
+| `PrintOps_0.1.65_x64-setup.exe` (NSIS) | 37,564,624 B | `9aec013758b881fdf33e26bf1f25958599fd0ea0620b0c2d56a38d1164bea927` |
+
+`artifacts/prod-01/release-manifest.json` records the bundle checks and
+`artifacts/prod-01/ota-manifest.json` the signed stable envelope (schema v11).
+The OTA manifest has not been uploaded to a release host.
+
+Deploy using `PRINTOPS_APP_VERSION=0.1.65`
+(`docker service update --image registry.pg.xenex.io/printops-app:0.1.65 <app-service>`).
+Rollback: redeploy `0.1.64` — no schema, data or network change is involved.
+Services have not been redeployed by this publish.
+
 # PrintOps App 0.1.64
 
 Published for `linux/amd64` from `6eafa25` on 2026-11-27. App-only release
