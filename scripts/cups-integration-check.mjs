@@ -212,7 +212,7 @@ console.log(JSON.stringify({ missing, routeCallsContract: route.includes('missin
   const adminUser = 'printops';
   const adminPassword = 'Integration-Pass1!';
 
-  const ppds = callApi('GET', '/printers/cups-ppds?search=EPSON&limit=10');
+  const ppds = callApi('GET', '/printers/cups-ppds?search=EPSON/tm-ba&limit=10');
   const epsonPpd = Array.isArray(ppds.body?.ppds)
     ? ppds.body.ppds.find((entry) => entry.name === 'EPSON/tm-ba-thermal-rastertotmtr-203.ppd')
     : undefined;

@@ -76,6 +76,7 @@ async function buildHarness(options: {
   cups?: unknown;
   cupsSettings?: boolean;
   cupsProvisioning?: unknown;
+  cupsAdmin?: unknown;
   runCapture?: CupsCommandCapture;
   adminPost?: ReturnType<typeof probeOk>;
   server?: string;
@@ -113,6 +114,7 @@ async function buildHarness(options: {
     ...(options.cupsProvisioning
       ? { cupsProvisioning: options.cupsProvisioning as CupsProvisioningService }
       : {}),
+    ...(options.cupsAdmin ? { cupsAdmin: options.cupsAdmin as never } : {}),
   });
   return {
     app,
@@ -447,6 +449,32 @@ describe('POST /printers/cups-queues with a chosen driver', () => {
     expect(response.statusCode).toBe(201);
     expect(provisioning.calls[0]).toMatchObject({ queue: 'AUTO_QUEUE', deviceUri: 'socket://192.168.10.30:9100' });
     expect(provisioning.calls[0]!['ppdName']).toBeUndefined();
+  });
+
+  it('saves a per-request CUPS administrator account with the field names the validator expects', async () => {
+    const save = vi.fn(async () => undefined);
+    const cupsAdmin = {
+      read: async () => ({ user: 'printops', password: 'Integration-Pass1!' }),
+      save,
+      clear: async () => undefined,
+      status: async () => ({ configured: true, user: 'printops', source: 'file' }),
+    };
+    const provisioning = fakeProvisioning();
+    const h = await buildHarness({ cupsProvisioning: provisioning, cupsAdmin });
+    const response = await h.app.inject({
+      method: 'POST',
+      url: '/printers/cups-queues',
+      headers: { authorization: `Bearer ${h.token}` },
+      payload: {
+        queue: 'epsonTM-L100',
+        deviceUri: 'escposack://192.168.10.164:9100',
+        ppdName: 'EPSON/tm-ba-thermal-rastertotmtr-203.ppd',
+        adminUser: 'printops',
+        adminPassword: 'Integration-Pass1!',
+      },
+    });
+    expect(response.statusCode).toBe(201);
+    expect(save).toHaveBeenCalledWith({ user: 'printops', password: 'Integration-Pass1!' });
   });
 
   it('returns the CUPS administrator-required error unchanged', async () => {

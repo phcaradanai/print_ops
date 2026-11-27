@@ -258,7 +258,8 @@ export async function printerRoutes(
         location: req.body.location,
       }, (req.user as { sub: string }).sub, credentials);
       if (req.body.adminUser && req.body.adminPassword && deps.cupsAdmin && deps.cups) {
-        const stored = normalizeCupsAdminCredentials(req.body);
+        // The request body carries adminUser/adminPassword; the validator expects user/password.
+        const stored = normalizeCupsAdminCredentials({ user: req.body.adminUser, password: req.body.adminPassword });
         await deps.cupsAdmin.save(stored);
         deps.cups.setAdminCredentials(stored);
       }
