@@ -19,12 +19,14 @@ import {
   Divider,
   EmptyState,
   ErrorState,
+  Fieldset,
   Freshness,
   FormField,
   Input,
   LoadingState,
   Mono,
   PageLayout,
+  Panel,
   RecordCard,
   RecordHeader,
   RecordList,
@@ -34,6 +36,9 @@ import {
   Stack,
   StateBadge,
   StatusIndicator,
+  Tab,
+  TabList,
+  TabPanel,
   TableEmpty,
   Text,
 } from '../components/ui/index.js';
@@ -122,6 +127,8 @@ export default function Printers() {
   const [manualQueue, setManualQueue] = useState('');
   const [manualPpd, setManualPpd] = useState('');
   const [ppdSearch, setPpdSearch] = useState('');
+  const [cupsTab, setCupsTab] = useState<'add' | 'queues' | 'connection' | null>(null);
+  const [cupsMode, setCupsMode] = useState<'scan' | 'address'>('scan');
   const cupsServer = useApiResource(fetchCupsServer, { enabled: cupsOpen });
   const cupsQueues = useApiResource(fetchCupsQueues, { enabled: cupsOpen });
   const cupsAdmin = useApiResource(fetchCupsAdmin, { enabled: cupsOpen });
@@ -129,10 +136,15 @@ export default function Printers() {
   const serverValue = serverDraft ?? cupsServer.data?.server ?? '';
   const serverChanged = serverDraft !== null && serverDraft.trim() !== cupsServer.data?.server;
   const adminStatus = cupsAdmin.data;
+  const cupsServerSaved = Boolean((cupsServer.data?.server ?? '').trim());
+  const cupsAdminSaved = Boolean(adminStatus?.configured);
+  const cupsReady = cupsServerSaved && cupsAdminSaved;
+  const activeCupsTab = cupsTab ?? (cupsReady ? 'add' : 'connection');
   const saveCupsServer = useApiAction(async (server: string) => {
     await apiFetch('/printers/cups-server', { method: 'PUT', body: JSON.stringify({ server }) });
     setQueueName('');
     setServerDraft(null);
+    setCupsTab(null);
     cupsServer.refresh();
     cupsQueues.refresh();
     return true;
@@ -190,6 +202,7 @@ export default function Printers() {
       body: JSON.stringify({ user: adminUser, password: adminPassword }),
     });
     setAdminPassword('');
+    setCupsTab(null);
     cupsAdmin.refresh();
     return true;
   });
@@ -247,6 +260,8 @@ export default function Printers() {
               saveCupsAdmin.reset();
               setFoundDevices(null);
               setAdminPassword('');
+              setCupsTab(null);
+              setCupsMode('scan');
               setCupsDialog('connect');
             }}>
               {t('page.printers.cupsImport')}
@@ -269,308 +284,372 @@ export default function Printers() {
           open
           title={t('page.printers.cupsImport')}
           onClose={() => {
-            if (!importCupsQueue.pending && !saveCupsServer.pending) setCupsDialog('closed');
+            if (!importCupsQueue.pending && !saveCupsServer.pending && !saveCupsAdmin.pending
+              && !createCupsQueue.pending && !createManualQueue.pending) setCupsDialog('closed');
           }}
-          footer={
-            <Button variant="secondary" onClick={() => setCupsDialog('help')}>
-              {t('page.printers.cupsHelp')}
-            </Button>
-          }
         >
           <Stack gap="lg">
-            <Stack gap="sm">
-              <FormField label={t('page.printers.cupsServer')} hint={t('page.printers.cupsServerHint')}>
-                {(control) => (
-                  <Input {...control} value={serverValue} placeholder="cups:631"
-                    disabled={saveCupsServer.pending || importCupsQueue.pending}
-                    onChange={(event) => {
-                      saveCupsServer.reset();
-                      setServerDraft(event.target.value);
-                    }}
-                  />
-                )}
-              </FormField>
-              <Inline gap="sm">
-                <Button variant="secondary" disabled={!serverValue.trim() || serverValue.startsWith('/') || importCupsQueue.pending}
-                  busy={saveCupsServer.pending} onClick={() => void saveCupsServer.run(serverValue)}>
-                  {t('page.printers.cupsConnect')}
-                </Button>
-              </Inline>
-              {saveCupsServer.error != null && <ErrorState error={saveCupsServer.error} />}
-              {saveCupsServer.result && <Alert tone="success">{t('page.printers.cupsConnected')}</Alert>}
-              {cupsServer.error != null && <ErrorState error={cupsServer.error} onRetry={cupsServer.refresh} />}
-            </Stack>
+            <Panel tone="subtle" padding="md">
+              <Stack gap="sm">
+                <Inline gap="md" style={{ flexWrap: 'wrap' }}>
+                  <StatusIndicator
+                  tone={cupsServerSaved ? 'ok' : 'unknown'}
+                  condition={cupsServerSaved ? serverValue : t('page.printers.cupsStatusServerMissing')}
+                >
+                  {cupsServerSaved
+                    ? `${t('page.printers.cupsStatusServer')}: ${serverValue}`
+                    : t('page.printers.cupsStatusServerMissing')}
+                </StatusIndicator>
+                  <StatusIndicator
+                    tone={adminStatus?.configured ? 'ok' : 'unknown'}
+                    condition={adminStatus?.configured ? 'saved' : 'missing'}
+                  >
+                    {adminStatus?.configured
+                      ? t('page.printers.cupsStatusAdmin').replace('{user}', adminStatus.user ?? '')
+                      : t('page.printers.cupsStatusAdminMissing')}
+                  </StatusIndicator>
+                </Inline>
+                <Inline gap="sm">
+                  <Button size="sm" variant="secondary" onClick={() => setCupsTab('connection')}>
+                    {t('page.printers.cupsStatusEdit')}
+                  </Button>
+                </Inline>
+              </Stack>
+            </Panel>
 
-            <Divider />
+            <TabList label={t('page.printers.cupsTabsLabel')}>
+              <Tab selected={activeCupsTab === 'add'} panelId="cups-panel-add" onClick={() => setCupsTab('add')}>
+                {t('page.printers.cupsTabAdd')}
+              </Tab>
+              <Tab selected={activeCupsTab === 'queues'} panelId="cups-panel-queues" onClick={() => setCupsTab('queues')}>
+                {t('page.printers.cupsTabQueues')}
+              </Tab>
+              <Tab selected={activeCupsTab === 'connection'} panelId="cups-panel-connection" onClick={() => setCupsTab('connection')}>
+                {t('page.printers.cupsTabConnection')}
+              </Tab>
+            </TabList>
 
-            <Stack gap="sm">
-              <Text weight="semibold">{t('page.printers.cupsAdminTitle')}</Text>
-              <Text tone="muted" size="label" wrap>{t('page.printers.cupsAdminHint')}</Text>
-              <Text tone={adminStatus?.configured ? 'muted' : 'warning'} size="label" wrap>
-                {adminStatus?.configured
-                  ? t('page.printers.cupsAdminActive').replace('{user}', adminStatus.user ?? '')
-                  : t('page.printers.cupsAdminUnset')}
-              </Text>
-              <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
-                  <FormField label={t('page.printers.cupsAdminUser')}>
-                    {(control) => (
-                      <Input {...control} value={adminUser} autoComplete="username"
-                        onChange={(event) => {
-                          saveCupsAdmin.reset();
-                          setAdminUser(event.target.value);
-                        }} />
-                    )}
-                  </FormField>
-                </div>
-                <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
-                  <FormField label={t('page.printers.cupsAdminPassword')}>
-                    {(control) => (
-                      <Input {...control} type="password" value={adminPassword} autoComplete="current-password"
-                        onChange={(event) => {
-                          saveCupsAdmin.reset();
-                          setAdminPassword(event.target.value);
-                        }} />
-                    )}
-                  </FormField>
-                </div>
-                <Button variant="secondary" busy={saveCupsAdmin.pending}
-                  disabled={!adminUser.trim() || !adminPassword}
-                  onClick={() => void saveCupsAdmin.run()}>
-                  {t('page.printers.cupsAdminSave')}
-                </Button>
-              </Inline>
-              {saveCupsAdmin.error != null && <ErrorState error={saveCupsAdmin.error} />}
-              {saveCupsAdmin.result && <Alert tone="success">{t('page.printers.cupsAdminSaved')}</Alert>}
-            </Stack>
+            {activeCupsTab === 'add' && (
+              <TabPanel active id="cups-panel-add">
+                {!cupsReady ? (
+                  <Alert
+                    tone="info"
+                    title={t('page.printers.cupsNeedSetupTitle')}
+                    footer={<Button onClick={() => setCupsTab('connection')}>{t('page.printers.cupsNeedSetupAction')}</Button>}
+                  >
+                    {t('page.printers.cupsNeedSetupBody')}
+                  </Alert>
+                ) : (
+                  <Stack gap="lg">
+                    <Fieldset legend={t('page.printers.cupsAddModeLabel')} description={t('page.printers.cupsAddModeHint')}>
+                      <Select value={cupsMode} aria-label={t('page.printers.cupsAddModeLabel')}
+                        onChange={(event) => setCupsMode(event.target.value as 'scan' | 'address')}>
+                        <option value="scan">{t('page.printers.cupsAddModeScan')}</option>
+                        <option value="address">{t('page.printers.cupsAddModeAddress')}</option>
+                      </Select>
+                    </Fieldset>
 
-            <Divider />
-
-            <Stack gap="sm">
-              <Text weight="semibold">{t('page.printers.cupsFindTitle')}</Text>
-              <Text tone="muted" size="label" wrap>{t('page.printers.cupsFindHint')}</Text>
-              <Inline gap="sm" style={{ alignItems: 'flex-end' }}>
-                <div style={{ flex: '1 1 12rem', minWidth: 0 }}>
-                  <FormField label={t('page.printers.cupsFindRange')}>
-                    {(control) => (
-                      <Input {...control} value={scanRange} placeholder="192.168.10.1-192.168.10.60"
-                        disabled={scanCupsDevices.pending}
-                        onChange={(event) => {
-                          scanCupsDevices.reset();
-                          setScanRange(event.target.value);
-                        }} />
-                    )}
-                  </FormField>
-                </div>
-                <Button variant="secondary" busy={scanCupsDevices.pending}
-                  disabled={!scanRange.trim() || createCupsQueue.pending}
-                  onClick={() => void scanCupsDevices.run(scanRange)}>
-                  {t('page.printers.cupsFindAction')}
-                </Button>
-              </Inline>
-              {scanCupsDevices.error != null && <ErrorState error={scanCupsDevices.error} />}
-              {foundDevices && foundDevices.length === 0 && (
-                <Text tone="muted" wrap>{t('page.printers.cupsFindEmpty')}</Text>
-              )}
-              {foundDevices && foundDevices.length > 0 && (
-                <RecordList>
-                  {foundDevices.map((device) => (
-                    <RecordCard key={device.host}>
-                      <RecordHeader>
-                        <Text weight="semibold">{device.makeModel ?? device.info ?? device.host}</Text>
-                        <Badge tone={device.driverless ? 'info' : 'warning'}>
-                          {device.driverless
-                            ? t('page.printers.cupsDeviceDriverless')
-                            : t('page.printers.cupsDeviceRaw')}
-                        </Badge>
-                      </RecordHeader>
-                      <Text tone="muted" size="label" wrap>
-                        <Mono>{device.host}</Mono> · <Mono wrap>{device.uri}</Mono>
-                      </Text>
-                      <Inline gap="sm" style={{ alignItems: 'flex-end' }}>
-                        <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
-                          <FormField label={t('page.printers.cupsDeviceQueue')}>
+                    {cupsMode === 'scan' ? (
+                      <Stack gap="md">
+                        <FormField label={t('page.printers.cupsFindRange')}>
+                          {(control) => (
+                            <Input {...control} value={scanRange} placeholder="192.168.10.1-192.168.10.60"
+                              disabled={scanCupsDevices.pending}
+                              onChange={(event) => {
+                                scanCupsDevices.reset();
+                                setScanRange(event.target.value);
+                              }} />
+                          )}
+                        </FormField>
+                        <Button size="lg" busy={scanCupsDevices.pending}
+                          disabled={!scanRange.trim() || createCupsQueue.pending}
+                          onClick={() => void scanCupsDevices.run(scanRange)}>
+                          {t('page.printers.cupsFindAction')}
+                        </Button>
+                        <Text tone="muted" wrap>{t('page.printers.cupsFindActionHint')}</Text>
+                        {scanCupsDevices.error != null && <ErrorState error={scanCupsDevices.error} />}
+                        {foundDevices && foundDevices.length === 0 && (
+                          <Text tone="muted" wrap>{t('page.printers.cupsFindEmpty')}</Text>
+                        )}
+                        {foundDevices && foundDevices.length > 0 && (
+                          <RecordList>
+                            {foundDevices.map((device) => (
+                              <RecordCard key={device.host}>
+                                <RecordHeader>
+                                  <Text weight="semibold">{device.makeModel ?? device.info ?? device.host}</Text>
+                                  <Badge tone={device.driverless ? 'info' : 'warning'}>
+                                    {device.driverless
+                                      ? t('page.printers.cupsDeviceDriverless')
+                                      : t('page.printers.cupsDeviceRaw')}
+                                  </Badge>
+                                </RecordHeader>
+                                <Text tone="muted" wrap>
+                                  <Mono>{device.host}</Mono> · <Mono wrap>{device.uri}</Mono>
+                                </Text>
+                                <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                                  <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
+                                    <FormField label={t('page.printers.cupsDeviceQueue')}>
+                                      {(control) => (
+                                        <Input {...control} value={deviceDrafts[device.host] ?? ''}
+                                          onChange={(event) => {
+                                            createCupsQueue.reset();
+                                            setDeviceDrafts((current) => ({ ...current, [device.host]: event.target.value }));
+                                          }} />
+                                      )}
+                                    </FormField>
+                                  </div>
+                                  <Button busy={createCupsQueue.pending}
+                                    disabled={!(deviceDrafts[device.host] ?? '').trim()}
+                                    onClick={() => void createCupsQueue.run({
+                                      host: device.host,
+                                      queue: (deviceDrafts[device.host] ?? '').trim(),
+                                    })}>
+                                    {t('page.printers.cupsDeviceAdd')}
+                                  </Button>
+                                </Inline>
+                              </RecordCard>
+                            ))}
+                          </RecordList>
+                        )}
+                        {createCupsQueue.error != null && <ErrorState error={createCupsQueue.error} />}
+                        {createdQueue && (
+                          <>
+                            <Alert tone={createdQueue.readiness.ready ? 'success' : 'warning'}>
+                              {`${t('page.printers.cupsAdded').replace('{queue}', createdQueue.queue)}${
+                                readinessMessage(createdQueue.readiness.code)
+                                  ? ` ${readinessMessage(createdQueue.readiness.code)}`
+                                  : ''
+                              }`}
+                            </Alert>
+                            {createdQueue.readiness.reasons.length > 0 && (
+                              <Alert tone="warning">
+                                {t('page.printers.cupsReasons').replace('{reasons}', createdQueue.readiness.reasons.join(', '))}
+                              </Alert>
+                            )}
+                          </>
+                        )}
+                      </Stack>
+                    ) : (
+                      <Stack gap="md">
+                        <Text tone="muted" wrap>{t('page.printers.cupsAddHint')}</Text>
+                        <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                          <div style={{ flex: '1 1 14rem', minWidth: 0 }}>
+                            <FormField label={t('page.printers.cupsDeviceUri')}>
+                              {(control) => (
+                                <Input {...control} value={manualUri} placeholder="escposack://192.168.10.164:9100"
+                                  disabled={createManualQueue.pending}
+                                  onChange={(event) => {
+                                    createManualQueue.reset();
+                                    setManualUri(event.target.value);
+                                  }} />
+                              )}
+                            </FormField>
+                          </div>
+                          <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
+                            <FormField label={t('page.printers.cupsManualQueue')}>
+                              {(control) => (
+                                <Input {...control} value={manualQueue} placeholder="epsonTM-L100"
+                                  disabled={createManualQueue.pending}
+                                  onChange={(event) => {
+                                    createManualQueue.reset();
+                                    setManualQueue(event.target.value);
+                                  }} />
+                              )}
+                            </FormField>
+                          </div>
+                        </Inline>
+                        <Button size="lg" busy={createManualQueue.pending}
+                          disabled={!manualUri.trim()}
+                          style={{ width: '100%' }}
+                          onClick={() => void createManualQueue.run()}>
+                          {t('page.printers.cupsAddAction')}
+                        </Button>
+                        <Text tone="muted" wrap>{t('page.printers.cupsAddAdminHint')}</Text>
+                        <Stack gap="sm">
+                          <Text weight="semibold">{t('page.printers.cupsDriver')}</Text>
+                          <Text tone="muted" wrap>{t('page.printers.cupsDriverHint')}</Text>
+                          <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                            <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
+                              <FormField label={t('page.printers.cupsDriverSearch')}>
+                                {(control) => (
+                                  <Input {...control} value={ppdSearch} placeholder="EPSON TM"
+                                    disabled={loadPpds.pending}
+                                    onChange={(event) => {
+                                      loadPpds.reset();
+                                      setPpdSearch(event.target.value);
+                                    }} />
+                                )}
+                              </FormField>
+                            </div>
+                            <Button variant="secondary" busy={loadPpds.pending}
+                              disabled={!ppdSearch.trim()}
+                              onClick={() => void loadPpds.run(ppdSearch)}>
+                              {t('page.printers.cupsDriverSearchAction')}
+                            </Button>
+                          </Inline>
+                          <FormField label={t('page.printers.cupsDriverChoose')}>
                             {(control) => (
-                              <Input {...control} value={deviceDrafts[device.host] ?? ''}
+                              <Select {...control} value={manualPpd}
+                                disabled={createManualQueue.pending}
                                 onChange={(event) => {
-                                  createCupsQueue.reset();
-                                  setDeviceDrafts((current) => ({ ...current, [device.host]: event.target.value }));
-                                }} />
+                                  createManualQueue.reset();
+                                  setManualPpd(event.target.value);
+                                }}>
+                            <option value="">{t('page.printers.cupsDriverAuto')}</option>
+                            <option value="raw">{t('page.printers.cupsDriverRaw')}</option>
+                            <option value="everywhere">{t('page.printers.cupsDriverEverywhere')}</option>
+                                {(loadPpds.result ?? []).map((ppd) => (
+                                  <option key={ppd.name} value={ppd.name}>
+                                    {ppd.makeModel ? `${ppd.makeModel} — ${ppd.name}` : ppd.name}
+                                  </option>
+                                ))}
+                              </Select>
                             )}
                           </FormField>
-                        </div>
-                        <Button busy={createCupsQueue.pending}
-                          disabled={!(deviceDrafts[device.host] ?? '').trim()}
-                          onClick={() => void createCupsQueue.run({
-                            host: device.host,
-                            queue: (deviceDrafts[device.host] ?? '').trim(),
-                          })}>
-                          {t('page.printers.cupsDeviceAdd')}
+                          {loadPpds.error != null && <ErrorState error={loadPpds.error} />}
+                          {loadPpds.result && loadPpds.result.length === 0 && (
+                            <Text tone="muted" wrap>{t('page.printers.cupsDriverEmpty')}</Text>
+                          )}
+                        </Stack>
+                        {createManualQueue.error != null && <ErrorState error={createManualQueue.error} />}
+                        {createManualQueue.result && (
+                          <>
+                            <Alert tone={createManualQueue.result.readiness.ready ? 'success' : 'warning'}>
+                              {`${t('page.printers.cupsAdded').replace('{queue}', createManualQueue.result.queue)}${
+                                readinessMessage(createManualQueue.result.readiness.code)
+                                  ? ` ${readinessMessage(createManualQueue.result.readiness.code)}`
+                                  : ''
+                              }`}
+                            </Alert>
+                            {createManualQueue.result.readiness.reasons.length > 0 && (
+                              <Alert tone="warning">
+                                {t('page.printers.cupsReasons').replace('{reasons}', createManualQueue.result.readiness.reasons.join(', '))}
+                              </Alert>
+                            )}
+                          </>
+                        )}
+                      </Stack>
+                    )}
+                  </Stack>
+                )}
+              </TabPanel>
+            )}
+
+            {activeCupsTab === 'queues' && (
+              <TabPanel active id="cups-panel-queues">
+                <Stack gap="md">
+                  <Text tone="muted" wrap>{t('page.printers.cupsExistingHint')}</Text>
+                  {cupsQueues.loading && <LoadingState />}
+                  {cupsQueues.error != null && <ErrorState error={cupsQueues.error} onRetry={cupsQueues.refresh} />}
+                  {cupsQueues.data && cupsQueues.error == null && (availableQueues.length === 0 ? (
+                    <Text tone="muted" wrap>{t('page.printers.cupsEmpty')}</Text>
+                  ) : (
+                    <>
+                      <FormField label={t('page.printers.cupsQueue')}>
+                        {(control) => (
+                          <Select {...control} value={queueName} onChange={(event) => setQueueName(event.target.value)}>
+                            <option value="">{t('page.printers.cupsSelect')}</option>
+                            {availableQueues.map((queue) => (
+                              <option key={queue.name} value={queue.name}>
+                                {queue.deviceUri ? `${queue.name} — ${queue.deviceUri}` : queue.name}
+                              </option>
+                            ))}
+                          </Select>
+                        )}
+                      </FormField>
+                      <Inline gap="sm">
+                        <Button size="lg"
+                          disabled={serverChanged || !availableQueues.some((queue) => queue.name === queueName)}
+                          busy={importCupsQueue.pending}
+                          onClick={() => void importCupsQueue.run(queueName)}>
+                          {t('page.printers.cupsImportExisting')}
                         </Button>
                       </Inline>
-                    </RecordCard>
+                    </>
                   ))}
-                </RecordList>
-              )}
-              {createCupsQueue.error != null && <ErrorState error={createCupsQueue.error} />}
-              {createdQueue && (
-                <>
-                  <Alert tone={createdQueue.readiness.ready ? 'success' : 'warning'}>
-                    {`${t('page.printers.cupsAdded').replace('{queue}', createdQueue.queue)}${
-                      readinessMessage(createdQueue.readiness.code)
-                        ? ` ${readinessMessage(createdQueue.readiness.code)}`
-                        : ''
-                    }`}
-                  </Alert>
-                  {createdQueue.readiness.reasons.length > 0 && (
-                    <Alert tone="warning">
-                      {t('page.printers.cupsReasons').replace('{reasons}', createdQueue.readiness.reasons.join(', '))}
-                    </Alert>
-                  )}
-                </>
-              )}
-            </Stack>
+                  {importCupsQueue.error != null && <ErrorState error={importCupsQueue.error} />}
+                </Stack>
+              </TabPanel>
+            )}
 
-            <Divider />
+            <Inline gap="sm">
+              <Button variant="ghost" onClick={() => setCupsDialog('help')}>
+                {t('page.printers.cupsHelp')}
+              </Button>
+            </Inline>
 
-            <Stack gap="sm">
-              <Text weight="semibold">{t('page.printers.cupsAddTitle')}</Text>
-              <Text tone="muted" size="label" wrap>{t('page.printers.cupsAddHint')}</Text>
-              <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                <div style={{ flex: '1 1 14rem', minWidth: 0 }}>
-                  <FormField label={t('page.printers.cupsDeviceUri')} hint={t('page.printers.cupsDeviceUriHint')}>
-                    {(control) => (
-                      <Input {...control} value={manualUri} placeholder="escposack://192.168.10.164:9100"
-                        disabled={createManualQueue.pending}
-                        onChange={(event) => {
-                          createManualQueue.reset();
-                          setManualUri(event.target.value);
-                        }} />
-                    )}
-                  </FormField>
-                </div>
-                <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
-                  <FormField label={t('page.printers.cupsManualQueue')}>
-                    {(control) => (
-                      <Input {...control} value={manualQueue} placeholder="epsonTM-L100"
-                        disabled={createManualQueue.pending}
-                        onChange={(event) => {
-                          createManualQueue.reset();
-                          setManualQueue(event.target.value);
-                        }} />
-                    )}
-                  </FormField>
-                </div>
-              </Inline>
-              <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
-                  <FormField label={t('page.printers.cupsDriverSearch')}>
-                    {(control) => (
-                      <Input {...control} value={ppdSearch} placeholder="EPSON TM"
-                        disabled={loadPpds.pending}
-                        onChange={(event) => {
-                          loadPpds.reset();
-                          setPpdSearch(event.target.value);
-                        }} />
-                    )}
-                  </FormField>
-                </div>
-                <Button variant="secondary" busy={loadPpds.pending}
-                  disabled={!ppdSearch.trim()}
-                  onClick={() => void loadPpds.run(ppdSearch)}>
-                  {t('page.printers.cupsDriverSearchAction')}
-                </Button>
-                <div style={{ flex: '1 1 14rem', minWidth: 0 }}>
-                  <FormField label={t('page.printers.cupsDriver')}>
-                    {(control) => (
-                      <Select {...control} value={manualPpd}
-                        disabled={createManualQueue.pending}
-                        onChange={(event) => {
-                          createManualQueue.reset();
-                          setManualPpd(event.target.value);
-                        }}>
-                        <option value="">{t('page.printers.cupsDriverAuto')}</option>
-                        <option value="raw">{t('page.printers.cupsDriverRaw')}</option>
-                        <option value="everywhere">{t('page.printers.cupsDriverEverywhere')}</option>
-                        {(loadPpds.result ?? []).map((ppd) => (
-                          <option key={ppd.name} value={ppd.name}>
-                            {ppd.makeModel ? `${ppd.makeModel} — ${ppd.name}` : ppd.name}
-                          </option>
-                        ))}
-                      </Select>
-                    )}
-                  </FormField>
-                </div>
-              </Inline>
-              {loadPpds.error != null && <ErrorState error={loadPpds.error} />}
-              {loadPpds.result && loadPpds.result.length === 0 && (
-                <Text tone="muted" wrap>{t('page.printers.cupsDriverEmpty')}</Text>
-              )}
-              <Inline gap="sm" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
-                <Button busy={createManualQueue.pending}
-                  disabled={!manualUri.trim()}
-                  onClick={() => void createManualQueue.run()}>
-                  {t('page.printers.cupsAddAction')}
-                </Button>
-                <Text tone="muted" size="label" wrap>{t('page.printers.cupsAddAdminHint')}</Text>
-              </Inline>
-              {createManualQueue.error != null && <ErrorState error={createManualQueue.error} />}
-              {createManualQueue.result && (
-                <>
-                  <Alert tone={createManualQueue.result.readiness.ready ? 'success' : 'warning'}>
-                    {`${t('page.printers.cupsAdded').replace('{queue}', createManualQueue.result.queue)}${
-                      readinessMessage(createManualQueue.result.readiness.code)
-                        ? ` ${readinessMessage(createManualQueue.result.readiness.code)}`
-                        : ''
-                    }`}
-                  </Alert>
-                  {createManualQueue.result.readiness.reasons.length > 0 && (
-                    <Alert tone="warning">
-                      {t('page.printers.cupsReasons').replace('{reasons}', createManualQueue.result.readiness.reasons.join(', '))}
-                    </Alert>
-                  )}
-                </>
-              )}
-            </Stack>
+            {activeCupsTab === 'connection' && (
+              <TabPanel active id="cups-panel-connection">
+                <Stack gap="lg">
+                  <Fieldset legend={t('page.printers.cupsServer')} description={t('page.printers.cupsServerHint')}>
+                    <FormField label={t('page.printers.cupsServerAddress')}>
+                      {(control) => (
+                        <Input {...control} value={serverValue} placeholder="cups:631"
+                          disabled={saveCupsServer.pending || importCupsQueue.pending}
+                          onChange={(event) => {
+                            saveCupsServer.reset();
+                            setServerDraft(event.target.value);
+                          }} />
+                      )}
+                    </FormField>
+                    <Inline gap="sm">
+                      <Button variant="secondary"
+                        disabled={!serverValue.trim() || serverValue.startsWith('/') || importCupsQueue.pending}
+                        busy={saveCupsServer.pending} onClick={() => void saveCupsServer.run(serverValue)}>
+                        {t('page.printers.cupsConnect')}
+                      </Button>
+                    </Inline>
+                    {saveCupsServer.error != null && <ErrorState error={saveCupsServer.error} />}
+                    {saveCupsServer.result && <Alert tone="success">{t('page.printers.cupsConnected')}</Alert>}
+                    {cupsServer.error != null && <ErrorState error={cupsServer.error} onRetry={cupsServer.refresh} />}
+                  </Fieldset>
 
-            <Divider />
-
-            <Stack gap="sm">
-              <Text weight="semibold">{t('page.printers.cupsExistingTitle')}</Text>
-              {cupsQueues.loading && <LoadingState />}
-              {cupsQueues.error != null && <ErrorState error={cupsQueues.error} onRetry={cupsQueues.refresh} />}
-              {cupsQueues.data && cupsQueues.error == null && (availableQueues.length === 0 ? (
-                <Text tone="muted" wrap>{t('page.printers.cupsEmpty')}</Text>
-              ) : (
-                <>
-                  <FormField label={t('page.printers.cupsQueue')}>
-                    {(control) => (
-                      <Select {...control} value={queueName} onChange={(event) => setQueueName(event.target.value)}>
-                        <option value="">{t('page.printers.cupsSelect')}</option>
-                        {availableQueues.map((queue) => (
-                          <option key={queue.name} value={queue.name}>
-                            {queue.deviceUri ? `${queue.name} — ${queue.deviceUri}` : queue.name}
-                          </option>
-                        ))}
-                      </Select>
-                    )}
-                  </FormField>
-                  <Inline gap="sm">
-                    <Button variant="secondary"
-                      disabled={serverChanged || !availableQueues.some((queue) => queue.name === queueName)}
-                      busy={importCupsQueue.pending}
-                      onClick={() => void importCupsQueue.run(queueName)}>
-                      {t('page.printers.cupsImportExisting')}
-                    </Button>
-                  </Inline>
-                </>
-              ))}
-              {importCupsQueue.error != null && <ErrorState error={importCupsQueue.error} />}
-            </Stack>
+                  <Fieldset legend={t('page.printers.cupsAdminTitle')} description={t('page.printers.cupsAdminHint')}>
+                    <Text tone="muted" wrap>
+                      {adminStatus?.configured
+                        ? t('page.printers.cupsAdminActive').replace('{user}', adminStatus.user ?? '')
+                        : t('page.printers.cupsAdminUnset')}
+                    </Text>
+                    <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                      <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
+                        <FormField label={t('page.printers.cupsAdminUser')}>
+                          {(control) => (
+                            <Input {...control} value={adminUser} autoComplete="username"
+                              onChange={(event) => {
+                                saveCupsAdmin.reset();
+                                setAdminUser(event.target.value);
+                              }} />
+                          )}
+                        </FormField>
+                      </div>
+                      <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
+                        <FormField label={t('page.printers.cupsAdminPassword')}>
+                          {(control) => (
+                            <Input {...control} type="password" value={adminPassword} autoComplete="current-password"
+                              onChange={(event) => {
+                                saveCupsAdmin.reset();
+                                setAdminPassword(event.target.value);
+                              }} />
+                          )}
+                        </FormField>
+                      </div>
+                    </Inline>
+                    <Inline gap="sm">
+                      <Button variant="secondary" busy={saveCupsAdmin.pending}
+                        disabled={!adminUser.trim() || !adminPassword}
+                        onClick={() => void saveCupsAdmin.run()}>
+                        {t('page.printers.cupsAdminSave')}
+                      </Button>
+                    </Inline>
+                    {saveCupsAdmin.error != null && <ErrorState error={saveCupsAdmin.error} />}
+                    {saveCupsAdmin.result && <Alert tone="success">{t('page.printers.cupsAdminSaved')}</Alert>}
+                  </Fieldset>
+                </Stack>
+              </TabPanel>
+            )}
           </Stack>
         </Dialog>
-      )}
-      {cupsDialog === 'help' && (
+      )}      {cupsDialog === 'help' && (
         <Dialog
           open
           title={t('page.printers.cupsHelp')}

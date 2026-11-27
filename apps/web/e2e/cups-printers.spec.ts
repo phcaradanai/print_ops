@@ -9,7 +9,61 @@ const printer = {
   isActive: true,
 };
 
+const copy = {
+  en: {
+    addDialog: 'Add CUPS printer',
+    tabAdd: 'Add printer',
+    tabQueues: 'Existing queues',
+    tabConnection: 'Connection',
+    serverAddress: 'Server address',
+    connect: 'Connect and save',
+    queue: 'CUPS queue',
+    register: 'Register queue',
+    guide: 'CUPS setup guide',
+    guideBack: 'Back to CUPS setup',
+    findRange: 'Printer address, range or CIDR',
+    search: 'Search',
+    createQueue: 'Create queue',
+    mode: 'Add method',
+    modeAddress: 'Enter the printer address (IP or device URI)',
+    deviceUri: 'Device URI',
+    manualQueue: 'Queue name (optional)',
+    driverSearch: 'Search installed drivers',
+    driverFind: 'Find',
+    driver: 'Selected driver',
+    addToCups: 'Add printer to CUPS',
+    needSetup: 'Set up the connection first',
+    goToConnection: 'Go to connection settings',
+  },
+  th: {
+    addDialog: 'เพิ่มเครื่องพิมพ์ CUPS',
+    tabAdd: 'เพิ่มเครื่องพิมพ์',
+    tabQueues: 'คิวที่มีอยู่',
+    tabConnection: 'การเชื่อมต่อ',
+    serverAddress: 'ที่อยู่เซิร์ฟเวอร์',
+    connect: 'เชื่อมต่อและบันทึก',
+    queue: 'คิว CUPS',
+    register: 'ลงทะเบียนคิว',
+    guide: 'วิธีตั้งค่า CUPS',
+    guideBack: 'กลับไปตั้งค่า CUPS',
+    findRange: 'ที่อยู่เครื่องพิมพ์ ช่วง IP หรือ CIDR',
+    search: 'ค้นหา',
+    createQueue: 'สร้างคิว',
+    mode: 'วิธีเพิ่มเครื่องพิมพ์',
+    modeAddress: 'ระบุที่อยู่เครื่องพิมพ์ (IP หรือ device URI)',
+    deviceUri: 'ที่อยู่เครื่องพิมพ์ (Device URI)',
+    manualQueue: 'ชื่อคิว (ไม่บังคับ)',
+    driverSearch: 'ค้นหาไดรเวอร์ที่ติดตั้ง',
+    driverFind: 'ค้นหา',
+    driver: 'ไดรเวอร์ที่เลือก',
+    addToCups: 'เพิ่มเครื่องพิมพ์เข้า CUPS',
+    needSetup: 'ตั้งค่าการเชื่อมต่อก่อน',
+    goToConnection: 'ไปที่การตั้งค่าการเชื่อมต่อ',
+  },
+} as const;
+
 for (const locale of ['en', 'th'] as const) {
+  const text = copy[locale];
   for (const width of [1440, 1024, 390]) {
     test(`register a CUPS queue from Printers (${locale}, ${width})`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
@@ -35,25 +89,34 @@ for (const locale of ['en', 'th'] as const) {
       } });
 
       await page.goto('/printers');
-      const add = locale === 'th' ? 'เพิ่มเครื่องพิมพ์ CUPS' : 'Add CUPS printer';
-      await page.getByRole('button', { name: add }).click();
-      const dialog = page.getByRole('dialog', { name: add });
-      const serverField = dialog.getByRole('textbox', { name: locale === 'th' ? 'เซิร์ฟเวอร์ CUPS' : 'CUPS server' });
+      await page.getByRole('button', { name: text.addDialog }).click();
+      const dialog = page.getByRole('dialog', { name: text.addDialog });
+
+      // The dialog opens on the task (add printer), not on setup.
+      await expect(dialog.getByRole('tab', { name: text.tabAdd })).toHaveAttribute('aria-selected', 'true');
+      await expect(dialog.getByRole('tab', { name: text.tabQueues })).toBeVisible();
+
+      // Connection settings live on their own tab.
+      await dialog.getByRole('tab', { name: text.tabConnection }).click();
+      const serverField = dialog.getByRole('textbox', { name: text.serverAddress });
       await expect(serverField).toHaveValue('old-cups:631');
       await serverField.fill('cups:631');
-      const guideName = locale === 'th' ? 'วิธีตั้งค่า CUPS' : 'CUPS setup guide';
-      await dialog.getByRole('button', { name: guideName }).click();
-      const guide = page.getByRole('dialog', { name: guideName });
+
+      await dialog.getByRole('button', { name: text.guide }).click();
+      const guide = page.getByRole('dialog', { name: text.guide });
       await expect(guide.getByRole('listitem')).toHaveCount(4);
       await expect(guide.getByText(/IPP Everywhere/)).toBeVisible();
       expect(await hasHorizontalPageScroll(page)).toBe(false);
-      await guide.getByRole('button', { name: locale === 'th' ? 'กลับไปตั้งค่า CUPS' : 'Back to CUPS setup' }).click();
+      await guide.getByRole('button', { name: text.guideBack }).click();
       await expect(guide).toBeHidden();
       await expect(serverField).toHaveValue('cups:631');
-      await dialog.getByRole('button', { name: locale === 'th' ? 'เชื่อมต่อและบันทึก' : 'Connect and save' }).click();
-      await dialog.getByRole('combobox', { name: locale === 'th' ? 'คิว CUPS' : 'CUPS queue' }).selectOption('epsonL6580');
+      await dialog.getByRole('button', { name: text.connect }).click();
+
+      // Registering an existing queue is its own small task.
+      await dialog.getByRole('tab', { name: text.tabQueues }).click();
+      await dialog.getByRole('combobox', { name: text.queue }).selectOption('epsonL6580');
       expect(await hasHorizontalPageScroll(page)).toBe(false);
-      await dialog.getByRole('button', { name: locale === 'th' ? 'ลงทะเบียนคิว' : 'Register queue' }).click();
+      await dialog.getByRole('button', { name: text.register }).click();
       await expect(dialog).toBeHidden();
       await expect(page.getByRole('row').filter({ hasText: 'CUPS_epsonL6580' })).toBeVisible();
     });
@@ -62,8 +125,10 @@ for (const locale of ['en', 'th'] as const) {
 
 test('find a network printer and let PrintOps create the CUPS queue (en, 1440)', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  const text = copy.en;
   const createRequests: Array<Record<string, unknown>> = [];
   const adminRequests: Array<Record<string, unknown>> = [];
+  let adminConfigured = false;
   let created = false;
   await installHarness(page, { locale: 'en', api: async (url, route, method) => {
     if (url.pathname === '/api/v1/print-flow/runtime-architecture') {
@@ -73,9 +138,12 @@ test('find a network printer and let PrintOps create the CUPS queue (en, 1440)',
     } else if (url.pathname === '/api/printers/cups-server') {
       await route.fulfill({ json: { server: 'cups:631' } });
     } else if (url.pathname === '/api/printers/cups-admin') {
-      if (method === 'PUT') adminRequests.push(route.request().postDataJSON());
+      if (method === 'PUT') {
+        adminRequests.push(route.request().postDataJSON());
+        adminConfigured = true;
+      }
       await route.fulfill({
-        json: method === 'PUT'
+        json: adminConfigured
           ? { configured: true, user: 'print', source: 'file' }
           : { configured: false, source: 'none' },
       });
@@ -119,36 +187,44 @@ test('find a network printer and let PrintOps create the CUPS queue (en, 1440)',
   } });
 
   await page.goto('/printers');
-  await page.getByRole('button', { name: 'Add CUPS printer' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Add CUPS printer' });
+  await page.getByRole('button', { name: text.addDialog }).click();
+  const dialog = page.getByRole('dialog', { name: text.addDialog });
 
-  // Discovery: the printer is found before CUPS knows about it.
-  await dialog.getByRole('textbox', { name: 'Printer address, range or CIDR' }).fill('192.168.10.11');
-  await dialog.getByRole('button', { name: 'Search' }).click();
-  await expect(dialog.getByText('EPSON L6580 Series')).toBeVisible();
-  await expect(dialog.getByText('IPP Everywhere', { exact: true })).toBeVisible();
-  const queueField = dialog.getByRole('textbox', { name: 'Queue name', exact: true });
-  await expect(queueField).toHaveValue('PRINT_192_168_10_11');
+  // Without an administrator account the dialog starts on the connection tab,
+  // and the add tab explains what is missing instead of showing dead fields.
+  await expect(dialog.getByRole('tab', { name: text.tabConnection })).toHaveAttribute('aria-selected', 'true');
+  await dialog.getByRole('tab', { name: text.tabAdd }).click();
+  await expect(dialog.getByText(text.needSetup)).toBeVisible();
+  await dialog.getByRole('button', { name: text.goToConnection }).click();
 
-  // One click: PrintOps creates the CUPS queue and registers the printer.
-  await dialog.getByRole('button', { name: 'Create queue', exact: true }).click();
-  await expect.poll(() => createRequests.length).toBe(1);
-  expect(createRequests[0]).toMatchObject({ host: '192.168.10.11', queue: 'PRINT_192_168_10_11' });
-  await expect(dialog.getByText(/Created queue “PRINT_192_168_10_11”/)).toBeVisible();
-  await expect(dialog.getByText(/missing the filter/)).toBeVisible();
-  expect(await hasHorizontalPageScroll(page)).toBe(false);
-
-  // CUPS administrator account is stored once, on the station.
+  await dialog.getByRole('button', { name: text.connect }).click();
+  await expect.poll(() => adminRequests.length).toBe(0);
   await dialog.getByRole('textbox', { name: 'User name' }).fill('print');
   await dialog.getByRole('textbox', { name: 'Password' }).fill('print');
   await dialog.getByRole('button', { name: 'Save account' }).click();
   await expect.poll(() => adminRequests.length).toBe(1);
   expect(adminRequests[0]).toMatchObject({ user: 'print', password: 'print' });
-  await expect(dialog.getByText('CUPS administrator account saved.')).toBeVisible();
+
+  // Saving the account returns to the primary task.
+  await expect(dialog.getByRole('tab', { name: text.tabAdd })).toHaveAttribute('aria-selected', 'true');
+  await dialog.getByRole('textbox', { name: text.findRange }).fill('192.168.10.11');
+  await dialog.getByRole('button', { name: text.search }).click();
+  await expect(dialog.getByText('EPSON L6580 Series')).toBeVisible();
+  await expect(dialog.getByText('IPP Everywhere', { exact: true })).toBeVisible();
+  const queueField = dialog.getByRole('textbox', { name: 'Queue name', exact: true });
+  await expect(queueField).toHaveValue('PRINT_192_168_10_11');
+
+  await dialog.getByRole('button', { name: text.createQueue, exact: true }).click();
+  await expect.poll(() => createRequests.length).toBe(1);
+  expect(createRequests[0]).toMatchObject({ host: '192.168.10.11', queue: 'PRINT_192_168_10_11' });
+  await expect(dialog.getByText(/Created queue “PRINT_192_168_10_11”/)).toBeVisible();
+  await expect(dialog.getByText(/missing the filter/)).toBeVisible();
+  expect(await hasHorizontalPageScroll(page)).toBe(false);
 });
 
 test('add an Epson TM queue by address from the CUPS dialog (en, 1440)', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
+  const text = copy.en;
   const createRequests: Array<Record<string, unknown>> = [];
   await installHarness(page, { locale: 'en', api: async (url, route, method) => {
     if (url.pathname === '/api/v1/print-flow/runtime-architecture') {
@@ -185,16 +261,17 @@ test('add an Epson TM queue by address from the CUPS dialog (en, 1440)', async (
   } });
 
   await page.goto('/printers');
-  await page.getByRole('button', { name: 'Add CUPS printer' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Add CUPS printer' });
+  await page.getByRole('button', { name: text.addDialog }).click();
+  const dialog = page.getByRole('dialog', { name: text.addDialog });
 
-  await dialog.getByRole('textbox', { name: 'Device URI' }).fill('escposack://192.168.10.164:9100');
-  await dialog.getByRole('textbox', { name: 'Queue name (optional)' }).fill('epsonTM-L100');
-  await dialog.getByRole('textbox', { name: 'Search installed drivers' }).fill('EPSON TM');
-  await dialog.getByRole('button', { name: 'Find' }).click();
-  const driver = dialog.getByRole('combobox', { name: 'Driver (PPD)' });
-  await driver.selectOption('EPSON/tm-ba-thermal-rastertotmtr-203.ppd');
-  await dialog.getByRole('button', { name: 'Add printer to CUPS' }).click();
+  await dialog.getByRole('combobox', { name: text.mode }).selectOption('address');
+  await expect(dialog.getByRole('combobox', { name: text.mode })).toHaveValue('address');
+  await dialog.getByRole('textbox', { name: text.deviceUri }).fill('escposack://192.168.10.164:9100');
+  await dialog.getByRole('textbox', { name: text.manualQueue }).fill('epsonTM-L100');
+  await dialog.getByRole('textbox', { name: text.driverSearch }).fill('EPSON TM');
+  await dialog.getByRole('button', { name: text.driverFind }).click();
+  await dialog.getByRole('combobox', { name: text.driver }).selectOption('EPSON/tm-ba-thermal-rastertotmtr-203.ppd');
+  await dialog.getByRole('button', { name: text.addToCups }).click();
 
   await expect.poll(() => createRequests.length).toBe(1);
   expect(createRequests[0]).toMatchObject({

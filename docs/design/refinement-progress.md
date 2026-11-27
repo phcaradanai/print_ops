@@ -1030,3 +1030,36 @@ test, the bulk test now covers undo), typecheck, Control build.
 - HTML previews retain renderer-generated SVG image QR/barcodes and restore only the trusted bundled print font after sanitizing authored HTML. Sandbox paper chrome no longer adds 20px padding plus a border to the physical page; narrow screens scroll the full sheet inside the workbench. Existing stylesheet ownership and tokens are retained.
 - Verification: 829 web unit tests passed; production build passed; final complete Playwright suite: 170 passed, 68 intentionally skipped. Resize and renderer-to-Sandbox geometry/font/QR cases are included. Resize and Sandbox checks cover Thai/English at 1440, 1024 and 390px.
 - Live HAPY inspection confirmed CHG profile and auto-template positions match. Editor label fallbacks differ from actual data: most defaults are empty; the authorized job payload omits some keys and uses drug_unit where the profile expects unit. No patient defaults or remote profiles were changed. Physical TM-L100 cut length remains unmeasured; confirmed local driver setting and remedy are in docs/tm-l100-fixed-length.md. Changes are in the source workspace, not deployed to the running app.
+
+## 2026-11-27 — CUPS printer dialog: task tabs instead of one long form
+
+- The **Add CUPS printer** dialog was a single scrolling form with six sections and
+  twelve fields, which operators found hard to scan, especially on mobile. It is now
+  three task tabs built from existing primitives (`TabList`/`Tab`/`TabPanel`,
+  `Panel`, `Fieldset`, `StatusIndicator`, `Alert`): **Add printer** (primary),
+  **Existing queues**, and **Connection**. No new stylesheet or literal token was
+  introduced.
+- A compact status strip shows the saved CUPS server and administrator account with
+  one **Edit** action. The dialog opens on **Connection** when either is missing and
+  the Add tab explains what is missing (with a direct button) instead of rendering
+  dead fields; saving both settings returns to **Add printer**.
+- The add task now offers a single **Add method** choice (search automatically vs
+  enter address) so only the fields that matter are visible. Primary actions are
+  full-width `size="lg"` buttons with a short next-step hint under the disabled
+  Search button ("Enter an IP range or CIDR first").
+- Copy was rewritten for first-time operators and kept EN/TH at parity: shorter
+  section titles, explicit Epson TM guidance (`escposack://IP:9100`), and the
+  driver group explains when a vendor PPD is needed. Two obsolete keys
+  (`cupsFindHint`, `cupsDeviceUriHint`) were removed.
+- Rendered and checked EN/TH at 1440px, 1024px and 390px; the tab row and fieldsets
+  fit without page overflow or clipping, and the setup-guide action now sits in the
+  body with one alignment instead of stretching inside the dialog footer.
+  Captures: `artifacts/browser/cups-dialog-{en,th}-{1440,390}.png`.
+- Verification: `apps/web` unit 865 passed; production web build passed; CUPS
+  Playwright spec 8/8 (six locale/viewport registration cases plus find and
+  add-by-address); full Playwright 188 passed, 75 intentionally skipped, with one
+  settings-linux timeout that passes in isolation (flaky under full-suite load).
+- Remaining debt: `FormField` hints remain on the label-size rung system-wide, so the
+  dialog relies on `Fieldset` descriptions for longer guidance; the vision endpoint
+  timed out during the final screenshot pass, so the last visual check used the DOM
+  snapshot and the 390/1440 captures directly.

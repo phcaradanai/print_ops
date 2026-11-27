@@ -28,17 +28,25 @@ This works for two kinds of device:
 
 ## Operator flow (Printers page)
 
+The dialog is split into three tabs: **Add printer**, **Existing queues**, and
+**Connection**. The status strip at the top shows the saved CUPS server and
+administrator account; the dialog opens on **Connection** until both exist.
+
 1. Open **Printers → Add CUPS printer**.
-2. Save/reuse the CUPS server address and the CUPS administrator account.
-3. Use **Find a printer and add it to CUPS** for IPP devices, or
-   **Add a printer by address** for devices the scan cannot see:
-   - **Device URI**: `escposack://192.168.10.164:9100` (Epson TM preferred),
-     or `socket://192.168.10.164:9100`
-   - **Queue name**: e.g. `epsonTM-L100`
-   - **Driver**: `Automatic`, `Raw queue`, `IPP Everywhere`, or search the
-     installed drivers (`EPSON TM`) and pick the PPD.
-4. **Create queue and printer** — PrintOps creates the CUPS queue, resumes it,
-   accepts jobs, reads its readiness and registers it as a PrintOps printer.
+2. On **Connection**, save the CUPS server address and the CUPS administrator
+   account (once per station). Saving the account returns to **Add printer**.
+3. On **Add printer**, choose the **Add method**:
+   - **Search the network automatically** for an IPP printer, enter an IP range or
+     CIDR, press **Search**, then **Create queue** on the discovered printer.
+   - **Enter the printer address** for a device the scan cannot see:
+     - **Device URI**: `escposack://192.168.10.164:9100` (Epson TM preferred),
+       or `socket://192.168.10.164:9100`
+     - **Queue name**: e.g. `epsonTM-L100`
+     - **Driver**: `Automatic` (recommended), `Raw queue`, `IPP Everywhere`, or
+       search the installed drivers (`EPSON TM`) and pick the PPD.
+     - **Add printer to CUPS** creates the queue, resumes it, accepts jobs, reads
+       readiness and registers the printer.
+4. **Existing queues** registers a queue that CUPS already has.
 
 If the queue is created but the driver/filter is missing, the dialog shows the
 CUPS warning (`Missing filter`, `Stopped`, …) instead of failing silently.
