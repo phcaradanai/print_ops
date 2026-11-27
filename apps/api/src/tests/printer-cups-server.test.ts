@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AdapterRegistry,
   CupsPrinterAdapter,
+  type CupsAdminCredentialProbe,
   type CupsCommandCapture,
   type CupsCommandResult,
 } from '@printerops/adapters';
@@ -340,6 +341,74 @@ describe('GET /printers/cups-queues', () => {
     const response = await getJson(h, '/printers/cups-queues');
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual([]);
+  });
+});
+
+
+describe('PUT /printers/cups-admin', () => {
+  async function buildAdminHarness(verification: CupsAdminCredentialProbe) {
+    const save = vi.fn(async () => undefined);
+    const cupsAdmin = {
+      read: async () => ({ user: 'print', password: 'Good-Pass1!' }),
+      save,
+      clear: async () => undefined,
+      status: async () => ({ configured: true, user: 'print', source: 'file' }),
+    };
+    class VerifyingAdapter extends CupsPrinterAdapter {
+      override async verifyAdminCredentials(): Promise<CupsAdminCredentialProbe> {
+        return verification;
+      }
+    }
+    const h = await buildHarness({
+      cups: new VerifyingAdapter({ server: 'cups:631', runCapture: reachableClient() }),
+      cupsAdmin,
+    });
+    return { ...h, save };
+  }
+
+  function putAdmin(h: { app: ReturnType<typeof Fastify>; token: string }, user: string, password: string) {
+    return h.app.inject({
+      method: 'PUT',
+      url: '/printers/cups-admin',
+      headers: { authorization: `Bearer ${h.token}` },
+      payload: { user, password },
+    });
+  }
+
+  it('saves an account the scheduler accepts', async () => {
+    const h = await buildAdminHarness({ ok: true, httpStatus: 200 });
+    const response = await putAdmin(h, 'print', 'Good-Pass1!');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ configured: true, verified: true });
+    expect(h.save).toHaveBeenCalledWith({ user: 'print', password: 'Good-Pass1!' });
+  });
+
+  it('rejects an account CUPS refuses and does not save it', async () => {
+    const h = await buildAdminHarness({
+      ok: false,
+      reason: 'unauthorized',
+      httpStatus: 401,
+      message: 'CUPS rejected the administrator credentials (HTTP 401)',
+    });
+    const response = await putAdmin(h, 'print', 'wrong-password');
+    expect(response.statusCode).toBe(403);
+    const body = response.json() as { code: string; message: string };
+    expect(body.code).toBe('CUPS_ADMIN_REQUIRED');
+    expect(body.message).toContain('lpadmin');
+    expect(h.save).not.toHaveBeenCalled();
+  });
+
+  it('keeps the account when CUPS is temporarily unreachable', async () => {
+    const h = await buildAdminHarness({
+      ok: false,
+      reason: 'unreachable',
+      message: 'connect ECONNREFUSED 127.0.0.1:1',
+      errorCode: 'ECONNREFUSED',
+    });
+    const response = await putAdmin(h, 'print', 'Good-Pass1!');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ verified: false, verification: 'unreachable' });
+    expect(h.save).toHaveBeenCalledTimes(1);
   });
 });
 

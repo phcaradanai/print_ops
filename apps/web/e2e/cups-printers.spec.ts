@@ -282,3 +282,47 @@ test('add an Epson TM queue by address from the CUPS dialog (en, 1440)', async (
   await expect(dialog.getByText(/Created queue “epsonTM-L100”/)).toBeVisible();
   expect(await hasHorizontalPageScroll(page)).toBe(false);
 });
+
+test('explains a rejected CUPS administrator account and links to the connection tab', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const text = copy.en;
+  await installHarness(page, { locale: 'en', api: async (url, route, method) => {
+    if (url.pathname === '/api/v1/print-flow/runtime-architecture') {
+      await route.fulfill({ json: { runtimeMode: 'linux-server' } });
+    } else if (url.pathname === '/api/printers') {
+      await route.fulfill({ json: [] });
+    } else if (url.pathname === '/api/printers/cups-server') {
+      await route.fulfill({ json: { server: 'cups:631' } });
+    } else if (url.pathname === '/api/printers/cups-admin') {
+      await route.fulfill({ json: { configured: true, user: 'print', source: 'file' } });
+    } else if (url.pathname === '/api/printers/cups-queues' && method === 'POST') {
+      await route.fulfill({
+        status: 403,
+        json: {
+          statusCode: 403,
+          code: 'CUPS_ADMIN_REQUIRED',
+          message: 'CUPS needs administrator credentials for CUPS-Add-Modify-Printer (HTTP 401)',
+        },
+      });
+    } else if (url.pathname === '/api/printers/cups-queues') {
+      await route.fulfill({ json: [] });
+    } else if (url.pathname === '/api/printers/cups-ppds') {
+      await route.fulfill({ json: { ppds: [] } });
+    } else return false;
+    return true;
+  } });
+
+  await page.goto('/printers');
+  await page.getByRole('button', { name: text.addDialog }).click();
+  const dialog = page.getByRole('dialog', { name: text.addDialog });
+
+  await dialog.getByRole('combobox', { name: text.mode }).selectOption('address');
+  await dialog.getByRole('textbox', { name: text.deviceUri }).fill('escposack://192.168.10.164:9100');
+  await dialog.getByRole('button', { name: text.addToCups }).click();
+
+  await expect(dialog.getByText('CUPS rejected the administrator account')).toBeVisible();
+  await expect(dialog.getByText(/lpadmin/)).toBeVisible();
+  await dialog.getByRole('button', { name: text.goToConnection }).click();
+  await expect(dialog.getByRole('tab', { name: text.tabConnection })).toHaveAttribute('aria-selected', 'true');
+  await expect(dialog.getByRole('textbox', { name: 'User name' })).toBeVisible();
+});

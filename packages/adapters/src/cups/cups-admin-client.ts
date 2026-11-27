@@ -1,3 +1,5 @@
+import http from 'node:http';
+import https from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   IPP_OPERATIONS,
@@ -12,6 +14,97 @@ import {
   type IppRequestOptions,
   type IppTarget,
 } from '../windows/ipp-printer-client.js';
+
+
+/**
+ * Result of a real CUPS administrator authentication check. CUPS protects its
+ * configuration endpoint with the same `@SYSTEM` group as queue management, so
+ * a successful GET with Basic credentials proves the account can manage queues
+ * without creating or changing anything.
+ */
+export type CupsAdminCredentialProbe =
+  | { ok: true; httpStatus: number }
+  | {
+      ok: false;
+      reason: 'unauthorized' | 'unreachable' | 'timeout' | 'http';
+      message: string;
+      httpStatus?: number;
+      errorCode?: string;
+    };
+
+/** Path protected by CUPS' administrator group; used only to test credentials. */
+const ADMIN_CREDENTIAL_PROBE_PATH = '/admin/conf/cupsd.conf';
+
+/**
+ * Check whether a CUPS account can administer queues.
+ *
+ * A 401/403 answer means the credentials were rejected (wrong password, unknown
+ * user, or a user outside the scheduler's administrator group). Transport
+ * failures are reported separately so a temporarily unreachable scheduler does
+ * not make an operator re-enter a perfectly good password.
+ */
+export function probeCupsAdminCredentials(
+  target: CupsAdminTarget,
+  credentials: CupsCredentials,
+  timeoutMs = 5_000,
+): Promise<CupsAdminCredentialProbe> {
+  return new Promise((resolve) => {
+    const auth = Buffer.from(`${credentials.user}:${credentials.password}`).toString('base64');
+    const secure = target.kind === 'tcp' && target.secure;
+    const transport = secure ? https : http;
+    const request = transport.request(
+      {
+        ...(target.kind === 'socket'
+          ? { socketPath: target.socketPath }
+          : { hostname: target.hostname, port: target.port }),
+        path: ADMIN_CREDENTIAL_PROBE_PATH,
+        method: 'GET',
+        headers: { authorization: `Basic ${auth}`, accept: 'text/plain' },
+        ...(secure ? { rejectUnauthorized: false } : {}),
+      },
+      (response) => {
+        const status = response.statusCode ?? 0;
+        response.resume();
+        if (status === 401 || status === 403) {
+          resolve({
+            ok: false,
+            reason: 'unauthorized',
+            httpStatus: status,
+            message: status === 401
+              ? 'CUPS rejected the administrator credentials (HTTP 401)'
+              : 'CUPS authenticated the user but denied administrator access (HTTP 403)',
+          });
+          return;
+        }
+        if (status >= 200 && status < 400) {
+          resolve({ ok: true, httpStatus: status });
+          return;
+        }
+        resolve({
+          ok: false,
+          reason: 'http',
+          httpStatus: status,
+          message: `CUPS answered the administrator check with HTTP ${status}`,
+        });
+      },
+    );
+    request.setTimeout(timeoutMs, () => {
+      const timeout = new Error(`CUPS administrator check timed out after ${timeoutMs}ms`);
+      (timeout as NodeJS.ErrnoException).code = 'ETIMEDOUT';
+      request.destroy(timeout);
+    });
+    request.on('error', (error: NodeJS.ErrnoException) => {
+      const timedOut = error.code === 'ETIMEDOUT' || /timed out/i.test(error.message);
+      resolve({
+        ok: false,
+        reason: timedOut ? 'timeout' : 'unreachable',
+        errorCode: typeof error.code === 'string' ? error.code : undefined,
+        message: error.message,
+      });
+    });
+    request.end();
+  });
+}
 
 /**
  * CUPS administrative access. A station's CUPS is its own spooler — the Linux

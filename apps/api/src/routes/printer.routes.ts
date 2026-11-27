@@ -198,10 +198,34 @@ export async function printerRoutes(
     } },
   }, async (req) => {
     if (!deps.cupsAdmin || !deps.cups) throw new NotFoundError('CUPS', 'local adapter');
+    const cups = requireCups(['getServer', 'verifyAdminCredentials'], req);
     const credentials = normalizeCupsAdminCredentials(req.body);
+    // CUPS protects queue management with the scheduler's administrator group.
+    // Verify the account before saving it so a wrong password or a non-admin
+    // user fails here with instructions, instead of surfacing as a 401 later
+    // when the operator tries to add a printer.
+    const verification = await cups.verifyAdminCredentials(credentials);
+    if (!verification.ok && verification.reason === 'unauthorized') {
+      req.log.warn(
+        { operation: 'PUT /printers/cups-admin', endpoint: cups.getServer() || 'local CUPS socket',
+          httpStatus: verification.httpStatus, message: verification.message },
+        'CUPS rejected the administrator credentials',
+      );
+      throw new AppError(
+        'CUPS_ADMIN_REQUIRED',
+        `${verification.message}. On the CUPS host the user must exist and belong to the administrator group (lpadmin/@SYSTEM), then save the account again.`,
+        403,
+        { verified: false, httpStatus: verification.httpStatus, reason: verification.reason },
+      );
+    }
     await deps.cupsAdmin.save(credentials);
     deps.cups.setAdminCredentials(credentials);
-    return deps.cupsAdmin.status();
+    const status = await deps.cupsAdmin.status();
+    return {
+      ...status,
+      verified: verification.ok,
+      ...(verification.ok ? {} : { verification: verification.reason, verificationMessage: verification.message }),
+    };
   });
 
   app.delete('/printers/cups-admin', update, async () => {

@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ActionIcon } from '../components/ActionIcon.js';
-import { apiFetch, getRuntimeArchitecture } from '../api/client.js';
+import { ApiError, apiFetch, getRuntimeArchitecture } from '../api/client.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
@@ -100,6 +100,11 @@ interface CupsAdminStatus {
 function suggestQueueName(host: string): string {
   const derived = `PRINT_${host.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '')}`;
   return derived.slice(0, 127);
+}
+
+/** The CUPS account exists but the scheduler refuses it for queue changes. */
+function isCupsAdminRequired(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'CUPS_ADMIN_REQUIRED';
 }
 
 const fetchCupsQueues = () => apiFetch<CupsQueue[]>('/printers/cups-queues');
@@ -411,7 +416,12 @@ export default function Printers() {
                             ))}
                           </RecordList>
                         )}
-                        {createCupsQueue.error != null && <ErrorState error={createCupsQueue.error} />}
+                        {createCupsQueue.error != null && (isCupsAdminRequired(createCupsQueue.error) ? (
+                          <Alert tone="error" title={t('page.printers.cupsAdminRequiredTitle')}
+                            footer={<Button onClick={() => setCupsTab('connection')}>{t('page.printers.cupsNeedSetupAction')}</Button>}>
+                            {t('page.printers.cupsAdminRequiredBody')}
+                          </Alert>
+                        ) : <ErrorState error={createCupsQueue.error} />)}
                         {createdQueue && (
                           <>
                             <Alert tone={createdQueue.readiness.ready ? 'success' : 'warning'}>
@@ -511,7 +521,12 @@ export default function Printers() {
                             <Text tone="muted" wrap>{t('page.printers.cupsDriverEmpty')}</Text>
                           )}
                         </Stack>
-                        {createManualQueue.error != null && <ErrorState error={createManualQueue.error} />}
+                        {createManualQueue.error != null && (isCupsAdminRequired(createManualQueue.error) ? (
+                          <Alert tone="error" title={t('page.printers.cupsAdminRequiredTitle')}
+                            footer={<Button onClick={() => setCupsTab('connection')}>{t('page.printers.cupsNeedSetupAction')}</Button>}>
+                            {t('page.printers.cupsAdminRequiredBody')}
+                          </Alert>
+                        ) : <ErrorState error={createManualQueue.error} />)}
                         {createManualQueue.result && (
                           <>
                             <Alert tone={createManualQueue.result.readiness.ready ? 'success' : 'warning'}>
@@ -641,7 +656,11 @@ export default function Printers() {
                         {t('page.printers.cupsAdminSave')}
                       </Button>
                     </Inline>
-                    {saveCupsAdmin.error != null && <ErrorState error={saveCupsAdmin.error} />}
+                    {saveCupsAdmin.error != null && (isCupsAdminRequired(saveCupsAdmin.error) ? (
+                      <Alert tone="error" title={t('page.printers.cupsAdminRequiredTitle')}>
+                        {t('page.printers.cupsAdminRequiredBody')}
+                      </Alert>
+                    ) : <ErrorState error={saveCupsAdmin.error} />)}
                     {saveCupsAdmin.result && <Alert tone="success">{t('page.printers.cupsAdminSaved')}</Alert>}
                   </Fieldset>
                 </Stack>

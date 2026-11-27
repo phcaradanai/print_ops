@@ -14,6 +14,7 @@ export const CUPS_SERVER_CONTROL_METHODS = [
   'listPrinters',
   'listQueueDevices',
   'listPpds',
+  'verifyAdminCredentials',
 ] as const;
 
 export type CupsServerControlMethod = (typeof CUPS_SERVER_CONTROL_METHODS)[number];

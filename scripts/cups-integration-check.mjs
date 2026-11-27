@@ -170,7 +170,7 @@ try {
   // 3. The image's compiled adapter must implement the route's contract.
   const adapter = appJson(`
 const mod = await import('/app/node_modules/@printerops/adapters/dist/index.js');
-const required = ['getServer', 'setServer', 'assertServerReachable', 'listPrinters', 'listQueueDevices', 'listPpds'];
+const required = ['getServer', 'setServer', 'assertServerReachable', 'listPrinters', 'listQueueDevices', 'listPpds', 'verifyAdminCredentials'];
 const missing = required.filter((method) => typeof mod.CupsPrinterAdapter.prototype[method] !== 'function');
 const route = await import('node:fs/promises').then((fs) => fs.readFile('/app/apps/api/dist/routes/printer.routes.js', 'utf8'));
 console.log(JSON.stringify({ missing, routeCallsContract: route.includes('missingCupsServerMethods'), routeCallsAssert: route.includes('assertServerReachable') }));
@@ -211,6 +211,13 @@ console.log(JSON.stringify({ missing, routeCallsContract: route.includes('missin
     "useradd -m -s /bin/sh -G lpadmin printops 2>/dev/null || true; echo 'printops:Integration-Pass1!' | chpasswd"]);
   const adminUser = 'printops';
   const adminPassword = 'Integration-Pass1!';
+
+  const badAdmin = callApi('PUT', '/printers/cups-admin', { user: adminUser, password: 'wrong-password' });
+  check(badAdmin.status === 403 && badAdmin.body.code === 'CUPS_ADMIN_REQUIRED',
+    `saving a rejected CUPS account fails with 403 before any queue work (HTTP ${badAdmin.status}, ${badAdmin.body?.code})`);
+  const goodAdmin = callApi('PUT', '/printers/cups-admin', { user: adminUser, password: adminPassword });
+  check(goodAdmin.status === 200 && goodAdmin.body.verified === true,
+    `saving a valid CUPS account verifies it against the scheduler (HTTP ${goodAdmin.status}, verified ${goodAdmin.body?.verified})`);
 
   const ppds = callApi('GET', '/printers/cups-ppds?search=EPSON/tm-ba&limit=10');
   const epsonPpd = Array.isArray(ppds.body?.ppds)

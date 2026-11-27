@@ -21,6 +21,7 @@ const REQUIRED_METHODS = [
   'listPrinters',
   'listQueueDevices',
   'listPpds',
+  'verifyAdminCredentials',
 ];
 
 function parseArgs(argv) {

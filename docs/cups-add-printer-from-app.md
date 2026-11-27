@@ -111,3 +111,41 @@ npm run test:cups-integration -- --image printops-app:<tag>
 The Docker E2E installs the Epson PPD and `escposack` backend into a real CUPS
 container, then creates the Epson queue through the API of the built image and
 checks the queue's device URI on the CUPS side.
+
+## Troubleshooting: `403 CUPS_ADMIN_REQUIRED`
+
+`CUPS needs administrator credentials for CUPS-Add-Modify-Printer (HTTP 401)`
+means the app sent the saved account and **CUPS rejected it**. The network and
+the queue request are fine; the credential is not. Common causes:
+
+1. Wrong password, or the password was changed on the CUPS host after it was saved.
+2. The user exists but is **not in the scheduler's administrator group**
+   (`lpadmin`, referenced as `@SYSTEM` in `cupsd.conf`). CUPS answers 401, not 403.
+3. The saved account belongs to a different CUPS server than the one now selected.
+4. The account is locked/expired in the host's PAM configuration.
+
+Check the credential from the App container (replace `<app>` and `printops-cups`):
+
+```bash
+docker exec <app> curl -s -o /dev/null -w '%{http_code}\n' \
+  -u '<user>:<password>' http://printops-cups:631/admin/conf/cupsd.conf
+# 200 -> the account can administer CUPS
+# 401 -> wrong password, unknown user, or not in lpadmin
+```
+
+Fix it on the CUPS host, then save the account again on
+**Printers → Add CUPS printer → Connection**:
+
+```bash
+docker exec -it printops-cups useradd -m -G lpadmin <user>
+docker exec -it printops-cups sh -lc 'echo "<user>:<password>" | chpasswd'
+# Alpine-based CUPS images: adduser -G lpadmin <user>
+```
+
+Builds that contain the credential check verify the account against
+`/admin/conf/cupsd.conf` **before saving** and answer `403 CUPS_ADMIN_REQUIRED`
+with the same guidance, so a rejected account is never stored. Older builds
+store it silently and only fail when a printer is added. The dialog also shows
+this guidance with a direct **Go to connection settings** action when an add
+fails with that code.
+

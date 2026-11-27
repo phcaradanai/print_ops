@@ -19,7 +19,9 @@ import {
 } from '../windows/ipp-printer-client.js';
 import {
   CupsAdminClient,
+  probeCupsAdminCredentials,
   resolveCupsAdminTarget,
+  type CupsAdminCredentialProbe,
   type CupsAdminResult,
   type CupsAdminTarget,
   type CupsCredentials,
@@ -449,6 +451,15 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
 
   hasAdminCredentials(): boolean {
     return this.credentials !== undefined;
+  }
+
+  /**
+   * Check a CUPS account can administer queues, without changing anything.
+   * Used when saving the account so an operator learns about a wrong password
+   * or a user outside the scheduler's administrator group immediately.
+   */
+  async verifyAdminCredentials(credentials: CupsCredentials): Promise<CupsAdminCredentialProbe> {
+    return probeCupsAdminCredentials(resolveCupsAdminTarget(this.server), credentials);
   }
 
   getAdminTarget(): CupsAdminTarget {
