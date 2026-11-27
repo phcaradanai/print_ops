@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 
 export type ActionIconName =
   | 'back'
+  | 'calendar'
   | 'check'
   | 'chevron'
   | 'close'
@@ -20,6 +21,7 @@ export type ActionIconName =
 
 const paths: Record<ActionIconName, ReactNode> = {
   back: <><path d="m7 3-5 5 5 5" /><path d="M2 8h12" /></>,
+  calendar: <><rect x="2" y="3.25" width="12" height="10.75" rx="1.75" /><path d="M2 6.75h12" /><path d="M5.25 2v2.5m5.5-2.5v2.5" /></>,
   check: <path d="m3 8 3.25 3.25L13 4.5" />,
   chevron: <path d="m6 3.5 5 4.5-5 4.5" />,
   close: <path d="m3.5 3.5 9 9m0-9-9 9" />,

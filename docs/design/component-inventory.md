@@ -9,7 +9,7 @@ The authoritative list of shared components, grouped as atoms / molecules / comp
 | Page frame | `PageScaffold`, `PageHeader`, `PageSection`, `PageFooter`, `SectionHeading`, `PageLayout` facade | `components/organisms/PageScaffold/PageScaffold.css`, `components/molecules/*/*.css` | `.ops-page`, `.ops-page__header` also in `experienceSystem.css`, `layoutSystem.css`, `styles.css` |
 | App shell | nav rail, topbar, session card, mobile drawer | `styles.css` | `.app-main`, `.app-header*`, `.session-*`, `.nav-toggle` re-declared in `experienceSystem.css` |
 | Actions | `Button`, `IconButton`, `ActionIcon`, `RowActionMenu` | `components/ui/ui.css`, `RowActionMenu.css` | `.ui-icon-button*` re-declared in `experienceSystem.css` |
-| Inputs | `Input`, `Select`, `Textarea`, `Checkbox`, `Switch`, `FormField`, `SearchField`, `SelectFilter` | `components/ui/inputs.css`, molecule CSS | `.ui-input-group` in `experienceSystem.css` |
+| Inputs | `Input`, `Select`, `Textarea`, `Checkbox`, `Switch`, `DatePicker`, `FormField`, `SearchField`, `SelectFilter` | `components/ui/inputs.css`, `components/ui/DatePicker.css` (picker only), molecule CSS | `.ui-input-group` in `experienceSystem.css` |
 | Data display | `DataTable`, `DataGrid`, `CardDetail`, `Badge`, `MetricTile/Grid`, `Pagination`, `ResourceToolbar` | `components/ui/ui.css`, `CardDetail.css`, organism CSS | `.ui-data-table*`, `.ui-badge` in `experienceSystem.css` |
 | Status | `StatusBadge` (jobs) | `components/StatusBadge.css` — **sole owner since 2026-11-12** | none |
 | Status | `StatusIndicator`, `StatusDot` (devices) | `components/ui/ui.css` | — |

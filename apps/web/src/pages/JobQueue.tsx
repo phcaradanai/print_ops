@@ -18,6 +18,7 @@ import { useHasPermission } from '../api/session.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { formatCreatedAt } from '../lib/formatCreatedAt.js';
+import { formatPickerDate } from '../lib/datePickerModel.js';
 import { formatMessage as formatMsg } from '../lib/formatMessage.js';
 import { jobNeedsAttention } from '../lib/jobQueueView.js';
 import { getJobVerdict, offersReprint, verdictHeadlineKey } from '../lib/jobVerdict.js';
@@ -80,6 +81,7 @@ import {
   Checkbox,
   Chip,
   DataTable,
+  DatePicker,
   Dialog,
   EmptyState,
   ErrorBanner,
@@ -101,6 +103,7 @@ import {
   StatusBadge,
   Text,
   Toolbar,
+  jobDatePickerLabels,
 } from '../components/ui/index.js';
 
 import { CinemaBoard } from '../features/cinema/CinemaBoard.js';
@@ -201,7 +204,7 @@ function readInitialStatusBucket(searchParams: URLSearchParams): StatusBucket {
 }
 
 export default function JobQueue() {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const navigate = useNavigate();
   const canReprint = useHasPermission('job:retry');
   const [searchParams, setSearchParams] = useSearchParams();
@@ -962,8 +965,8 @@ export default function JobQueue() {
   );
   const dateConditionValue = hasCustomDate
     ? formatMsg(t('control.jobs.filterDateRange'), {
-        from: dateFrom || t('control.jobs.datePresetAll'),
-        to: dateTo || t('control.jobs.datePresetAll'),
+        from: dateFrom ? formatPickerDate(dateFrom, locale) : t('control.jobs.datePresetAll'),
+        to: dateTo ? formatPickerDate(dateTo, locale) : t('control.jobs.datePresetAll'),
       })
     : presetLabel;
   const advancedConditionCount =
@@ -1451,28 +1454,38 @@ export default function JobQueue() {
                         </Select>
                       )}
                     </FormField>
-                    <FormField label={t('control.jobs.dateFromLabel')}>
+                    <FormField
+                      label={t('control.jobs.dateFromLabel')}
+                      hint={t('control.jobs.dateFromHint')}
+                    >
                       {(control) => (
-                        <Input
+                        <DatePicker
                           {...control}
-                          type="date"
+                          locale={locale}
                           value={dateFrom}
-                          onChange={(event) => {
-                            setDateFrom(event.target.value);
-                            if (event.target.value) setDatePreset('all');
+                          max={dateTo || undefined}
+                          labels={jobDatePickerLabels(t, t('control.jobs.dateFromLabel'))}
+                          onChange={(next) => {
+                            setDateFrom(next);
+                            if (next) setDatePreset('all');
                           }}
                         />
                       )}
                     </FormField>
-                    <FormField label={t('control.jobs.dateToLabel')}>
+                    <FormField
+                      label={t('control.jobs.dateToLabel')}
+                      hint={t('control.jobs.dateToHint')}
+                    >
                       {(control) => (
-                        <Input
+                        <DatePicker
                           {...control}
-                          type="date"
+                          locale={locale}
                           value={dateTo}
-                          onChange={(event) => {
-                            setDateTo(event.target.value);
-                            if (event.target.value) setDatePreset('all');
+                          min={dateFrom || undefined}
+                          labels={jobDatePickerLabels(t, t('control.jobs.dateToLabel'))}
+                          onChange={(next) => {
+                            setDateTo(next);
+                            if (next) setDatePreset('all');
                           }}
                         />
                       )}

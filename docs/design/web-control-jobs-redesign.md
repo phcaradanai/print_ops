@@ -130,9 +130,12 @@ condition like any other - **Technical details excluded**, removable in one
 click, and Clear all restores it.
 5. **Advanced panel.** When open, a compact `Panel` (`tone="subtle"`,
    `padding="md"`) sits above the active conditions. It contains only:
-   - Custom `From` / `To` date inputs (`control.jobs.dateFromLabel`,
-     `dateToLabel`). Choosing a preset clears these; entering a custom date
-     clears the preset.
+   - Custom `From` / `To` date **pickers** (`control.jobs.dateFromLabel`,
+     `dateToLabel`, each with its `dateFromHint` / `dateToHint` guidance line).
+     These are the shared `DatePicker`, not native date inputs: the trigger opens
+     a calendar whose month, weekday and day labels come from the page language,
+     and the value is only settable by picking a day. Choosing a preset clears
+     these; picking a custom date clears the preset.
    - Grouping (`control.jobs.groupByLabel`) with the existing options
      (`groupNone`, `groupDate`, `groupStatus`, `groupTemplate`, `groupPrinter`,
      `groupSource`, `groupKeyPrefix`).
@@ -621,6 +624,23 @@ a second page frame.
 | `control.jobs.filterGroup` | Grouped by {value} | จัดกลุ่มตาม {value} | Grouping condition chip. |
 | `control.jobs.filterKey` | {key} = {value} | {key} = {value} | One chip per payload key filter. |
 | `control.jobs.clearAllFilters` | Clear all | ล้างทั้งหมด | Removes every condition. |
+
+#### Date picker (10)
+
+The custom `From` / `To` fields are `DatePicker`s: the trigger has no text entry, the panel is a calendar, and every string below is localized in both languages. Month, weekday and day names come from `Intl` with the page locale (Thai reads Buddhist-era Thai dates), while the stored value stays `YYYY-MM-DD`.
+
+| Key | EN | TH | Where |
+|---|---|---|---|
+| `control.jobs.dateFromHint` | First day of the range. Choosing a date clears the quick preset above. | วันแรกของช่วงวันที่ เมื่อเลือกวันแล้ว ช่วงวันที่แบบเร็วด้านบนจะถูกยกเลิก | Field hint under the From picker. |
+| `control.jobs.dateToHint` | Last day of the range; that day is included in the results. | วันสุดท้ายของช่วงวันที่ และนับรวมวันนั้นในผลลัพธ์ | Field hint under the To picker. |
+| `control.jobs.datePickerPlaceholder` | Select a date | เลือกวันที่ | Trigger text while no date is chosen. |
+| `control.jobs.datePickerHint` | Pick a day from the calendar. Arrow keys move by day; Page Up and Page Down move by month. | เลือกวันจากปฏิทิน ใช้ปุ่มลูกศรเลื่อนทีละวัน และ Page Up / Page Down เลื่อนทีละเดือน | Guidance line inside the calendar panel. |
+| `control.jobs.datePickerPreviousMonth` | Previous month | เดือนก่อนหน้า | Panel header button. |
+| `control.jobs.datePickerNextMonth` | Next month | เดือนถัดไป | Panel header button. |
+| `control.jobs.datePickerClose` | Close calendar | ปิดปฏิทิน | Visible close action in the panel header. |
+| `control.jobs.datePickerToday` | Today | วันนี้ | Jumps to and picks today. |
+| `control.jobs.datePickerClear` | Clear date | ล้างวันที่ | Clears the chosen day. |
+| `control.jobs.datePickerSelected` | Selected date | วันที่เลือก | Prefix for the spoken value behind the trigger. |
 
 #### List (6)
 

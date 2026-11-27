@@ -9,7 +9,7 @@ Import public components from `components/ui/index.ts`. Keep feature-specific be
 ### Atoms
 
 - Actions: `Button`, `IconButton`, `ActionIcon`, `TransferIcon`
-- Form controls: `Label`, `Input`, `Select`, `Textarea`, `Checkbox`, `Switch`, `Chip`
+- Form controls: `Label`, `Input`, `Select`, `Textarea`, `Checkbox`, `Switch`, `Chip`, `DatePicker`
 - Layout: `Stack`, `Inline`, `Grid`, `Spacer`, `Divider`
 - Text: `Text`, `Mono`, `Heading`
 - State: `Badge`, `StateBadge`, `StateIcon`, `StatusBadge`, `StatusDot`
@@ -21,6 +21,8 @@ Atoms own size, focus, disabled, invalid, and coarse-pointer behavior. Avoid raw
 `Chip` is the pill the system reserves for filtering and toggling; it exposes `aria-pressed`. Pills are never primary buttons.
 
 `Switch` is the shared binary control for enabled/disabled and on/off settings. It exposes the native checkbox semantics as `role="switch"`, always renders a visible state label, and carries an authored check or cross icon so color is not the only signal. `StateBadge` is the read-only equivalent.
+
+`DatePicker` is the shared calendar picker and the only supported way to enter a single day. It exists because a native `<input type="date">` renders its calendar, month names, and `mm/dd/yyyy`-style order in the *browser* locale, so it contradicted the page whenever the PrintOps language differed from the workstation locale. The trigger is a button — there is no free-text field to type into — and the panel is a labelled non-modal dialog with a real calendar grid, roving tab index, arrow-key day movement, Page Up/Down month movement, and disabled days outside `min`/`max`. Every operator-facing string arrives through `labels` (built by `jobDatePickerLabels` for the job filters); month and weekday names come from `Intl` with the `locale` prop, so Thai reads Buddhist-era Thai dates and English reads Gregorian ones. The value stays an ISO `YYYY-MM-DD` string.
 
 ### Molecules
 

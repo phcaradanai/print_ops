@@ -83,13 +83,6 @@ function atLocal(dayOffset: number, hour: number, minute: number): string {
   ).toISOString();
 }
 
-/** `YYYY-MM-DD` in the browser's local zone (the From/To input format). */
-function localYmd(date: Date): string {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(
-    date.getDate(),
-  ).padStart(2, '0')}`;
-}
-
 const CREATED = {
   unverified: atLocal(0, 9, 30),
   long: atLocal(0, 9, 20),
@@ -1011,13 +1004,31 @@ test('E. date presets, custom dates, grouping and a payload filter', async ({ pa
   await expect(payloadValueLabelled.and(page.locator('select'))).toBeVisible();
   await expect(payloadValueLabelled.and(page.locator('input'))).toBeVisible();
 
-  // A custom From date becomes a visible, removable condition.
-  const ymd = localYmd(FIXTURE_BASE);
-  await page.getByLabel(s('en').fromDate).fill(ymd);
+  // The custom date fields are localized calendar pickers, not native date
+  // inputs: nothing here can fall back to a browser-locale calendar.
+  const fromPicker = page.getByLabel(s('en').fromDate);
+  await expect(fromPicker).toHaveRole('button');
+  await expect(page.getByLabel(s('en').toDate)).toHaveRole('button');
+  await expect(page.locator('input[type="date"]')).toHaveCount(0);
+
+  // A custom From date becomes a visible, removable condition. "Today" is the
+  // day the fixture's three newest jobs arrived, and the chip spells it in the
+  // page language rather than as a raw ISO string.
+  await fromPicker.click();
+  const calendar = page.getByRole('dialog', { name: s('en').fromDate });
+  await expect(calendar).toBeVisible();
+  await expect(calendar.getByRole('columnheader').first()).toHaveText('Mon');
+  await expect(calendar).toContainText('Arrow keys move by day');
+  const expectedDate = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(FIXTURE_BASE);
+  await calendar.getByRole('button', { name: s('en').today, exact: true }).click();
   const active = page.getByRole('toolbar', { name: s('en').activeFilters });
-  const dateChip = active.getByRole('button', { name: new RegExp(`^Remove Date: ${ymd}`) });
+  const dateChip = active.getByRole('button', { name: `Remove Date: ${expectedDate} – …` });
   await expect(dateChip).toBeVisible();
-  await expect(dateChip).toContainText('Date:');
+  await expect(dateChip).toContainText(`Date: ${expectedDate}`);
   await expect(rows(page)).toHaveCount(3);
   await dateChip.click();
   await expect(rows(page)).toHaveCount(JOHN_JOBS.length);

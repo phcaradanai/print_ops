@@ -32,7 +32,7 @@ which controls they offer.
 | Counts | `Toolbar` of 34px `Chip` buttons in the order All, Needs review, In progress, Printed, and Other only when its count is above zero. `aria-pressed` carries selection. Counts are computed after search/date/payload filters and before the bucket, so a count always equals what a click shows. |
 | Sort | Compact `SelectFilter` with Needs review first (default), Newest first, Oldest first. |
 | Search | `SearchField` with `key = value` support, plus date preset chips and an Advanced filters toggle. |
-| Advanced panel | Exact status, custom From/To dates, grouping, "search technical details" switch, and incoming-key filters with value suggestions. Hidden behind the toggle. |
+| Advanced panel | Exact status, custom From/To dates (localized calendar pickers, not native date inputs), grouping, "search technical details" switch, and incoming-key filters with value suggestions. Hidden behind the toggle. |
 | Active conditions | A `Toolbar` of removable chips, one per condition, plus `Clear all`. |
 | Selection | Pinned `SelectionBar` at the viewport bottom, with a measured spacer so it never covers the last row or the pagination. |
 | List | `DataTable` + `JobTable` with column picker, pointer/keyboard column resizing, incoming-value columns, grouped rendering, and `Pagination` at 50 rows per page. Record cards below 768px. |
@@ -165,7 +165,9 @@ the same keys the control plane does: `control.jobs.countAll`, `countNeedsReview
 `searchHiddenHint`, `searchMatchLabel`, `datePresetAll`, `datePresetToday`, `datePreset7d`,
 `datePreset30d`, `advancedFilters`, `hideAdvancedFilters`, `advancedFiltersWithCount`,
 `advancedTitle`, `advancedHint`, `exactStatusLabel`, `exactStatusAll`, `dateFromLabel`,
-`dateToLabel`, `groupByLabel`, `groupNone`, `groupDate`, `groupStatus`, `groupTemplate`,
+`dateToLabel`, `dateFromHint`, `dateToHint`, `datePickerPlaceholder`, `datePickerHint`,
+`datePickerPreviousMonth`, `datePickerNextMonth`, `datePickerClose`, `datePickerToday`,
+`datePickerClear`, `datePickerSelected`, `groupByLabel`, `groupNone`, `groupDate`, `groupStatus`, `groupTemplate`,
 `groupPrinter`, `groupSource`, `groupKeyPrefix`, `groupSummary`, `searchTechnicalLabel`,
 `searchTechnicalHint`, `keyFilterKeyLabel`, `keyFilterKeyPlaceholder`, `keyFilterValueLabel`,
 `keyFilterValuePlaceholder`, `keyFilterPickValuePlaceholder`, `addKeyFilter`,

@@ -200,6 +200,104 @@ test('the column picker withdraws Station and resizing still moves a column', as
   await expect(table).not.toHaveClass(/wcj-jobs-table--fixed/);
 });
 
+test('the date filter is a calendar picker that speaks the page language', async ({ page }) => {
+  await openQueue(page, 1440, 900, 'en');
+  await page.getByRole('button', { name: 'Advanced filters', exact: true }).click();
+
+  // The control is a picker: a button that opens a calendar. A native date
+  // input would render its own calendar in the *browser* locale, which is the
+  // contradiction this replaced.
+  await expect(page.locator('input[type="date"]')).toHaveCount(0);
+  const from = page.getByLabel('From date');
+  await expect(from).toHaveRole('button');
+  await from.click();
+
+  const calendar = page.getByRole('dialog', { name: 'From date' });
+  await expect(calendar).toBeVisible();
+  await expect(calendar.getByRole('columnheader').first()).toHaveText('Mon');
+  await expect(calendar).toContainText('Arrow keys move by day');
+  await expect(calendar.getByRole('button', { name: 'Previous month' })).toBeVisible();
+  await page.screenshot({ path: 'artifacts/browser/job-queue/date-picker-en-1440.png' });
+
+  // Geometry: the weekday row sits exactly above the day columns it names, the
+  // trigger matches the 38px field token, and nothing spills out of the panel.
+  const geometry = await page.evaluate(() => {
+    const panel = document.querySelector<HTMLElement>('[role="dialog"]');
+    const trigger = document.querySelector<HTMLElement>('button[aria-label="From date"]');
+    const headers = Array.from(document.querySelectorAll<HTMLElement>('[role="columnheader"]'));
+    const firstWeek = document.querySelectorAll<HTMLElement>('[role="grid"] [role="row"]')[1];
+    const cells = Array.from(firstWeek?.querySelectorAll<HTMLElement>('[role="gridcell"]') ?? []);
+    const lefts = (elements: HTMLElement[]) => elements.map((element) => Math.round(element.getBoundingClientRect().left));
+    return {
+      panel: panel
+        ? { left: Math.round(panel.getBoundingClientRect().left), width: Math.round(panel.getBoundingClientRect().width) }
+        : null,
+      triggerHeight: trigger ? Math.round(trigger.getBoundingClientRect().height) : 0,
+      headerLefts: lefts(headers),
+      cellLefts: lefts(cells),
+      panelOverflow: panel ? panel.scrollWidth - panel.clientWidth : 0,
+      viewportWidth: window.innerWidth,
+    };
+  });
+  expect(geometry.triggerHeight).toBe(38);
+  expect(geometry.headerLefts).toEqual(geometry.cellLefts);
+  expect(geometry.panel).not.toBeNull();
+  expect(geometry.panel!.left).toBeGreaterThanOrEqual(0);
+  expect(geometry.panel!.left + geometry.panel!.width).toBeLessThanOrEqual(geometry.viewportWidth);
+  expect(geometry.panelOverflow).toBeLessThanOrEqual(0);
+
+  // Picking a day writes the localized date onto the removable condition, not
+  // the raw ISO value the filter compares against.
+  const today = new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(new Date());
+  await calendar.getByRole('button', { name: 'Today', exact: true }).click();
+  const chip = page.getByRole('button', { name: `Remove Date: ${today} – All dates` });
+  await expect(chip).toBeVisible();
+  await expect(chip).toContainText(`Date: ${today}`);
+  await chip.click();
+  await expect(page.getByRole('toolbar', { name: 'Active filters' })).toHaveCount(0);
+});
+
+test('the calendar picker reads Thai for a Thai operator', async ({ page }) => {
+  await openQueue(page, 1440, 900, 'th');
+  await page.getByRole('button', { name: 'ตัวกรองขั้นสูง', exact: true }).click();
+  await page.getByLabel('ตั้งแต่วันที่').click();
+
+  const calendar = page.getByRole('dialog', { name: 'ตั้งแต่วันที่' });
+  await expect(calendar).toBeVisible();
+  // Weekday headings, month navigation and guidance are Thai, not browser copy.
+  await expect(calendar.getByRole('columnheader').first()).toHaveText(/^จ/);
+  await expect(calendar.getByRole('button', { name: 'เดือนก่อนหน้า' })).toBeVisible();
+  await expect(calendar.getByRole('button', { name: 'วันนี้', exact: true })).toBeVisible();
+  await expect(calendar).toContainText('ลูกศร');
+  await page.screenshot({ path: 'artifacts/browser/job-queue/date-picker-th-1440.png' });
+});
+
+test('the calendar picker fits a 390px screen without pushing the page sideways', async ({ page }) => {
+  await openQueue(page, 390, 844, 'th');
+  await page.getByRole('button', { name: 'ตัวกรองขั้นสูง', exact: true }).click();
+  await page.getByLabel('ตั้งแต่วันที่').click();
+
+  const calendar = page.getByRole('dialog', { name: 'ตั้งแต่วันที่' });
+  await expect(calendar).toBeVisible();
+  const box = await calendar.boundingBox();
+  expect(box).not.toBeNull();
+  // A fixed panel must stay inside the viewport instead of overflowing it.
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(844);
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: 'artifacts/browser/job-queue/date-picker-th-390.png' });
+});
+
 test('a row selection pins a batch bar that never covers the pagination', async ({ page }) => {
   await openQueue(page, 1440, 900, 'en');
   const cards = page.getByRole('region', { name: 'Jobs on this station' });

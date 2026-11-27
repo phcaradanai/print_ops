@@ -17,6 +17,7 @@ import { errorMessage } from '../api/errors.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { formatCreatedAt } from '../lib/formatCreatedAt.js';
+import { formatPickerDate } from '../lib/datePickerModel.js';
 import { formatMessage as formatMsg } from '../lib/formatMessage.js';
 import { jobNeedsAttention } from '../lib/jobQueueView.js';
 import {
@@ -81,6 +82,7 @@ import {
   Checkbox,
   Chip,
   DataTable,
+  DatePicker,
   Dialog,
   EmptyState,
   ErrorBanner,
@@ -103,6 +105,7 @@ import {
   StatusIndicator,
   Text,
   Toolbar,
+  jobDatePickerLabels,
   type StatusTone,
 } from '../components/ui/index.js';
 
@@ -246,7 +249,7 @@ function statusBucketLabel(t: (key: string) => string, bucket: StatusBucket): st
 }
 
 export default function WebControlJobs() {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const navigate = useNavigate();
   const canReprint = useHasPermission('job:retry');
   const [searchParams, setSearchParams] = useSearchParams();
@@ -1329,8 +1332,8 @@ export default function WebControlJobs() {
   const presetLabel = t(DATE_PRESETS.find((preset) => preset.value === datePreset)?.key ?? 'control.jobs.datePresetAll');
   const dateConditionValue = hasCustomDate
     ? formatMsg(t('control.jobs.filterDateRange'), {
-        from: dateFrom || '…',
-        to: dateTo || '…',
+        from: dateFrom ? formatPickerDate(dateFrom, locale) : '…',
+        to: dateTo ? formatPickerDate(dateTo, locale) : '…',
       })
     : presetLabel;
 
@@ -2005,28 +2008,38 @@ export default function WebControlJobs() {
                             </Select>
                           )}
                         </FormField>
-                        <FormField label={t('control.jobs.dateFromLabel')}>
+                        <FormField
+                          label={t('control.jobs.dateFromLabel')}
+                          hint={t('control.jobs.dateFromHint')}
+                        >
                           {(control) => (
-                            <Input
+                            <DatePicker
                               {...control}
-                              type="date"
+                              locale={locale}
                               value={dateFrom}
-                              onChange={(event) => {
-                                setDateFrom(event.target.value);
-                                if (event.target.value) setDatePreset('all');
+                              max={dateTo || undefined}
+                              labels={jobDatePickerLabels(t, t('control.jobs.dateFromLabel'))}
+                              onChange={(next) => {
+                                setDateFrom(next);
+                                if (next) setDatePreset('all');
                               }}
                             />
                           )}
                         </FormField>
-                        <FormField label={t('control.jobs.dateToLabel')}>
+                        <FormField
+                          label={t('control.jobs.dateToLabel')}
+                          hint={t('control.jobs.dateToHint')}
+                        >
                           {(control) => (
-                            <Input
+                            <DatePicker
                               {...control}
-                              type="date"
+                              locale={locale}
                               value={dateTo}
-                              onChange={(event) => {
-                                setDateTo(event.target.value);
-                                if (event.target.value) setDatePreset('all');
+                              min={dateFrom || undefined}
+                              labels={jobDatePickerLabels(t, t('control.jobs.dateToLabel'))}
+                              onChange={(next) => {
+                                setDateTo(next);
+                                if (next) setDatePreset('all');
                               }}
                             />
                           )}
