@@ -44,8 +44,20 @@ Verified for this publish:
 Deploy using `PRINTOPS_APP_VERSION=0.1.64`
 (`docker service update --image registry.pg.xenex.io/printops-app:0.1.64 <app-service>`).
 Rollback: redeploy `0.1.63` — no schema, data or network change is involved.
-Services have not been redeployed by this publish, and the desktop bundle has
-not been rebuilt for 0.1.64 (installers remain the 0.1.62 builds).
+Services have not been redeployed by this publish.
+
+Desktop installers (`npm run desktop:bundle` from `77720d7`, Tauri v2, signed
+stable OTA envelope; `release:verify --post-bundle` passed and confirmed each
+installer contains the current resource build):
+
+| Installer | Size | SHA-256 |
+| --- | --- | --- |
+| `PrintOps_0.1.64_x64_en-US.msi` | 48,775,168 B | `47071fa7ed433436de0531156c4c47b749cd5dd3b9f87bc0fe9324983370e584` |
+| `PrintOps_0.1.64_x64-setup.exe` (NSIS) | 37,565,262 B | `4baa731e9069c9d600a9528db4040c08a02ce1d226d0c4a504b4df839e449b13` |
+
+`artifacts/prod-01/release-manifest.json` records the bundle checks and
+`artifacts/prod-01/ota-manifest.json` the signed stable envelope (schema v11).
+The OTA manifest has not been uploaded to a release host.
 
 # PrintOps App 0.1.63
 
