@@ -1,15 +1,37 @@
 # Registry-only stack for the PrintOps App (operator UI + API + local print worker).
-# Targets Docker Compose v2 / Portainer Standalone; images are not built here.
-# Not intended for `docker stack deploy` (Swarm): Swarm ignores host_ip binding
-# and cannot enforce create_host_path: false on the CUPS socket bind.
 #
-# Host prerequisites: CUPS running on the Linux host, the printer's Linux driver
-# installed, and a queue created (see push-registry.md "Deploy the application UI/API").
-name: printops-app
+# Supported in BOTH deployment modes:
+#   * standalone:  docker compose -f infra/docker/docker-compose.app.stack.yml up -d
+#                  (also Portainer "Standalone" stacks)
+#   * Swarm:       docker stack deploy -c infra/docker/docker-compose.app.stack.yml printops-app
+#
+# Key differences the file accounts for:
+#   - Compose honours `init`, `restart`, `container_name`; Swarm ignores them and
+#     uses `deploy.restart_policy` / `deploy.update_config` instead.
+#   - Compose ignores the `deploy` block (except `resources`); keeping both key
+#     sets in one file is what lets a single artefact serve both modes.
+#   - `/data` is a NODE-LOCAL volume and sql.js is a single-writer engine, so the
+#     service must run exactly one replica on a pinned node. In Swarm that pin is
+#     the `printops.app_data` node label below; without it a task can land on a
+#     node with an empty volume and create a brand-new database.
+#   - `stop_grace_period` must exceed `PRINTOPS_SHUTDOWN_TIMEOUT_MS` so the API can
+#     drain, close SQLite and exit on SIGTERM instead of being SIGKILLed.
+#
+# Host prerequisites (standalone): CUPS running on the Linux host, the printer's
+# Linux driver installed, and a queue created (see push-registry.md
+# "Deploy the application UI/API").
+#
+# Swarm prerequisites: label the node that owns the app_data volume once (same label as the other stack files):
+#   docker node update --label-add printops.station=true <node>
+# No top-level `name:` key: `docker stack deploy` rejects it ("additional property
+# 'name' is not allowed"). Name the project explicitly instead:
+#   docker compose -p printops-app -f ... up -d
+#   docker stack deploy -c ... printops-app
 
 services:
   app:
     image: "registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.66}"
+    container_name: printops-app
     init: true
     environment:
       JWT_SECRET: "${PRINTOPS_APP_JWT_SECRET:?Set PRINTOPS_APP_JWT_SECRET to a unique random secret (openssl rand -hex 32)}"
@@ -20,11 +42,20 @@ services:
       # station's job mirror; leave empty to keep the historical unauthenticated pull.
       # Set the same value on the control plane.
       PRINTOPS_CONTROL_PULL_TOKEN: "${PRINTOPS_CONTROL_PULL_TOKEN:-}"
+      # The image already sets these; repeating them here makes a relocated or
+      # volume-less task fail loudly instead of writing SQLite into the image layer.
+      DB_MODE: "sqlite"
+      PRINTOPS_DB_PATH: "/data/printops.db"
+      PRINTOPS_DATA_DIR: "/data"
+      # Must stay below stop_grace_period, otherwise Docker/Swarm SIGKILLs the
+      # process before it finishes draining and flushing the final snapshot.
+      PRINTOPS_SHUTDOWN_TIMEOUT_MS: "${PRINTOPS_SHUTDOWN_TIMEOUT_MS:-20000}"
     ports:
-      - target: 3001
-        published: "${PRINTOPS_APP_PORT:-8081}"
-        host_ip: "${PRINTOPS_APP_BIND_ADDRESS:-127.0.0.1}"
-        protocol: tcp
+      # Short syntax on purpose: Swarm rejects `ports.host_ip` ("additional
+      # property 'host_ip' is not allowed") and ignores the IP prefix, publishing
+      # on 0.0.0.0 with a warning. Front this with nginx or restrict it with the
+      # host firewall when running under `docker stack deploy`.
+      - "${PRINTOPS_APP_BIND_ADDRESS:-127.0.0.1}:${PRINTOPS_APP_PORT:-8081}:3001"
     volumes:
       - app_data:/data
       - type: bind
@@ -32,8 +63,10 @@ services:
         target: /run/cups/cups.sock
         bind:
           create_host_path: false
+    # Readiness, not liveness: /health stays a constant 200, /health/ready probes
+    # SQLite and turns 503 as soon as shutdown starts.
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -44,6 +77,33 @@ services:
         max-size: "10m"
         max-file: "5"
     restart: unless-stopped
+    stop_grace_period: 30s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          # Single writer: pin the task to the node that holds app_data.
+          # Replace the label with `node.hostname == <host>` if you prefer a
+          # hostname pin (that form is not portable across renamed nodes).
+          - node.labels.printops.station == true
+      update_config:
+        # Never let an old and a new task write the same SQLite file.
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        monitor: 30s
+        failure_action: rollback
+      rollback_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        monitor: 30s
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      # > PRINTOPS_SHUTDOWN_TIMEOUT_MS, so SIGTERM draining can finish.
 
 volumes:
   app_data:

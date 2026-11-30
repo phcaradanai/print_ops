@@ -1,0 +1,184 @@
+# PrintOps edge station stack — App + Runner + CUPS on one Swarm node.
+#
+#   docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+#
+# This file targets Swarm (it declares an overlay network). For a single host
+# without Swarm use infra/docker/docker-compose.app.stack.yml, which carries the
+# same deploy/shutdown/health hardening against a bridge network.
+#
+# Topology: all three services are pinned to ONE node because the app's SQLite
+# store is a node-local volume and sql.js allows exactly one writer. The runner
+# and CUPS talk to the app over the stack network using the stable aliases
+# `printops-app` / `printops-cups` so a shared external network (nginx_net) cannot
+# answer `app:3001` with another stack's container.
+#
+# Prerequisites on the target node (once):
+#   docker node update --label-add printops.station=true <node>
+#
+# Why the services carry a `deploy` block:
+#   - replicas/placement: keep every task on the node that owns /data
+#   - update_config.order=stop-first: never let two app tasks write the same DB
+#   - stop_grace_period: let the API drain, close SQLite and exit on SIGTERM
+#     instead of being SIGKILLed mid-write (the old failure mode)
+version: "3.9"
+
+services:
+  cups:
+    image: registry.pg.xenex.io/cups:epson-thermal-3.1.0
+    # Swarm ignores container_name; the DNS name inside the stack comes from the
+    # alias below. Compose users keep the familiar container name.
+    container_name: printops-cups
+    ports:
+      - "${PRINTOPS_CUPS_BIND_ADDRESS:-127.0.0.1}:${PRINTOPS_CUPS_PORT:-631}:631"
+    volumes:
+      - cups_etc:/etc/cups
+      - cups_spool:/var/spool/cups
+    networks:
+      nginx_net:
+      printops_net:
+        aliases:
+          - printops-cups
+    restart: unless-stopped
+    stop_grace_period: 30s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.printops.station == true
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+
+  app:
+    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.66}
+    container_name: printops-app
+    init: true
+    environment:
+      PRINTOPS_DEV_SEED: "${PRINTOPS_DEV_SEED:-true}"
+      JWT_SECRET: "${PRINTOPS_APP_JWT_SECRET:-ae2a436107815a3b6ded09ebe73e4feef67419bc94ff3e8fe538fcf6e57015c8}"
+      PRINTOPS_RUNNER_BOOTSTRAP_SECRET: "${PRINTOPS_RUNNER_BOOTSTRAP_SECRET:-}"
+      PRINTOPS_RETENTION_DAYS: "${PRINTOPS_RETENTION_DAYS:-7}"
+      PRINTOPS_RETENTION_MAX_ROWS: "${PRINTOPS_RETENTION_MAX_ROWS:-1000}"
+      # Explicit store location: a task that starts without the volume must fail
+      # visibly instead of writing SQLite into the container layer.
+      DB_MODE: "sqlite"
+      PRINTOPS_DB_PATH: "/data/printops.db"
+      PRINTOPS_DATA_DIR: "/data"
+      # Must stay below stop_grace_period below.
+      PRINTOPS_SHUTDOWN_TIMEOUT_MS: "${PRINTOPS_SHUTDOWN_TIMEOUT_MS:-20000}"
+      CUPS_SERVER: "printops-cups:631"
+    ports:
+      # Swarm has no per-port host_ip binding (the service PortConfig has no
+      # HostIP field), so on Swarm this is published on the node's interfaces.
+      # Front it with nginx_net or restrict it with the host firewall.
+      - "${PRINTOPS_APP_BIND_ADDRESS:-127.0.0.1}:${PRINTOPS_APP_PORT:-8081}:3001"
+    volumes:
+      - app_data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 30s
+    networks:
+      nginx_net:
+      printops_net:
+        aliases:
+          - printops-app
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          # Single writer: pin the task to the node that owns app_data.
+          - node.labels.printops.station == true
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        monitor: 30s
+        failure_action: rollback
+      rollback_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        monitor: 30s
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+      # > PRINTOPS_SHUTDOWN_TIMEOUT_MS so SIGTERM draining can finish.
+
+  runner:
+    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.66}
+    container_name: printops-runner
+    command: ["/usr/local/bin/printops-runner", "run"]
+    healthcheck:
+      disable: true
+    environment:
+      # Alias, not the bare service name: `app` also exists in other stacks that
+      # share nginx_net, and docker DNS would resolve both.
+      PRINTOPS_API_BASE_URL: "http://printops-app:3001"
+      PRINTOPS_RUNNER_NAME: "${PRINTOPS_RUNNER_NAME:-printops-runner-vm1}"
+      PRINTOPS_RUNNER_BOOTSTRAP_SECRET: "${PRINTOPS_RUNNER_BOOTSTRAP_SECRET:-}"
+      PRINTOPS_EXECUTOR_MODE: "cups"
+      CUPS_SERVER: "printops-cups:631"
+      # Set to "true" to let this runner claim print jobs; "false" keeps the
+      # container idle (useful while validating connectivity).
+      PRINTOPS_JOBS_ENABLED: "${PRINTOPS_JOBS_ENABLED:-false}"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    networks:
+      nginx_net:
+      printops_net:
+        aliases:
+          - printops-runner
+    depends_on:
+      - app
+      - cups
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.printops.station == true
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 5s
+        failure_action: rollback
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
+
+networks:
+  nginx_net:
+    external: true
+  printops_net:
+    driver: overlay
+    attachable: true
+
+volumes:
+  app_data:
+  cups_etc:
+  cups_spool:

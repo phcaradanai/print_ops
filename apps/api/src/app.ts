@@ -142,7 +142,7 @@ import {
 import { v1PrintFlowRoutes } from './routes/v1/print-flow.routes.js';
 import { join, dirname } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { initDatabase, getDb } from './infra/db/sqlite.js';
+import { initDatabase, getDb, probeDatabase } from './infra/db/sqlite.js';
 import { pruneOldRecords, retentionArchiveDirFromEnv, retentionDaysFromEnv, retentionMaxRowsFromEnv } from './infra/db/retention.js';
 import { ReprintJobService } from './services/reprint-job.service.js';
 import { JobPreviewService } from './services/job-preview.service.js';
@@ -1449,6 +1449,27 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
   });
   app.get('/health', health);
   app.get('/api/health', health);
+
+  // Readiness is the probe a supervisor must use. Unlike /health it fails when
+  // the store is unusable, so a task whose database died is replaced instead of
+  // staying "healthy" while every database request returns 500. It also reports
+  // 503 as soon as graceful shutdown starts, which is the signal Swarm needs to
+  // stop routing to this task.
+  const readiness = async (_req: FastifyRequest, reply: FastifyReply) => {
+    const database = probeDatabase();
+    const ready = !useSqlite || database.ok;
+    return reply
+      .status(ready ? 200 : 503)
+      .header('Cache-Control', 'no-store')
+      .send({
+        status: ready ? 'ready' : 'unavailable',
+        uptime: process.uptime(),
+        version: process.env['PRINTOPS_APP_VERSION'] ?? 'development',
+        database: useSqlite ? database : { ok: true, state: 'ready', mode: 'memory' },
+      });
+  };
+  app.get('/health/ready', readiness);
+  app.get('/api/health/ready', readiness);
 
   // Routes — internal dashboard API. Keep the root registration temporarily
   // for existing runners/integrations, while the dashboard exclusively uses

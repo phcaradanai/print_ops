@@ -12,8 +12,7 @@ import type {
 import { generateId } from '@printerops/shared';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { getDb } from '../../infra/db/sqlite.js';
-import { schemaVersion } from '../../infra/db/sqlite.schema.js';
+import { probeDatabase, type DatabaseProbe } from '../../infra/db/sqlite.js';
 import type { NatsRuntimeStatus } from '../../infra/nats/nats-connection-manager.js';
 import type { RuntimeArchitecture } from '../../infra/runtime-architecture.js';
 import { requirePermission, requirePermissionOrInternal } from './permission-guard.js';
@@ -112,15 +111,64 @@ function natsDetails(status: NatsRuntimeStatus): Record<string, unknown> {
   };
 }
 
+/**
+ * Database readiness component.
+ *
+ * A constant `READY` here is what let a task keep reporting healthy while every
+ * database request returned 500. The probe fails closed: a store that is closed
+ * (graceful shutdown), failed to open, or cannot answer `SELECT 1` is reported
+ * as UNAVAILABLE so a supervisor replaces the task.
+ */
+function databaseComponent(
+  enabled: boolean,
+  probe: DatabaseProbe,
+  repositoryReadError?: string,
+): ReadinessComponent {
+  if (!enabled) {
+    return component('NOT_CONFIGURED', 'In-memory persistence is active.', 'Use DB_MODE=sqlite for production.');
+  }
+  const details = {
+    engine: 'sql.js',
+    dbPath: probe.dbPath,
+    state: probe.state,
+    ...(probe.schemaVersion !== undefined ? { schemaVersion: probe.schemaVersion } : {}),
+    ...(probe.lastSaveAt ? { lastSaveAt: probe.lastSaveAt } : {}),
+    ...(probe.lastSaveError ? { lastSaveError: probe.lastSaveError } : {}),
+    ...(repositoryReadError ? { repositoryReadError } : {}),
+  };
+  if (probe.ok) {
+    return component('READY', 'SQLite opened, passed its startup integrity check, and answered a probe.', undefined, details);
+  }
+  return component(
+    'UNAVAILABLE',
+    `SQLite is not serving queries (state: ${probe.state}).`,
+    'Confirm /data is writable by the printops user, then restart the API; /health/ready returns 503 so a supervisor replaces the task.',
+    { ...details, ...(probe.error ? { error: probe.error } : {}) },
+  );
+}
+
 export async function createReadinessSnapshot(deps: ReadinessDependencies): Promise<ReadinessSnapshot> {
+  const database = probeDatabase();
+  let repositoryReadError: string | undefined;
+  // Readiness must never throw: if the store is gone every repository read
+  // fails, and the snapshot still has to report the failure as DEGRADED data
+  // instead of collapsing into an untyped HTTP 500.
+  const safeRead = async <T>(read: () => Promise<T[]>): Promise<T[]> => {
+    try {
+      return await read();
+    } catch (error) {
+      repositoryReadError = error instanceof Error ? error.message : String(error);
+      return [];
+    }
+  };
   const [printers, runners, discovered, endpoints, pending, retrying, callbackAttempts] = await Promise.all([
-    deps.printers.findAll({ limit: 500 }),
-    deps.runners.findAll({ limit: 100 }),
-    deps.discoveredPrinters.findAll({ limit: 500 }),
-    deps.webhookEndpoints.findAll({ limit: 500 }),
-    deps.callbackDeliveries.findAll({ limit: 500, deliveryStatus: 'PENDING' }),
-    deps.callbackDeliveries.findAll({ limit: 500, deliveryStatus: 'RETRY_SCHEDULED' }),
-    deps.callbackAttempts.findAll({ limit: 100 }),
+    safeRead(() => deps.printers.findAll({ limit: 500 })),
+    safeRead(() => deps.runners.findAll({ limit: 100 })),
+    safeRead(() => deps.discoveredPrinters.findAll({ limit: 500 })),
+    safeRead(() => deps.webhookEndpoints.findAll({ limit: 500 })),
+    safeRead(() => deps.callbackDeliveries.findAll({ limit: 500, deliveryStatus: 'PENDING' })),
+    safeRead(() => deps.callbackDeliveries.findAll({ limit: 500, deliveryStatus: 'RETRY_SCHEDULED' })),
+    safeRead(() => deps.callbackAttempts.findAll({ limit: 100 })),
   ]);
   const now = Date.now();
   const recentRunners = runners.filter((runner) =>
@@ -145,9 +193,7 @@ export async function createReadinessSnapshot(deps: ReadinessDependencies): Prom
       ? component('READY', 'Packaged desktop runtime is active.')
       : component('NOT_CONFIGURED', 'The API is running outside the packaged desktop shell.', 'Use the Windows installer for pilot acceptance.'),
     localApi: component('READY', 'The local API is responding.', undefined, { uptimeSeconds: Math.floor(process.uptime()) }),
-    database: deps.sqliteEnabled
-      ? component('READY', 'SQLite opened and passed its startup integrity check.', undefined, { schemaVersion: schemaVersion(getDb()) })
-      : component('NOT_CONFIGURED', 'In-memory persistence is active.', 'Use DB_MODE=sqlite for production.'),
+    database: databaseComponent(deps.sqliteEnabled, database, repositoryReadError),
     localPrintWorker: deps.runtimeArchitecture.executor.enabled
       ? component('READY', 'The single configured print executor is active.', undefined, {
           owner: deps.runtimeArchitecture.executor.owner,
@@ -306,8 +352,18 @@ function recentLogTail(filename: string): { filename: string; modifiedAt?: strin
 }
 
 export async function readinessRoutes(app: FastifyInstance, deps: ReadinessDependencies): Promise<void> {
-  app.get('/system/readiness', { onRequest: [requirePermissionOrInternal('template:read', deps.internalToken)] }, async (_req, reply) =>
-    reply.header('Cache-Control', 'no-store').send(await createReadinessSnapshot(deps)));
+  app.get('/system/readiness', { onRequest: [requirePermissionOrInternal('template:read', deps.internalToken)] }, async (_req, reply) => {
+    const snapshot = await createReadinessSnapshot(deps);
+    // 503 only when the store is unusable: the OTA updater and Web Control both
+    // treat a reachable but degraded station as valid, while a station whose
+    // database is gone must be visibly unavailable to the orchestrator.
+    const databaseUsable = snapshot.components.database.state === 'READY'
+      || snapshot.components.database.state === 'NOT_CONFIGURED';
+    return reply
+      .status(databaseUsable ? 200 : 503)
+      .header('Cache-Control', 'no-store')
+      .send(snapshot);
+  });
 
   app.get('/system/support-bundle', { onRequest: [requirePermission('user:manage')] }, async (req, reply) => {
     const [readiness, intakeAttempts, callbackAttempts, deliveries, runners, printers] = await Promise.all([
@@ -328,7 +384,9 @@ export async function readinessRoutes(app: FastifyInstance, deps: ReadinessDepen
       runtimeArchitecture: deps.runtimeArchitecture,
       readiness,
       nats: deps.natsStatus(),
-      database: { mode: deps.sqliteEnabled ? 'sqlite' : 'memory', schemaVersion: deps.sqliteEnabled ? schemaVersion(getDb()) : null },
+      database: deps.sqliteEnabled
+        ? probeDatabase()
+        : { mode: 'memory', schemaVersion: null },
       recentIntakeAttempts: intakeAttempts,
       recentCallbackAttempts: callbackAttempts.map(({ target: _target, ...attempt }) => attempt),
       recentCallbackDeliveries: deliveries.map(({ payload: _payload, target: _target, ...delivery }) => delivery),

@@ -5,12 +5,40 @@
  * runs the schema migration, and auto-saves on process exit.
  */
 import initSqlJs, { type Database } from 'sql.js';
+import { AppError } from '@printerops/shared';
 import { createHash } from 'node:crypto';
 import { copyFileSync, readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
 import { CURRENT_SCHEMA_VERSION, runSchemaMigration, schemaVersion } from './sqlite.schema.js';
+
+/**
+ * Lifecycle states exposed to readiness/health probes and to the HTTP error
+ * layer. `closing`/`closed` must never surface as a 500 with an engine string:
+ * a supervisor (Docker/Swarm `stop_grace_period`, systemd, Tauri) is allowed to
+ * terminate the process, and a request that arrives in that window has to get a
+ * retryable 503 so the caller can retry against the replacement task.
+ */
+export type DatabaseLifecycleState =
+  | 'uninitialised'
+  | 'initialising'
+  | 'ready'
+  | 'closing'
+  | 'closed'
+  | 'failed';
+
+/**
+ * Thrown when the database is deliberately unavailable (shutdown in progress or
+ * the store never opened). `statusCode` 503 is honoured by Fastify's default
+ * error handler, so callers see a retryable response instead of a 500.
+ */
+export class DatabaseUnavailableError extends AppError {
+  constructor(state: DatabaseLifecycleState, message: string, details?: Record<string, unknown>) {
+    super('PRINTOPS_DB_UNAVAILABLE', message, 503, { state, ...details });
+    this.name = 'DatabaseUnavailableError';
+  }
+}
 
 let _db: Database | undefined;
 let _persistentDb: Database | undefined;
@@ -24,6 +52,11 @@ let _dbLockServer: Server | undefined;
 let _dbLockEndpoint: string | undefined;
 let _dbLockRelease: Promise<void> = Promise.resolve();
 let _cleanupHandlersInstalled = false;
+let _state: DatabaseLifecycleState = 'uninitialised';
+let _shuttingDown = false;
+let _lastSaveAt: string | undefined;
+let _lastSaveError: string | undefined;
+let _shutdownHandler: ((signal: NodeJS.Signals | 'shutdown') => void) | undefined;
 
 export function databaseBackupDirectory(target = dbPath()): string {
   return `${resolve(target)}.backups`;
@@ -50,7 +83,17 @@ function queueSave(): void {
   _saveQueued = true;
   queueMicrotask(() => {
     _saveQueued = false;
-    saveDb();
+    try {
+      saveDb();
+    } catch (error) {
+      // A background flush must never become an uncaught exception: on Swarm a
+      // transient EIO/ENOSPC/EROFS on /data would otherwise kill the task
+      // mid-write instead of letting it keep serving reads and report DEGRADED
+      // through /health/ready.
+      _lastSaveError = error instanceof Error ? error.message : String(error);
+      // eslint-disable-next-line no-console
+      console.error(`[sqlite] background save failed: ${_lastSaveError}`);
+    }
   });
 }
 
@@ -165,6 +208,12 @@ function assertCurrentGeneration(generation: number): void {
  * durable even when the desktop shell terminates its sidecar on close.
  */
 export function getDb(): Database {
+  if (_shuttingDown || _state === 'closing' || _state === 'closed') {
+    throw new DatabaseUnavailableError(
+      _state,
+      'PRINTOPS_DB_CLOSING: the API is shutting down; retry against the replacement instance.',
+    );
+  }
   if (!_db) throw new Error('SQLite not initialised — call initDatabase() first');
   if (!_persistentDb) {
     _persistentDb = new Proxy(_db, {
@@ -191,29 +240,37 @@ export function getDb(): Database {
 export function saveDb(): void {
   const db = _db;
   if (!db) return;
-  const data = db.export();
-  const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
   const target = _activeDbPath ?? dbPath();
   // Never overwrite the durable copy in-place. A crash during a direct write
   // can truncate the database and erase saved profiles; rename keeps either
   // the previous or the complete new snapshot at the canonical path.
   const temporary = `${target}.${process.pid}.tmp`;
+  let byteLength = 0;
   try {
+    // export() is inside the try: a failure there is still a persistence
+    // failure and must not escape the PRINTOPS_DB_WRITE_FAILED contract as a
+    // bare engine error.
+    const data = db.export();
+    const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+    byteLength = buffer.length;
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(temporary, buffer);
     renameSync(temporary, target);
   } catch (error) {
+    _lastSaveError = error instanceof Error ? error.message : String(error);
     throw new Error(
       `PRINTOPS_DB_WRITE_FAILED: cannot persist ${target}. Check disk space, folder permissions, and file locks. `
-      + `${error instanceof Error ? error.message : String(error)}`,
+      + `${_lastSaveError}`,
     );
   } finally {
     if (existsSync(temporary)) {
       try { unlinkSync(temporary); } catch { /* preserve the primary DB */ }
     }
   }
+  _lastSaveAt = new Date().toISOString();
+  _lastSaveError = undefined;
   // eslint-disable-next-line no-console
-  console.log(`[sqlite] saved ${buffer.length.toLocaleString()} bytes → ${target}`);
+  console.log(`[sqlite] saved ${byteLength.toLocaleString()} bytes → ${target}`);
 }
 
 /** Start the WASM runtime, create/open the DB, run migrations. */
@@ -261,6 +318,9 @@ async function runDatabaseInitialisation(generation: number): Promise<void> {
 
 async function initialiseDatabase(generation: number): Promise<void> {
   const target = dbPath();
+  _state = 'initialising';
+  _shuttingDown = false;
+  _lastSaveError = undefined;
   await acquireDatabaseLock(target);
 
   try {
@@ -340,39 +400,147 @@ async function initialiseDatabase(generation: number): Promise<void> {
     saveDb(); // persist initial schema
 
     if (!_cleanupHandlersInstalled) {
-      const cleanup = () => closeDatabase();
-      process.once('SIGINT', cleanup);
-      process.once('SIGTERM', cleanup);
-      process.once('beforeExit', cleanup);
+      // The signal handler exists so an unsupervised deployment (bare `node`,
+      // desktop sidecar) still flushes the last snapshot. When a supervisor
+      // installs its own coordinator through registerShutdownHandler(), this
+      // handler delegates instead of closing the store underneath the listener
+      // — that delegation is what removes the Swarm SIGTERM race where a task
+      // kept accepting requests after its database had been closed.
+      const cleanup = (signal: NodeJS.Signals) => {
+        const handler = _shutdownHandler;
+        if (handler) {
+          try { handler(signal); } catch (error) {
+            // eslint-disable-next-line no-console
+            console.error(`[sqlite] shutdown handler failed: ${error instanceof Error ? error.message : String(error)}`);
+            closeDatabase();
+          }
+          return;
+        }
+        closeDatabase();
+      };
+      process.once('SIGINT', () => cleanup('SIGINT'));
+      process.once('SIGTERM', () => cleanup('SIGTERM'));
+      process.once('beforeExit', () => closeDatabase());
+      // Last-chance flush for a clean exit that never went through the
+      // coordinator (tests, short-lived CLI paths).
+      process.on('exit', () => {
+        try { saveDb(); } catch { /* the process is already exiting */ }
+      });
       _cleanupHandlersInstalled = true;
     }
 
     _activeGeneration = generation;
     _initialised = true;
+    _state = 'ready';
   } catch (error) {
     _db?.close();
     _db = undefined;
     _persistentDb = undefined;
     _activeGeneration = undefined;
     _activeDbPath = undefined;
+    _state = _shuttingDown ? 'closed' : 'failed';
     await beginReleaseDatabaseLock();
     throw error;
   }
 }
 
-/** Close and save (explicit call for tests). */
+/**
+ * Mark the store as shutting down.
+ *
+ * A supervisor (Docker/Swarm, systemd, Tauri) allows a grace window between
+ * SIGTERM and SIGKILL. During that window the HTTP listener may still accept a
+ * request, so the database must answer with a retryable 503 instead of a raw
+ * engine error (or a hang) while the process drains.
+ */
+export function beginShutdown(): void {
+  _shuttingDown = true;
+  if (_state === 'ready') _state = 'closing';
+}
+
+/**
+ * Install the single process-wide shutdown coordinator.
+ *
+ * The API server owns the ordering (stop serving → close store → exit). The
+ * DB-level SIGTERM/SIGINT handler delegates to this coordinator when present so
+ * a store is never closed while the listener is still up.
+ */
+export function registerShutdownHandler(handler: (signal: NodeJS.Signals | 'shutdown') => void): void {
+  _shutdownHandler = handler;
+}
+
+export interface DatabaseStatus {
+  state: DatabaseLifecycleState;
+  mode: 'sqlite';
+  dbPath: string;
+  schemaVersion?: number;
+  lastSaveAt?: string;
+  lastSaveError?: string;
+}
+
+export interface DatabaseProbe extends DatabaseStatus {
+  ok: boolean;
+  error?: string;
+}
+
+/** Snapshot of the store state for readiness/support output. Never throws. */
+export function databaseStatus(): DatabaseStatus {
+  let version: number | undefined;
+  if (_db) {
+    try { version = schemaVersion(_db); } catch { version = undefined; }
+  }
+  return {
+    state: _state,
+    mode: 'sqlite',
+    dbPath: _activeDbPath ?? dbPath(),
+    ...(version !== undefined ? { schemaVersion: version } : {}),
+    ...(_lastSaveAt ? { lastSaveAt: _lastSaveAt } : {}),
+    ...(_lastSaveError ? { lastSaveError: _lastSaveError } : {}),
+  };
+}
+
+/**
+ * Active probe used by `/health/ready`.
+ *
+ * sql.js keeps the whole database in WASM memory, so a closed or corrupted
+ * handle fails on the first statement rather than at startup. Running one
+ * trivial statement here is what turns "container reports healthy while every
+ * database request 500s" into "container is unhealthy and gets replaced".
+ */
+export function probeDatabase(): DatabaseProbe {
+  const status = databaseStatus();
+  if (!_db || _shuttingDown || _state !== 'ready') {
+    return { ...status, ok: false, error: `database is ${_state}` };
+  }
+  try {
+    _db.exec('SELECT 1');
+    return { ...status, ok: true };
+  } catch (error) {
+    return { ...status, ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Close and save (explicit call for tests and the shutdown coordinator). */
 export function closeDatabase(opts: { save?: boolean } = {}): void {
-  // Invalidate an init that is currently awaiting its OS lock or WASM load.
-  // The task observes this token before opening the file and cleans up its
-  // eventual lock. A post-close init waits for that cleanup before replacing it.
   _lifecycleGeneration += 1;
-  if (opts.save !== false) saveDb();
-  _db?.close();
+  _shuttingDown = true;
+  if (opts.save !== false) {
+    try {
+      saveDb();
+    } catch (error) {
+      // A failed final flush must not crash the shutdown path: the previous
+      // atomic snapshot is still on disk.
+      _lastSaveError = error instanceof Error ? error.message : String(error);
+      // eslint-disable-next-line no-console
+      console.error(`[sqlite] final save failed: ${_lastSaveError}`);
+    }
+  }
+  try { _db?.close(); } catch { /* the handle is already unusable */ }
   _db = undefined;
   _persistentDb = undefined;
   _initialised = false;
   _activeGeneration = undefined;
   _saveQueued = false;
   _activeDbPath = undefined;
+  _state = 'closed';
   void beginReleaseDatabaseLock();
 }

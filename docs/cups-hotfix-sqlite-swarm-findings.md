@@ -404,3 +404,24 @@ from the engine on this path (§2.1).
 not the observed history); the origin of the exact "disk I/O error" string (§2.1 offers the ranked
 possibilities); whether two tasks ever overlapped on different nodes; and any claim about the live
 cluster's storage backend. These need the checks in §7 before any code change is chosen.
+
+---
+
+## 9. Resolution (shipped in 0.1.66)
+
+The P1 items from §6 are implemented; runbook: [deploy-swarm.md](operations/deploy-swarm.md).
+
+| P1 item | Where it landed |
+|---|---|
+| Graceful shutdown ordering (§1.2) | `apps/api/src/server.ts` owns the order (SIGTERM → `app.close()` → `beginShutdown()` → `closeDatabase()` → `exit 0`, hard timeout `PRINTOPS_SHUTDOWN_TIMEOUT_MS`). The DB signal handler in `apps/api/src/infra/db/sqlite.ts` now *delegates* to a registered coordinator instead of closing the store underneath the listener. |
+| DB-closed requests must not be a 500 (§1.2) | `getDb()` throws `DatabaseUnavailableError` (`PRINTOPS_DB_UNAVAILABLE`, HTTP 503) once shutdown started. |
+| Health must depend on the DB (§3.1) | Unauthenticated `GET /health/ready` (`/api/health/ready`) probes SQLite; image `HEALTHCHECK` and every stack healthcheck use it. `/health` stays liveness. |
+| Readiness must degrade, not throw (§3.2) | `apps/api/src/routes/v1/readiness.routes.ts` probes the store, marks `database` UNAVAILABLE, keeps the snapshot non-throwing, and returns 503 when the store is unusable. |
+| Never crash on a persistence error (§1.4/§1.5) | `queueSave()` catches and records `lastSaveError`; `db.export()` moved inside the `saveDb()` try; the shutdown flush is wrapped. |
+| Do not let the App move between nodes (§4.1) | `deploy` blocks: `replicas: 1`, `placement` on `node.labels.printops.station == true`, `update_config.order: stop-first`, service-level `stop_grace_period: 30s`. |
+| Dead `PRINTOPS_DATA_DIR` illusion (§4.2) | `DB_MODE`, `PRINTOPS_DB_PATH` and `PRINTOPS_DATA_DIR` are set explicitly in every stack file, not only inside the image. |
+| Shared-network name collision (§4.2) | Stable aliases `printops-app` / `printops-cups` / `printops-runner`; the runner targets the alias, not `app:3001`. |
+
+Open items that remain out of scope: cross-node duplicate-writer detection (§P2.8), the
+support-bundle `lastSaveError` surface (§P2.7 — `readiness.components.database.details`
+already carries it), and replacing the single-writer engine (§P3.12).

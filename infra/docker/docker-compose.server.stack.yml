@@ -1,12 +1,24 @@
 version: "3.9"
 
 # ==============================================================================
-# HAPYmed PrintOps Control Plane Stack - Production on CHG 3 (Docker Standalone)
+# HAPYmed PrintOps Control Plane Stack - Production on CHG 3
+# ==============================================================================
+# Runs in BOTH modes from this single file:
+#   * standalone: docker compose -f infra/docker/docker-compose.server.stack.yml up -d
+#                 (also Portainer "Standalone" stacks)
+#   * Swarm:      docker stack deploy -c infra/docker/docker-compose.server.stack.yml printops
+# Swarm prerequisites (once, on the node that owns the app_data volume):
+#   docker node update --label-add printops.station=true <node>
+# Compose honours `init`/`restart`/`container_name`; Swarm ignores them and uses
+# the `deploy:` blocks below (`replicas`, `placement`, `update_config`,
+# `restart_policy`, `stop_grace_period`). Compose ignores the `deploy:` blocks.
 # ==============================================================================
 # Architecture Highlights:
 # - Target Node: VM 1 (Primary - 10.103.254.25)
 # - Registry: Uses ${PRINTOPS_IMAGE_PREFIX} from .env (registry.node1.ch3.local:80/...)
 # - Storage: /mnt/gluster-shared/apps/hapy/printops/api (GlusterFS Replicated Pool)
+#   and the node-local `app_data` volume for the App service (single writer,
+#   pinned by placement — never let the App task move nodes with data in it).
 # - Messaging: Reuses shared 'infra-nats' via 'nginx_net' (nats://nats-node1:4222)
 # - Ingress/Web: Routed through Nginx Proxy Manager via 'nginx_net'
 # ==============================================================================
@@ -23,6 +35,13 @@ services:
     networks:
       - nginx_net
     restart: "no"
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.printops.station == true
+      restart_policy:
+        condition: none
 
   # 2. API Service: ควบคุมการสั่งพิมพ์ อัปเดตสถานะ และบริหาร Client อุปกรณ์
   api:
@@ -67,7 +86,7 @@ services:
       control-stream:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -77,6 +96,23 @@ services:
       options:
         max-size: "20m"
         max-file: "3"
+    stop_grace_period: 30s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.printops.station == true
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        monitor: 30s
+        failure_action: rollback
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
 
   # 3. Web Service: หน้า Dashboard สำหรับจัดการและตรวจสถานะเครื่องพิมพ์
   web:
@@ -90,6 +126,20 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    stop_grace_period: 10s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.printops.station == true
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 5s
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
     logging:
       driver: "json-file"
       options:
@@ -106,8 +156,28 @@ services:
       - cups_etc:/etc/cups
       - cups_spool:/var/spool/cups
     networks:
-      - nginx_net
+      nginx_net:
+        # nginx_net is shared with other stacks: give this service a stable,
+        # unique name instead of relying on the bare service name `cups`.
+        aliases:
+          - printops-cups
     restart: unless-stopped
+    stop_grace_period: 30s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.printops.station == true
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        failure_action: rollback
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
 
   # 5. App Service: PrintOps App (UI + API)
   app:
@@ -119,7 +189,16 @@ services:
       # JWT_SECRET: "${PRINTOPS_APP_JWT_SECRET:?Set PRINTOPS_APP_JWT_SECRET to a unique random secret}"
       JWT_SECRET: "${PRINTOPS_APP_JWT_SECRET:-ae2a436107815a3b6ded09ebe73e4feef67419bc94ff3e8fe538fcf6e57015c8}"
       PRINTOPS_RUNNER_BOOTSTRAP_SECRET: "${PRINTOPS_RUNNER_BOOTSTRAP_SECRET:-}"
-      CUPS_SERVER: "cups:631"
+      PRINTOPS_RETENTION_DAYS: "${PRINTOPS_RETENTION_DAYS:-7}"
+      PRINTOPS_RETENTION_MAX_ROWS: "${PRINTOPS_RETENTION_MAX_ROWS:-1000}"
+      # Explicit store location: a task that starts without its volume must fail
+      # visibly instead of writing SQLite into the container layer.
+      DB_MODE: "sqlite"
+      PRINTOPS_DB_PATH: "/data/printops.db"
+      PRINTOPS_DATA_DIR: "/data"
+      # Must stay below stop_grace_period so SIGTERM draining can finish.
+      PRINTOPS_SHUTDOWN_TIMEOUT_MS: "${PRINTOPS_SHUTDOWN_TIMEOUT_MS:-20000}"
+      CUPS_SERVER: "printops-cups:631"
       # Optional. Only needed when this station is NOT enrolled with Web Control: it is
       # then the shared secret Web Control must present to read the job mirror. Enrolling
       # the station removes the need for it.
@@ -129,13 +208,47 @@ services:
     volumes:
       - app_data:/data
     restart: unless-stopped
+    stop_grace_period: 30s
     networks:
-      - nginx_net
+      nginx_net:
+        # Unique alias on the shared network; the runner targets this name.
+        aliases:
+          - printops-app
+    # The app had no healthcheck while the runner declared
+    # `depends_on: app: condition: service_healthy`, which Compose rejects.
+    # Readiness (not /health) is the probe that actually proves SQLite works.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
     depends_on:
       cups:
         condition: service_started
       api:
         condition: service_healthy
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.printops.station == true
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        monitor: 30s
+        failure_action: rollback
+      rollback_config:
+        order: stop-first
+        parallelism: 1
+        delay: 10s
+        monitor: 30s
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
     logging:
       driver: "json-file"
       options:
@@ -148,19 +261,40 @@ services:
     image: registry.node1.ch3.local:80/printops-app:${PRINTOPS_APP_VERSION:-0.1.66}
     command: ["/usr/local/bin/printops-runner", "run"]
     environment:
-      PRINTOPS_API_BASE_URL: "http://app:3001"
+      # Alias, not the bare service name `app`: docker DNS on a shared network can
+      # resolve `app` to another stack's container.
+      PRINTOPS_API_BASE_URL: "http://printops-app:3001"
       PRINTOPS_RUNNER_NAME: "${PRINTOPS_RUNNER_NAME:-printops-runner-vm1}"
       PRINTOPS_RUNNER_BOOTSTRAP_SECRET: "${PRINTOPS_RUNNER_BOOTSTRAP_SECRET:-}"
       PRINTOPS_EXECUTOR_MODE: "cups"
-      CUPS_SERVER: "cups:631"
+      CUPS_SERVER: "printops-cups:631"
+      PRINTOPS_JOBS_ENABLED: "${PRINTOPS_JOBS_ENABLED:-false}"
     restart: unless-stopped
+    stop_grace_period: 30s
     networks:
-      - nginx_net
+      nginx_net:
+        aliases:
+          - printops-runner
     depends_on:
       app:
         condition: service_healthy
       cups:
         condition: service_started
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.labels.printops.station == true
+      update_config:
+        order: start-first
+        parallelism: 1
+        delay: 5s
+        failure_action: rollback
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+        window: 120s
     logging:
       driver: "json-file"
       options:

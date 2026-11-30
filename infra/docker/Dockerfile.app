@@ -58,9 +58,15 @@ ENV PRINTOPS_APP_VERSION=${APP_VERSION} \
     CUPS_SERVER=/run/cups/cups.sock \
     PRINTOPS_DEV_SEED=false PRINTOPS_RUNTIME_MODE=linux-server PRINTOPS_LOCAL_WORKER=true \
     PRINTOPS_DISCOVERY_RUNNER_JOBS_ENABLED=false \
-    PRINTOPS_JOBS_ENABLED=false
+    PRINTOPS_JOBS_ENABLED=false \
+    PRINTOPS_SHUTDOWN_TIMEOUT_MS=20000
 USER printops
 EXPOSE 3001
+# Readiness, not liveness: /health is a constant 200 and therefore cannot detect
+# a task whose SQLite store is closed or unusable. /health/ready probes the store
+# and returns 503 during graceful shutdown, which is what makes Docker/Swarm
+# replace a broken or draining task instead of routing requests to it.
+STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
-    CMD node -e "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+    CMD node -e "fetch('http://127.0.0.1:3001/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "dist/server.js"]
