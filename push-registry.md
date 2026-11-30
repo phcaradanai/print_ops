@@ -1,3 +1,49 @@
+# PrintOps App 0.1.73
+
+Published for `linux/amd64` from `1da074e` on 2026-11-30. App-only release
+(Web Control stays on 1.0.30). Fixes adding a CUPS queue with an uploaded PPD:
+
+- **Root cause** — the PPD upload labelled its request body
+  `application/vnd.cups-ppd`. CUPS routes a POST by Content-Type: only
+  `application/ipp` reaches its IPP handler, everything else is handed to the web
+  UI, which answers HTTP 200 with an HTML page or an empty body. PrintOps
+  therefore reported `CUPS answered CUPS-Add-Modify-Printer with HTTP 200 but no
+  IPP response body` and the driver was never installed. The request keeps its
+  IPP message + appended PPD; only the media type changed back to
+  `application/ipp`.
+- **Verified against a real CUPS** (the `cups:epson-thermal-3.1.0` image with an
+  `lpadmin` user): the same request now returns `successful-ok` and writes
+  `/etc/cups/ppd/<queue>.ppd` with the uploaded Epson TM-L90 PPD
+  (`tm-ba-thermal-rastertotmtr-203.ppd`, `*PPD-Adobe: "4.3"`), byte for byte.
+- **Better error** — a CUPS-like server that answers without an IPP body now
+  produces a message that explains the request reached the web interface and to
+  check `CUPS_SERVER`, instead of blaming the PPD file.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.73` | `sha256:c752352710f23936fcbc95096c381dea449aa551f72b48246e246790d6cee34a` | `sha256:85caf0733e45a9c79a5066c2b7c56175edcbb07fdfc0ad8f9c76438491b52ae2` |
+
+Verified for this publish:
+
+- Build from `1da074e`; labels report `0.1.73`.
+- `docker push` reported `0.1.73: digest: sha256:85caf073…` (856 B index).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.73` →
+  **PASS**.
+- `packages/adapters` `src/cups` 78 passed (the PPD-upload case now asserts the
+  default media type and documents why).
+
+Deploy (queue creation for an Epson TM on the network):
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.73
+docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+```
+
+Then Printers → Add a printer by address → `escposack://192.168.10.192:9100`,
+queue `epsonTM-L90` → Driver (PPD) → **Upload PPD file** →
+`tm-ba-thermal-rastertotmtr-203.ppd` → Add printer to CUPS.
+
+---
 # PrintOps App 0.1.72
 
 Published for `linux/amd64` from `b331503` on 2026-11-30. App-only release
