@@ -1,3 +1,66 @@
+# PrintOps App 0.1.68
+
+Published for `linux/amd64` from `6afc97c` on 2026-11-30. App-only release
+(Web Control stays on 1.0.30). Adds the missing piece of the "add a printer to
+CUPS" flow, on top of everything published in 0.1.67:
+
+- **Upload a PPD when adding a CUPS printer** — the add-printer dialog's
+  Driver (PPD) section now offers "Upload PPD file" next to the scheduler's own
+  driver list. `POST /printers/cups-queues` accepts
+  `ppdFile: { fileName, contentBase64 }` (wins over `ppdName`); the API
+  validates it before touching the device or CUPS (≤ 2 MiB, `*PPD-Adobe:`
+  within the first 4 KiB, `.ppd` basename, ≤ 128 chars, canonical base64) and
+  answers `422 CUPS_PPD_INVALID` with guidance otherwise. The driver is
+  installed through `CUPS-Add-Modify-Printer` with the PPD bytes appended to the
+  IPP message and `Content-Type: application/vnd.cups-ppd`, so no shared
+  filesystem between the app container and the CUPS container is required.
+  The route's body limit is 4 MiB because a 2 MiB PPD is ~2.8 MB of base64.
+- **Thai readiness strings** — the database readiness sentences introduced in
+  0.1.67 now have their `th` mappings, so the readiness page is fully bilingual
+  again.
+- Carries 0.1.67 unchanged: supervisor-safe SIGTERM drain, DB-aware
+  `/health/ready`, background-save hardening, runner startup retry, working raw
+  TCP 9100 printing, dual-mode (Compose + Swarm) stack files with list-form
+  `depends_on`.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.68` | `sha256:9cde057e441cc1ee841acafa72073ca1075f5d31179013bfca22e3d996b8804e` | `sha256:c72c72c7ed7c44f64dc20f60a17e22c249cfcfba4c26a14166f69be579486e41` |
+
+Verified for this publish:
+
+- Build from `6afc97c` with
+  `--build-arg APP_VERSION=0.1.68 --build-arg SOURCE_REVISION=6afc97c…`; labels
+  report `0.1.68`, `HEALTHCHECK` uses `/health/ready`, `USER printops`,
+  `STOPSIGNAL SIGTERM`.
+- `docker buildx imagetools inspect` returns the digests above;
+  `docker push` reported `0.1.68: digest: sha256:c72c72c7…` (856 B index).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.68` →
+  **PASS**: health/version, SPA/assets/deep links, owner/login, SQLite
+  persistence, runner binary, single API worker.
+- Test suites: `packages/adapters` 205 passed (PPD-upload request shape: bytes
+  after the end-of-attributes tag, `application/vnd.cups-ppd`, sanitised
+  `ppd-name`), `apps/api` 831 passed / 1 skipped (5 route cases incl. corrupt
+  base64 and oversize → 422, 5 service rejections, end-to-end to the adapter),
+  `apps/web` 869 passed (4 jsdom dialog tests: exact base64 payload, 2 MiB
+  limit, non-`.ppd` rejection, server-PPD clears the upload).
+
+Not re-run for this publish (no change in those areas): CUPS 20/20 E2E, the
+Playwright suite, the Go suites, and the Windows desktop installers — no new
+MSI/NSIS is produced by this release, so the 0.1.66 installer hashes remain the
+desktop reference.
+
+Deploy:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.68
+docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+curl -s http://127.0.0.1:8081/health/ready   # 200 + database.ok=true
+```
+
+Then: Printers → add a CUPS printer → Driver (PPD) → **Upload PPD file**.
+
+---
 # PrintOps App 0.1.67
 
 Published for `linux/amd64` from `90f9fe7` on 2026-11-30. App-only release
