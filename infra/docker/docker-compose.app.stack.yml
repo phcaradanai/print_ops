@@ -30,7 +30,7 @@
 
 services:
   app:
-    image: "registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.66}"
+    image: "registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.67}"
     container_name: printops-app
     init: true
     environment:

@@ -1,6 +1,6 @@
 # Deploying PrintOps on Docker Swarm (and on Compose from the same file)
 
-**Status:** supported as of 0.1.66. The App service is a *single-writer* SQLite
+**Status:** supported as of 0.1.67. The App service is a *single-writer* SQLite
 node: it runs one replica on one pinned node, and it now drains correctly on
 SIGTERM instead of being killed with its database closed.
 
@@ -11,7 +11,7 @@ incident this implements the fixes for).
 
 ## 1. What changed so Swarm works
 
-| Problem in Swarm before | Fix in 0.1.66 |
+| Problem in Swarm before | Fix in 0.1.67 |
 |---|---|
 | `SIGTERM` closed SQLite immediately but the Fastify listener kept accepting requests for the whole grace window → callers got HTTP 500 with a raw engine message (`disk I/O error`, `SQLite not initialised`, …) | `apps/api/src/server.ts` is the single shutdown owner: SIGTERM → stop listening (`app.close()`) → `beginShutdown()` (503 instead of 500) → `closeDatabase()` → `exit 0`, with a hard timer at `PRINTOPS_SHUTDOWN_TIMEOUT_MS` (default 20 s) |
 | A background save failure (EIO/ENOSPC/EROFS on `/data`) threw inside a microtask and killed the process | `queueSave()` catches, records `lastSaveError`, logs, keeps serving reads; the final flush on shutdown is also wrapped |

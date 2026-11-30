@@ -407,7 +407,7 @@ cluster's storage backend. These need the checks in §7 before any code change i
 
 ---
 
-## 9. Resolution (shipped in 0.1.66)
+## 9. Resolution (shipped in 0.1.67)
 
 The P1 items from §6 are implemented; runbook: [deploy-swarm.md](operations/deploy-swarm.md).
 
