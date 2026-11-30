@@ -60,7 +60,11 @@ export class PrinterConnectivityService {
     // Phase 2: Get detailed status (only if detected)
     if (detected) {
       try {
-        const status = await adapter.getStatus(printer.connectionUri);
+        const status = await adapter.getStatus(printer.connectionUri, {
+          ...printer.metadata,
+          printerName: printer.name,
+          printerCode: printer.code,
+        });
         statusCode = status.code;
         statusMessage = status.message ?? '';
         tonerLevels = status.tonerLevels;

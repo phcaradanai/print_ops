@@ -1,18 +1,28 @@
 import { connect as connectTcp, type Socket } from 'node:net';
+import type { PrinterStatus } from '@printerops/domain';
+import {
+  queryRawPrinterStatus,
+  type RawPrinterLanguage,
+  type RawPrinterStatusChannel,
+} from './raw-printer-status.js';
 
 /**
- * Direct-printer probe: can this address be driven without CUPS?
+ * Direct-printer probe: can this address be driven without CUPS, and can its
+ * state be verified?
  *
  * A wrong guess in a probe can put paper on the floor, so this module sends
- * **identification queries only** — never anything that prints:
+ * **queries only** — never anything that prints a page:
  *
  *   - ZPL `~HI`  (0x7E 0x48 0x49) — host identification
  *   - ESC/POS `ESC @` + `GS I` (0x1B 0x40 0x1D 0x49) — printer identification
+ *   - ZPL `~HS` (0x7E 0x48 0x53) — host status, sent only when the device
+ *     identified itself as ZPL
+ *   - ESC/POS `DLE EOT 1/2/3/4` (0x10 0x04 0x01 … 0x04) — real-time status
  *
- * `~HS` (host status), `~!T` (TSPL self test), `^XA…^XZ` (a label) and every
- * other command that could produce a page are deliberately absent. The two
- * buffers below are the only bytes this module ever writes; if a future probe
- * needs another query, it must be a query the printer answers without printing.
+ * `~!T` (TSPL self test), `^XA…^XZ` (a label) and every other command that
+ * could produce a page are deliberately absent. The buffers listed above are
+ * the only bytes this module ever writes; if a future probe needs another
+ * query, it must be a query the printer answers without printing.
  *
  * The probe is timeout-bounded end to end and never throws for a printer that
  * is off, unreachable or silently broken: an unreachable address is a result,
@@ -66,6 +76,13 @@ export interface DirectPrinterProbeInput {
    * privileged port; production callers never pass it.
    */
   ippPort?: number;
+  /**
+   * Optional SNMP target. When supplied the probe also asks the device over
+   * SNMP, which is the only channel that works for a device that speaks no
+   * in-band status protocol. Production callers leave it out: the check only
+   * has an address, not saved printer metadata.
+   */
+  snmp?: { community?: string; host?: string };
 }
 
 export interface DirectPrinterProbe {
@@ -84,6 +101,26 @@ export interface DirectPrinterProbe {
   /** True when an IPP service answered on port 631. */
   ippReachable: boolean;
   recommendedPath: DirectPrinterPath;
+  /**
+   * Status transport the device actually answered, or `none` when it exposed
+   * no usable channel. This is what decides whether a printed job can be
+   * verified beyond "the bytes were flushed".
+   */
+  statusChannel: RawPrinterStatusChannel;
+  /** One status reading from that channel, when it answered. */
+  statusSample?: { code: PrinterStatus['code']; message: string };
+  /**
+   * What the operator has to do so PrintOps can report the device state —
+   * and, crucially, so "delivery only" is not mistaken for a broken program.
+   */
+  verificationAdvice: DirectPrinterVerificationAdvice;
+}
+
+export type DirectPrinterVerificationCode = 'VERIFIED' | 'ENABLE_SNMP' | 'USE_CUPS' | 'NOT_APPLICABLE';
+
+export interface DirectPrinterVerificationAdvice {
+  code: DirectPrinterVerificationCode;
+  message: string;
 }
 
 type IdentificationAttempt = {
@@ -91,6 +128,9 @@ type IdentificationAttempt = {
   reply: Buffer;
   error?: string;
 };
+
+/** A verdict before the status channel has been consulted. */
+type ProbeVerdict = Omit<DirectPrinterProbe, 'statusChannel' | 'statusSample' | 'verificationAdvice'>;
 
 /**
  * Ask one device address whether it can be driven directly.
@@ -108,7 +148,7 @@ export async function probeDirectPrinter(input: DirectPrinterProbeInput): Promis
   const evidence: string[] = [];
 
   if (!host) {
-    return {
+    return completeProbe({
       host,
       port,
       reachable: false,
@@ -116,7 +156,7 @@ export async function probeDirectPrinter(input: DirectPrinterProbeInput): Promis
       evidence: ['No printer address was supplied'],
       ippReachable: false,
       recommendedPath: 'UNREACHABLE',
-    };
+    }, undefined, timeoutMs, input?.snmp);
   }
 
   const zpl = await identifyOnPort(host, port, timeoutMs, ZPL_IDENTIFY_QUERY);
@@ -127,7 +167,7 @@ export async function probeDirectPrinter(input: DirectPrinterProbeInput): Promis
     const model = zplModel(zpl.reply);
     if (model !== undefined) {
       evidence.push(`ZPL identification reply: ${quote(model)}`);
-      return {
+      return completeProbe({
         host,
         port,
         reachable: true,
@@ -136,7 +176,7 @@ export async function probeDirectPrinter(input: DirectPrinterProbeInput): Promis
         evidence,
         ippReachable: false,
         recommendedPath: 'DIRECT',
-      };
+      }, 'zpl', timeoutMs, input?.snmp);
     }
     evidence.push(zpl.reply.byteLength === 0
       ? 'No reply to the ZPL ~HI identification'
@@ -158,7 +198,7 @@ export async function probeDirectPrinter(input: DirectPrinterProbeInput): Promis
       evidence.push(model
         ? `ESC/POS identification reply: ${quote(model)}`
         : `ESC/POS identification reply: ${preview(escpos.reply)}`);
-      return {
+      return completeProbe({
         host,
         port,
         reachable: true,
@@ -167,7 +207,7 @@ export async function probeDirectPrinter(input: DirectPrinterProbeInput): Promis
         evidence,
         ippReachable: false,
         recommendedPath: 'DIRECT',
-      };
+      }, 'escpos', timeoutMs, input?.snmp);
     } else {
       evidence.push('No reply to the ESC/POS ESC @ + GS I identification');
     }
@@ -178,7 +218,10 @@ export async function probeDirectPrinter(input: DirectPrinterProbeInput): Promis
     // TCP printer from PrintOps' point of view: the rendered native payload is
     // written to the socket either way, so recommend the direct path.
     evidence.push(`TCP ${port} accepted a connection but no identification reply was received`);
-    return {
+    // An unidentified device is only asked for ESC/POS real-time status:
+    // those are control bytes a ZPL printer ignores, while ~HS is printable
+    // ASCII that a receipt printer could put on paper.
+    return completeProbe({
       host,
       port,
       reachable: true,
@@ -186,14 +229,14 @@ export async function probeDirectPrinter(input: DirectPrinterProbeInput): Promis
       evidence,
       ippReachable: false,
       recommendedPath: 'DIRECT',
-    };
+    }, 'unknown', timeoutMs, input?.snmp);
   }
 
   const ipp = await probeTcpPort(host, ippPort, timeoutMs);
   evidence.push(ipp.reachable
     ? `TCP ${ippPort} answered (IPP service present)`
     : `TCP ${ippPort} did not answer (${ipp.error})`);
-  return {
+  return completeProbe({
     host,
     port,
     reachable: false,
@@ -201,7 +244,99 @@ export async function probeDirectPrinter(input: DirectPrinterProbeInput): Promis
     evidence,
     ippReachable: ipp.reachable,
     recommendedPath: ipp.reachable ? 'CUPS_OR_IPP' : 'UNREACHABLE',
+  }, undefined, timeoutMs, input?.snmp);
+}
+
+/**
+ * Ask the device for one status reading and attach the channel, a sample and
+ * the operator advice. `language === undefined` means the device is not
+ * reachable as a raw printer, so no status query is attempted.
+ */
+async function completeProbe(
+  verdict: ProbeVerdict,
+  language: RawPrinterLanguage | undefined,
+  timeoutMs: number,
+  snmp: { community?: string; host?: string } | undefined,
+): Promise<DirectPrinterProbe> {
+  const evidence = [...verdict.evidence];
+  let statusChannel: RawPrinterStatusChannel = 'none';
+  let statusSample: DirectPrinterProbe['statusSample'];
+
+  if (language) {
+    const status = await queryRawPrinterStatus({
+      host: verdict.host,
+      port: verdict.port,
+      language,
+      timeoutMs,
+      ...(snmp ? { snmp } : {}),
+    });
+    statusChannel = status.channel;
+    if (status.channel !== 'none') {
+      statusSample = { code: status.code, message: status.message };
+      evidence.push(`Status channel: ${statusChannelLabel(status.channel)} — ${status.message}`);
+    } else {
+      evidence.push(`No status channel answered: ${status.message}`);
+    }
+  }
+
+  return {
+    ...verdict,
+    evidence,
+    statusChannel,
+    ...(statusSample ? { statusSample } : {}),
+    verificationAdvice: verificationAdviceFor(statusChannel, verdict),
   };
+}
+
+function verificationAdviceFor(
+  channel: RawPrinterStatusChannel,
+  verdict: ProbeVerdict,
+): DirectPrinterVerificationAdvice {
+  if (channel !== 'none') {
+    return {
+      code: 'VERIFIED',
+      message:
+        `PrintOps can verify this printer's state after each job over ${statusChannelLabel(channel)} ` +
+        `(${statusChannelProves(channel)}), not just that the bytes were sent.`,
+    };
+  }
+  if (verdict.reachable) {
+    return {
+      code: 'ENABLE_SNMP',
+      message:
+        'Delivery can only be confirmed as "bytes sent". To verify the device state, enable SNMP v2c on ' +
+        'the printer (community "public" by default) and set snmpHost / snmpCommunity on this printer in ' +
+        'PrintOps; or add the printer through CUPS and read the spooler state instead.',
+    };
+  }
+  if (verdict.ippReachable) {
+    return {
+      code: 'USE_CUPS',
+      message:
+        'Nothing answered on raw TCP 9100, so no direct status channel exists. Add this printer through ' +
+        'CUPS so PrintOps can read the spooler job and device state.',
+    };
+  }
+  return {
+    code: 'NOT_APPLICABLE',
+    message:
+      'No status channel can be checked because nothing answered on raw TCP 9100 or IPP. Fix the address, ' +
+      'cable and firewall first.',
+  };
+}
+
+function statusChannelLabel(channel: RawPrinterStatusChannel): string {
+  if (channel === 'snmp') return 'SNMP';
+  if (channel === 'zpl-host-status') return 'ZPL ~HS';
+  if (channel === 'escpos-realtime') return 'ESC/POS DLE EOT';
+  return 'no status channel';
+}
+
+function statusChannelProves(channel: RawPrinterStatusChannel): string {
+  if (channel === 'snmp') return 'device state, paper and supply levels from the Printer MIB';
+  if (channel === 'zpl-host-status') return 'paper out, head open, pause and buffer state';
+  if (channel === 'escpos-realtime') return 'online state, cover, paper sensors and cutter errors';
+  return 'nothing';
 }
 
 /** Open a socket, send one identification query, and collect whatever comes back. */

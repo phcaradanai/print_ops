@@ -15,6 +15,7 @@ import {
   type DirectPrinterProbe,
   type DirectPrinterProbeInput,
 } from '@printerops/adapters';
+import type { PrinterAdapterPort } from '@printerops/domain';
 import { printerRoutes } from '../routes/printer.routes.js';
 import { InMemoryPrinterRepository } from '../infra/repos/in-memory-printer.repo.js';
 import { InMemoryEventBus } from '../infra/eventbus/in-memory-eventbus.js';
@@ -90,6 +91,8 @@ async function buildHarness(options: {
   logLines?: string[];
   /** Injected direct-printing probe, so no test opens a device socket. */
   probeDirect?: (input: DirectPrinterProbeInput) => Promise<DirectPrinterProbe>;
+  /** Extra adapter to register (e.g. a raw-TCP status fake for the status route). */
+  extraAdapter?: PrinterAdapterPort;
   /** Build the station without any CUPS adapter, as a Windows/standalone host. */
   noCups?: boolean;
 } = {}) {
@@ -115,6 +118,7 @@ async function buildHarness(options: {
         adminPost: options.adminPost ?? probeOk(),
       });
   if (options.cups === undefined && !options.noCups) registry.registerAdapter(adapter as CupsPrinterAdapter);
+  if (options.extraAdapter) registry.registerAdapter(options.extraAdapter);
   const audit = new InMemoryAuditRepository();
   const createPrinter = new CreatePrinterService(printers, new InMemoryEventBus(), audit);
   const provisioning = new CupsProvisioningService(
@@ -141,6 +145,7 @@ async function buildHarness(options: {
   return {
     app,
     adapter: adapter as CupsPrinterAdapter,
+    printers,
     provisioning,
     token: app.jwt.sign({ sub: 'operator', role: 'ADMIN' }),
     dataDir,
@@ -753,6 +758,12 @@ describe('POST /printers/direct-check', () => {
         evidence: ['TCP 9100 accepted a connection and received the ZPL ~HI identification'],
         ippReachable: false,
         recommendedPath: 'DIRECT',
+        statusChannel: 'zpl-host-status',
+        statusSample: { code: 'online', message: 'ZPL ~HS: ready' },
+        verificationAdvice: {
+          code: 'VERIFIED',
+          message: "PrintOps can verify this printer's state after each job over ZPL ~HS",
+        },
         ...overrides,
       };
     });
@@ -783,8 +794,57 @@ describe('POST /printers/direct-check', () => {
       model: 'ZTC ZD230-203dpi ZPL',
       ippReachable: false,
       recommendedPath: 'DIRECT',
+      statusChannel: 'zpl-host-status',
+      statusSample: { code: 'online' },
+      verificationAdvice: { code: 'VERIFIED' },
     });
     expect(probe.calls).toEqual([{ host: '192.168.10.50' }]);
+  });
+
+  it('returns the delivery-only channel and the ENABLE_SNMP advice unchanged', async () => {
+    const probe = fakeProbe({
+      statusChannel: 'none',
+      statusSample: undefined,
+      verificationAdvice: {
+        code: 'ENABLE_SNMP',
+        message: 'Enable SNMP v2c on the printer and set snmpHost / snmpCommunity in PrintOps',
+      },
+    });
+    const h = await buildHarness({ probeDirect: probe.probeDirect });
+
+    const response = await postDirect(h, { host: '192.168.10.50' }, h.token);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      statusChannel: 'none',
+      verificationAdvice: {
+        code: 'ENABLE_SNMP',
+        message: 'Enable SNMP v2c on the printer and set snmpHost / snmpCommunity in PrintOps',
+      },
+    });
+    expect(response.json().statusSample).toBeUndefined();
+  });
+
+  it('returns USE_CUPS for a device only reachable over IPP', async () => {
+    const probe = fakeProbe({
+      reachable: false,
+      language: 'unknown',
+      model: undefined,
+      ippReachable: true,
+      recommendedPath: 'CUPS_OR_IPP',
+      statusChannel: 'none',
+      statusSample: undefined,
+      verificationAdvice: { code: 'USE_CUPS', message: 'Add this printer through CUPS' },
+    });
+    const h = await buildHarness({ probeDirect: probe.probeDirect });
+
+    const response = await postDirect(h, { host: '192.168.10.70' }, h.token);
+
+    expect(response.json()).toMatchObject({
+      recommendedPath: 'CUPS_OR_IPP',
+      statusChannel: 'none',
+      verificationAdvice: { code: 'USE_CUPS' },
+    });
   });
 
   it('passes an explicit port through and accepts a pasted host:port', async () => {
@@ -822,6 +882,64 @@ describe('POST /printers/direct-check', () => {
     // The CUPS-only read fails on this station, which is exactly the point:
     // the direct-printing answer must not depend on it.
     expect((await getJson(h, '/printers/cups-server')).statusCode).toBe(404);
+  });
+
+  it('surfaces the adapter status channel through GET /printers/:id/status', async () => {
+    const calls: Array<Record<string, unknown> | undefined> = [];
+    const fakeAdapter: PrinterAdapterPort = {
+      protocol: 'raw_tcp_9100',
+      adapterName: 'FakeRawStatusAdapter',
+      detect: async () => true,
+      getStatus: async (_uri, metadata) => {
+        calls.push(metadata);
+        return {
+          printerId: '',
+          code: 'error',
+          message: 'ZPL ~HS: paper out',
+          detected: true,
+          rawStatus: 'zpl-host-status,error,paperOut=true',
+          rawState: 'paperOut=true',
+          checkedAt: new Date(),
+        };
+      },
+      getCapabilities: async () => ({
+        colorSupported: false,
+        duplexSupported: false,
+        maxPageWidth: 104,
+        maxPageHeight: 9_999,
+        supportedMediaTypes: ['label'],
+        supportedResolutions: ['203dpi'],
+        maxCopies: 1,
+      }),
+      executeCommand: async () => ({ success: true }),
+      printTestPage: async () => ({ success: true }),
+      listQueue: async () => [],
+      cancelJob: async () => ({ success: false }),
+    };
+    const h = await buildHarness({ noCups: true, extraAdapter: fakeAdapter });
+    const printer = await h.printers.create({
+      name: 'Ward labels',
+      protocol: 'raw_tcp_9100',
+      connectionUri: 'tcp://192.168.10.50:9100',
+      metadata: { snmpHost: '192.168.10.50', snmpCommunity: 'ward' },
+    });
+
+    const response = await getJson(h, `/printers/${printer.id}/status`);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      code: 'error',
+      detected: true,
+      rawStatus: 'zpl-host-status,error,paperOut=true',
+      rawState: 'paperOut=true',
+    });
+    // The service hands the adapter the printer metadata, which is how the
+    // SNMP hint and declared language reach the status query.
+    expect(calls[0]).toMatchObject({
+      snmpHost: '192.168.10.50',
+      snmpCommunity: 'ward',
+      printerName: 'Ward labels',
+    });
   });
 
   it('requires the printer:read permission', async () => {

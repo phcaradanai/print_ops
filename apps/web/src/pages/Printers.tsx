@@ -86,6 +86,12 @@ type CupsReadinessCode = 'MISSING_FILTER' | 'INSECURE_FILTER' | 'STOPPED';
 /** Device classes that can print directly, by the native language they speak. */
 type DirectCheckLanguage = 'zpl' | 'tspl' | 'escpos' | 'unknown';
 
+/** Status transport the checked device actually answered. */
+type DirectCheckStatusChannel = 'snmp' | 'zpl-host-status' | 'escpos-realtime' | 'none';
+
+/** What the operator must do so the device state can be verified, not just sent. */
+type DirectCheckAdviceCode = 'VERIFIED' | 'ENABLE_SNMP' | 'USE_CUPS' | 'NOT_APPLICABLE';
+
 /** `POST /printers/direct-check`: what PrintOps found at one printer address. */
 interface DirectCheckResult {
   host: string;
@@ -97,6 +103,12 @@ interface DirectCheckResult {
   evidence: string[];
   ippReachable: boolean;
   recommendedPath: 'DIRECT' | 'CUPS' | 'CUPS_OR_IPP' | 'UNREACHABLE';
+  /** Answered status channel, or `none` when the device exposed none. */
+  statusChannel?: DirectCheckStatusChannel;
+  /** One status reading, when the channel answered. */
+  statusSample?: { code: string; message: string };
+  /** Actionable advice: verify, enable SNMP, use CUPS, or not applicable. */
+  verificationAdvice?: { code: DirectCheckAdviceCode; message: string };
 }
 
 /** A driver (PPD) the CUPS server can install for a queue. */
@@ -299,6 +311,45 @@ export default function Printers() {
       return t('page.printers.directResultUnreachable').replace('{port}', String(verdict.port));
     }
     return t('page.printers.directResultIpp').replace('{port}', String(verdict.port));
+  };
+  const directChannelLabel = (channel: DirectCheckStatusChannel | undefined): string => {
+    if (channel === 'snmp') return t('page.printers.directChannelSnmp');
+    if (channel === 'zpl-host-status') return t('page.printers.directChannelZpl');
+    if (channel === 'escpos-realtime') return t('page.printers.directChannelEscpos');
+    return t('page.printers.directChannelNone');
+  };
+  /**
+   * The check states whether a printed job can be verified, not just sent. The
+   * advice line tells the operator the exact extra step, so "delivery only" is
+   * never mistaken for a broken program.
+   */
+  const directStatusHeadline = (verdict: DirectCheckResult): string => {
+    switch (verdict.verificationAdvice?.code) {
+      case 'VERIFIED':
+        return t('page.printers.directStatusVerified')
+          .replace('{channel}', directChannelLabel(verdict.statusChannel));
+      case 'USE_CUPS':
+        return t('page.printers.directStatusCups');
+      case 'NOT_APPLICABLE':
+        return t('page.printers.directStatusUnchecked');
+      case 'ENABLE_SNMP':
+      default:
+        return t('page.printers.directStatusNone');
+    }
+  };
+  const directAdviceText = (verdict: DirectCheckResult): string => {
+    switch (verdict.verificationAdvice?.code) {
+      case 'VERIFIED':
+        return t('page.printers.directAdviceVerified');
+      case 'ENABLE_SNMP':
+        return t('page.printers.directAdviceEnableSnmp');
+      case 'USE_CUPS':
+        return t('page.printers.directAdviceUseCups');
+      case 'NOT_APPLICABLE':
+        return t('page.printers.directAdviceNotApplicable');
+      default:
+        return '';
+    }
   };
   /**
    * A queue can be created with a PPD that is not installed on the CUPS host:
@@ -950,6 +1001,14 @@ export default function Printers() {
                     )
                     : undefined}
                 />
+                {directVerdict.verificationAdvice && (
+                  // What the check can prove: the answered status channel and
+                  // the exact step the operator needs when none answered.
+                  <Stack gap="xs">
+                    <Text weight="semibold" wrap>{directStatusHeadline(directVerdict)}</Text>
+                    <Text size="label" tone="muted" wrap>{directAdviceText(directVerdict)}</Text>
+                  </Stack>
+                )}
                 <Stack gap="xs">
                   <Text size="label" tone="muted">{t('page.printers.directEvidence')}</Text>
                   {directVerdict.evidence.map((line, index) => (

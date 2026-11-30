@@ -17,9 +17,32 @@ const DIRECT_RESULT = {
   evidence: [
     'TCP 9100 accepted a connection and received the ZPL ~HI identification',
     'ZPL identification reply: "ZTC ZD230-203dpi ZPL"',
+    'Status channel: ZPL ~HS — ZPL ~HS: ready',
   ],
   ippReachable: false,
   recommendedPath: 'DIRECT',
+  statusChannel: 'zpl-host-status',
+  statusSample: { code: 'online', message: 'ZPL ~HS: ready' },
+  verificationAdvice: {
+    code: 'VERIFIED',
+    message: "PrintOps can verify this printer's state after each job over ZPL ~HS",
+  },
+};
+
+/** Reachable on 9100, but the device answered no status query: advice, not silence. */
+const DELIVERY_ONLY_RESULT = {
+  ...DIRECT_RESULT,
+  model: undefined,
+  evidence: [
+    'TCP 9100 accepted a connection but no identification reply was received',
+    'No status channel answered',
+  ],
+  statusChannel: 'none',
+  statusSample: undefined,
+  verificationAdvice: {
+    code: 'ENABLE_SNMP',
+    message: 'Enable SNMP v2c on the printer and set snmpHost / snmpCommunity in PrintOps',
+  },
 };
 
 /** A host where nothing answers: the operator is told what to check. */
@@ -34,6 +57,11 @@ const UNREACHABLE_RESULT = {
   ],
   ippReachable: false,
   recommendedPath: 'UNREACHABLE',
+  statusChannel: 'none',
+  verificationAdvice: {
+    code: 'NOT_APPLICABLE',
+    message: 'No status channel can be checked because nothing answered',
+  },
 };
 
 const checkRequests: Array<{ url: string; body: string }> = [];
@@ -183,9 +211,27 @@ describe('Printers page: direct printing without CUPS', () => {
     // The operator can see why: the probed steps are shown as evidence.
     expect(copy).toContain(t('en', 'page.printers.directEvidence'));
     expect(copy).toContain(DIRECT_RESULT.evidence[0]);
+    // The card also states what can be verified, not just how to connect.
+    expect(copy).toContain(t('en', 'page.printers.directStatusVerified')
+      .replace('{channel}', t('en', 'page.printers.directChannelZpl')));
+    expect(copy).toContain(t('en', 'page.printers.directAdviceVerified'));
 
     expect(checkRequests).toHaveLength(1);
     expect(JSON.parse(checkRequests[0]!.body)).toEqual({ host: '192.168.10.50' });
+  });
+
+  it('states delivery-only verification and the SNMP step when no channel answered', async () => {
+    checkResult = DELIVERY_ONLY_RESULT;
+    await renderPrinters();
+
+    await runDirectCheck('192.168.10.50');
+
+    const copy = document.body.textContent ?? '';
+    expect(copy).toContain(t('en', 'page.printers.directStatusNone'));
+    expect(copy).toContain(t('en', 'page.printers.directAdviceEnableSnmp'));
+    // The channel is named explicitly, and the advice is translated, not raw API text.
+    expect(copy).toContain(t('en', 'page.printers.directChannelNone'));
+    expect(copy).not.toContain(DELIVERY_ONLY_RESULT.verificationAdvice.message);
   });
 
   it('adds the checked device through the CUPS address form with the socket:// URI prefilled', async () => {
@@ -218,6 +264,7 @@ describe('Printers page: direct printing without CUPS', () => {
     expect(copy).toContain(expectedVerdict);
     expect(copy).toContain('UNREACHABLE');
     expect(copy).toContain(UNREACHABLE_RESULT.evidence[0]);
+    expect(copy).toContain(t('en', 'page.printers.directStatusUnchecked'));
     // Nothing to add: there is no working address to hand to CUPS.
     expect([...document.body.querySelectorAll('button')]
       .some((button) => button.textContent?.trim() === t('en', 'page.printers.directUseAddress')))

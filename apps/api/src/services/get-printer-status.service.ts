@@ -16,7 +16,13 @@ export class GetPrinterStatusService {
     if (!printer) throw new NotFoundError('Printer', printerId);
 
     const adapter = this.registry.getAdapterForPrinter(printer);
-    const status = await adapter.getStatus(printer.connectionUri);
+    // Metadata gives the adapter what it needs to reach a real status channel
+    // (snmpHost/snmpCommunity, declared language, name/model).
+    const status = await adapter.getStatus(printer.connectionUri, {
+      ...printer.metadata,
+      printerName: printer.name,
+      printerCode: printer.code,
+    });
 
     await this.printers.update(printerId, { status });
     return status;

@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import { RawTcp9100Adapter } from './raw-tcp-9100.adapter.js';
+import { ZPL_HOST_STATUS_QUERY } from './raw-printer-status.js';
 
 interface Collector {
   port: number;
@@ -58,7 +59,11 @@ describe('RawTcp9100Adapter', () => {
   it('writes the rendered native payload to port 9100 and reports delivery evidence', async () => {
     const collector = await startCollector();
     try {
-      const adapter = new RawTcp9100Adapter({ connectTimeoutMs: 1_000, writeTimeoutMs: 2_000 });
+      const adapter = new RawTcp9100Adapter({
+        connectTimeoutMs: 1_000,
+        writeTimeoutMs: 2_000,
+        statusTimeoutMs: 350,
+      });
       const payload = '^XA^FO10,10^FDPrintOps^FS^XZ';
       const result = await adapter.executeCommand({
         jobId: 'job-1',
@@ -78,9 +83,17 @@ describe('RawTcp9100Adapter', () => {
         host: '127.0.0.1',
         port: collector.port,
         deviceConfirmation: 'raw-tcp-socket-delivery',
+        // The collector never answers the status query, so delivery is honest
+        // "socket only" rather than device-confirmed.
+        verification: 'socket-only',
       });
-      const received = await waitForBytes(collector, payload.length);
-      expect(received.toString('utf8')).toBe(payload);
+      const received = await waitForBytes(
+        collector,
+        payload.length + ZPL_HOST_STATUS_QUERY.byteLength,
+      );
+      // The payload is followed only by the non-printing ZPL ~HS status query.
+      expect(received.subarray(0, payload.length).toString('utf8')).toBe(payload);
+      expect(received.subarray(payload.length).equals(ZPL_HOST_STATUS_QUERY)).toBe(true);
     } finally {
       await collector.close();
     }
@@ -131,16 +144,25 @@ describe('RawTcp9100Adapter', () => {
     const collector = await startCollector();
     const port = await closedPort();
     try {
-      const adapter = new RawTcp9100Adapter({ connectTimeoutMs: 400, writeTimeoutMs: 400 });
+      const adapter = new RawTcp9100Adapter({
+        connectTimeoutMs: 400,
+        writeTimeoutMs: 400,
+        statusTimeoutMs: 350,
+      });
 
       expect(await adapter.detect(`tcp://127.0.0.1:${collector.port}`)).toBe(true);
       expect(await adapter.detect(`tcp://127.0.0.1:${port}`)).toBe(false);
 
+      // A silent device exposes no status channel: the reachability answer is
+      // still reported, but labelled `none` so it is never read as device state.
       const online = await adapter.getStatus(`tcp://127.0.0.1:${collector.port}`);
-      expect(online).toMatchObject({ code: 'online', detected: true, rawStatus: 'tcp-9100-reachable' });
+      expect(online).toMatchObject({ code: 'online', detected: true });
+      expect(online.rawStatus).toBe('none,online');
+      expect(online.message).toContain('no status channel');
 
       const offline = await adapter.getStatus(`tcp://127.0.0.1:${port}`);
-      expect(offline).toMatchObject({ code: 'offline', detected: false, rawStatus: 'tcp-9100-unreachable' });
+      expect(offline).toMatchObject({ code: 'offline', detected: false });
+      expect(offline.rawStatus).toBe('none,offline');
     } finally {
       await collector.close();
     }

@@ -33,7 +33,13 @@ export interface PrinterAdapterPort {
   readonly adapterName: string;
 
   detect(connectionUri: string): Promise<boolean>;
-  getStatus(connectionUri: string): Promise<PrinterStatus>;
+  /**
+   * `metadata` carries the printer's own metadata (SNMP hints, declared
+   * language, name/model) when the caller has it. Adapters that can use it to
+   * read a real device status channel should; it stays optional so status can
+   * still be queried from a bare URI.
+   */
+  getStatus(connectionUri: string, metadata?: Record<string, unknown>): Promise<PrinterStatus>;
   getCapabilities(connectionUri: string): Promise<PrinterCapability>;
   executeCommand(command: PrintCommand): Promise<PrinterAdapterResult>;
   printTestPage(

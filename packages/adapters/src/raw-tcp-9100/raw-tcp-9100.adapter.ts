@@ -10,16 +10,32 @@ import type {
 } from '@printerops/domain';
 import { buildTestLabel } from '../zpl/zpl.helper.js';
 import { buildTsplTestLabel } from '../tspl/tspl.helper.js';
+import {
+  queryRawPrinterStatus,
+  type RawPrinterLanguage,
+  type RawPrinterStatusResult,
+  type RawPrinterSupplies,
+} from './raw-printer-status.js';
 
 const DEFAULT_PORT = 9100;
 const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 const DEFAULT_WRITE_TIMEOUT_MS = 15_000;
+/** Budget for one status query (connect + reply window). */
+const DEFAULT_STATUS_TIMEOUT_MS = 1_500;
 
 export interface RawTcp9100AdapterOptions {
   connectTimeoutMs?: number;
   writeTimeoutMs?: number;
+  /** Budget for a status query; shortened by tests so a silent device is cheap. */
+  statusTimeoutMs?: number;
   /** Injectable socket factory; defaults to `node:net`.connect. */
   openSocket?: (host: string, port: number) => Socket;
+}
+
+/** How one delivered job is verified against the device's status channel. */
+interface DeliveryVerification {
+  language: RawPrinterLanguage;
+  snmp?: { host: string; community: string };
 }
 
 export interface RawTcpTarget {
@@ -36,12 +52,17 @@ export interface RawTcpTarget {
  * re-sent here: the native renderer encodes them (`^PQ` in ZPL, `PRINT n,1` in
  * TSPL), and repeating the buffer would print duplicate labels.
  *
- * Delivery evidence: a TCP 9100 printer exposes no job channel, so the strongest
- * proof available is "the printer accepted the connection and every byte was
- * flushed before FIN". That is reported as `deviceConfirmation:
- * raw-tcp-socket-delivery`. A connection that drops mid-write is reported as
- * `PRINT_NOT_VERIFIABLE` (something may have printed), never as a plain failure,
- * so the caller is not encouraged to reprint.
+ * Delivery evidence: the socket proves "the printer accepted the connection and
+ * every byte was flushed before FIN" (`deviceConfirmation:
+ * raw-tcp-socket-delivery`). That proves delivery, not paper. After a flushed
+ * write the adapter therefore asks the device's status channel (ZPL ~HS,
+ * ESC/POS DLE EOT, or SNMP when the printer metadata opts in) and records the
+ * outcome in `raw.verification`: `device-confirmed` when the device reported its
+ * state, `socket-only` when no channel answered, and `device-fault` (with
+ * `PRINT_NOT_VERIFIABLE`) when the device reported paper out / cover open /
+ * offline right after the write. A connection that drops mid-write is reported
+ * as `PRINT_NOT_VERIFIABLE` (something may have printed), never as a plain
+ * failure, so the caller is not encouraged to reprint.
  */
 export class RawTcp9100Adapter implements PrinterAdapterPort {
   readonly protocol = 'raw_tcp_9100';
@@ -49,11 +70,13 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
 
   private readonly connectTimeoutMs: number;
   private readonly writeTimeoutMs: number;
+  private readonly statusTimeoutMs: number;
   private readonly openSocket: (host: string, port: number) => Socket;
 
   constructor(options: RawTcp9100AdapterOptions = {}) {
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.writeTimeoutMs = options.writeTimeoutMs ?? DEFAULT_WRITE_TIMEOUT_MS;
+    this.statusTimeoutMs = options.statusTimeoutMs ?? DEFAULT_STATUS_TIMEOUT_MS;
     this.openSocket = options.openSocket ?? ((host, port) => connect({ host, port }));
   }
 
@@ -108,22 +131,50 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
     }
   }
 
-  async getStatus(connectionUri: string): Promise<PrinterStatus> {
-    const reachable = await this.detect(connectionUri);
-    let target: RawTcpTarget | undefined;
-    try {
-      target = this.parseUri(connectionUri);
-    } catch {
-      target = undefined;
+  /**
+   * Ask the device for its real state over the best channel it exposes.
+   *
+   * `metadata` carries the SNMP hints the Windows adapter uses (`snmpHost`,
+   * `snmpCommunity`, `snmpEnabled`); without them only the in-band protocol
+   * channels are tried. Never throws: an unreachable device is reported as
+   * offline, not as an exception.
+   */
+  async getStatus(
+    connectionUri: string,
+    metadata?: Record<string, unknown>,
+  ): Promise<PrinterStatus> {
+    const target = this.targetOrUndefined(connectionUri);
+    if (!target) {
+      return {
+        printerId: '',
+        code: 'unknown',
+        message: 'The printer has no parseable TCP 9100 address, so no status channel can be queried',
+        detected: false,
+        rawStatus: 'none,unknown',
+        checkedAt: new Date(),
+      };
     }
+
+    const snmp = this.snmpHint(metadata, target);
+    const status = await queryRawPrinterStatus({
+      host: target.host,
+      port: target.port,
+      language: this.statusLanguage(metadata),
+      timeoutMs: this.statusTimeoutMs,
+      ...(snmp ? { snmp } : {}),
+    });
+
+    // Compact machine-readable tokens: the channel first so operators (and the
+    // readiness policy) can tell a device-confirmed state from a socket probe.
+    const details = Object.entries(status.details ?? {}).map(([key, value]) => `${key}=${value}`);
     return {
       printerId: '',
-      code: reachable ? 'online' : 'offline',
-      message: reachable
-        ? `TCP port accepted a connection (${target ? `${target.host}:${target.port}` : 'target'})`
-        : `TCP port is unreachable (${target ? `${target.host}:${target.port}` : 'target'})`,
-      detected: reachable,
-      rawStatus: reachable ? 'tcp-9100-reachable' : 'tcp-9100-unreachable',
+      code: status.code,
+      message: status.message,
+      detected: status.channel !== 'none' || status.code === 'online',
+      rawStatus: [status.channel, status.code, ...details].join(','),
+      rawState: details.join(';') || status.channel,
+      ...this.supplyLevels(status.supplies),
       checkedAt: new Date(),
     };
   }
@@ -150,7 +201,13 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
         message: 'Nothing to send: the job has no rendered payload and no document bytes',
       };
     }
-    return this.deliver(cmd.connectionUri ?? stringField(cmd.metadata, 'connectionUri'), payload, cmd.jobId);
+    const connectionUri = cmd.connectionUri ?? stringField(cmd.metadata, 'connectionUri');
+    const target = this.targetOrUndefined(connectionUri);
+    const snmp = target ? this.snmpHint(cmd.metadata, target) : undefined;
+    return this.deliver(connectionUri, payload, cmd.jobId, {
+      language: this.commandLanguage(cmd),
+      ...(snmp ? { snmp } : {}),
+    });
   }
 
   async printTestPage(
@@ -237,6 +294,7 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
     connectionUri: string | undefined,
     payload: Buffer,
     jobId: string | undefined,
+    verify?: DeliveryVerification,
   ): Promise<PrinterAdapterResult> {
     let target: RawTcpTarget;
     try {
@@ -276,17 +334,128 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
       };
     }
 
-    return {
-      success: true,
-      jobId,
-      message: `Sent ${bytesWritten} bytes to ${target.host}:${target.port}`,
-      raw: {
+    const raw: Record<string, unknown> = {
+      host: target.host,
+      port: target.port,
+      bytesWritten,
+      deviceConfirmation: 'raw-tcp-socket-delivery',
+    };
+    const sentMessage = `Sent ${bytesWritten} bytes to ${target.host}:${target.port}`;
+    if (!verify) return { success: true, jobId, message: sentMessage, raw };
+    return this.verifyDelivery(sentMessage, raw, target, verify, jobId);
+  }
+
+  /**
+   * Post-write device verification. It never turns a delivered job into a
+   * transport failure: an unanswered status query keeps `socket-only`.
+   */
+  private async verifyDelivery(
+    sentMessage: string,
+    raw: Record<string, unknown>,
+    target: RawTcpTarget,
+    verify: DeliveryVerification,
+    jobId: string | undefined,
+  ): Promise<PrinterAdapterResult> {
+    // Polling a device whose language is unknown would spend a reply window on
+    // every job for no answer, so only ask when a channel is known to exist.
+    if (verify.language === 'unknown' && !verify.snmp) {
+      return {
+        success: true,
+        jobId,
+        message: `${sentMessage}; the printer's status channel is unknown here, so delivery is not device-confirmed`,
+        raw: { ...raw, verification: 'socket-only' },
+      };
+    }
+
+    let status: RawPrinterStatusResult;
+    try {
+      status = await queryRawPrinterStatus({
         host: target.host,
         port: target.port,
-        bytesWritten,
-        deviceConfirmation: 'raw-tcp-socket-delivery',
-      },
+        language: verify.language,
+        timeoutMs: this.statusTimeoutMs,
+        ...(verify.snmp ? { snmp: verify.snmp } : {}),
+      });
+    } catch {
+      return { success: true, jobId, message: sentMessage, raw: { ...raw, verification: 'socket-only' } };
+    }
+
+    if (status.channel === 'none') {
+      return {
+        success: true,
+        jobId,
+        message: `${sentMessage}; ${status.message}`,
+        raw: { ...raw, verification: 'socket-only', statusChannel: status.channel },
+      };
+    }
+
+    const message = `${sentMessage}; ${status.message}`;
+    const evidence: Record<string, unknown> = {
+      ...raw,
+      verification: 'device-confirmed',
+      statusChannel: status.channel,
+      statusCode: status.code,
+      ...(status.details ? { statusDetails: status.details } : {}),
     };
+
+    // A fault reported right after the write (paper out, cover open, offline)
+    // means the page very likely did not come out. Hand back
+    // PRINT_NOT_VERIFIABLE so the job becomes UNVERIFIED instead of SUCCESS and
+    // nothing auto-reprints over a label that may not exist.
+    if (status.code === 'error' || status.code === 'offline') {
+      return {
+        success: false,
+        jobId,
+        errorCode: 'PRINT_NOT_VERIFIABLE',
+        message: `${message}. The device reported a fault right after the job was sent; the page may not have printed.`,
+        raw: { ...evidence, verification: 'device-fault' },
+      };
+    }
+
+    return { success: true, jobId, message, raw: evidence };
+  }
+
+  /** SNMP target from printer metadata, mirroring the Windows adapter's rules. */
+  private snmpHint(
+    metadata: Record<string, unknown> | undefined,
+    target: RawTcpTarget,
+  ): { host: string; community: string } | undefined {
+    if (!metadata || metadata['snmpEnabled'] === false) return undefined;
+    const communityValue = metadata['snmpCommunity'];
+    const community = typeof communityValue === 'string' && communityValue.trim().length > 0
+      ? communityValue.trim()
+      : 'public';
+    const hostValue = metadata['snmpHost'];
+    const explicit = typeof hostValue === 'string' && hostValue.trim().length > 0
+      ? hostValue.trim()
+      : undefined;
+    if (explicit) return { host: explicit, community };
+    // "public" is only assumed when the printer metadata opts in; otherwise
+    // there is no SNMP hint at all and the query is skipped.
+    if (metadata['snmpEnabled'] === true) return { host: target.host, community };
+    return undefined;
+  }
+
+  private statusLanguage(metadata: Record<string, unknown> | undefined): RawPrinterLanguage {
+    return declaredLanguage(metadata) ?? 'unknown';
+  }
+
+  private commandLanguage(cmd: PrintCommand): RawPrinterLanguage {
+    return declaredLanguage(cmd.metadata) ?? languageFromMime(cmd.mimeType) ?? 'unknown';
+  }
+
+  private targetOrUndefined(connectionUri: string | undefined): RawTcpTarget | undefined {
+    if (!connectionUri) return undefined;
+    try {
+      return this.parseUri(connectionUri);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private supplyLevels(supplies: RawPrinterSupplies | undefined): { tonerLevels?: Record<string, number> } {
+    if (!supplies?.toner || Object.keys(supplies.toner).length === 0) return {};
+    return { tonerLevels: supplies.toner };
   }
 
   private connectSocket(connectionUri: string): Promise<Socket> {
@@ -370,6 +539,40 @@ function isNativePrinterLanguage(mimeType: string | undefined): boolean {
 function stringField(metadata: Record<string, unknown> | undefined, key: string): string | undefined {
   const value = metadata?.[key];
   return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
+}
+
+/**
+ * Native language explicitly declared by printer metadata (identity fields the
+ * Windows adapter also relies on). Returns undefined when nothing matches, so a
+ * caller can fall back to the payload MIME type instead of guessing.
+ */
+function declaredLanguage(metadata: Record<string, unknown> | undefined): RawPrinterLanguage | undefined {
+  const value = ['language', 'printerLanguage', 'printer_language', 'model', 'printerModel', 'printerName', 'printerCode']
+    .map((key) => metadata?.[key])
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .join(' ')
+    .toLowerCase();
+  if (!value) return undefined;
+  if (/esc\/?pos|receipt|tm-?[tlum]|epson|bixolon|rongta|citizen/.test(value)) return 'escpos';
+  if (/tspl|tsc[ -]|gprinter|xp-?\d|hprt|argox|postek/.test(value)) return 'tspl';
+  if (/zpl|zebra|zd\d|zt\d|gx\d|gk\d|godex/.test(value)) return 'zpl';
+  return undefined;
+}
+
+/** Native language carried by the rendered payload's MIME type. */
+function languageFromMime(mimeType: string | undefined): RawPrinterLanguage | undefined {
+  if (typeof mimeType !== 'string') return undefined;
+  switch (mimeType.trim().toLowerCase()) {
+    case 'application/zpl':
+    case 'application/vnd.zebra-zpl':
+      return 'zpl';
+    case 'application/tspl':
+      return 'tspl';
+    case 'application/escpos':
+      return 'escpos';
+    default:
+      return undefined;
+  }
 }
 
 function safeMessage(error: unknown): string {
