@@ -1,3 +1,64 @@
+# PrintOps App 0.1.70
+
+Published for `linux/amd64` from `23e4ce7` on 2026-11-30. App-only release
+(Web Control stays on 1.0.30). Answers "which printers do not need CUPS, and how
+do I check this one?" inside the product:
+
+- **"Print without CUPS" panel** (Printers page) — a bilingual, device-class
+  guide: direct printing works for label printers speaking ZPL (Zebra,
+  SATO/GoDEX in ZPL mode, TSC in ZPL mode) and TSPL (TSC, GPrinter, POSTEK,
+  Argox, HPRT, Xprinter) plus ESC/POS receipt printers (Epson TM, Star, Bixolon,
+  Citizen, Xprinter, Rongta); a CUPS queue is still required for PPD-driven
+  office laser/MFP devices, USB-attached printers, IPP-only devices (the IPP
+  adapter is still a stub) and any job that prints PDF/HTML.
+- **In-app check** — `POST /printers/direct-check` (`printer:read`, works on a
+  station without any CUPS adapter) probes the address and identifies the device
+  with **non-printing queries only**: ZPL `~HI` and ESC/POS `ESC @ + GS I`. It
+  reports reachability, detected language, model (when the device answers),
+  the evidence, whether 631 answers IPP, and a verdict: `DIRECT` (9100 accepted →
+  no CUPS needed), `CUPS_OR_IPP` (only IPP answered), `UNREACHABLE`. A `DIRECT`
+  verdict offers "Use this address", which opens the add form with
+  `socket://<host>:9100` and a queue name prefilled.
+- **Docs** — `docs/operations/direct-printing-without-cups.md` carries the
+  class/brand table, the current transport status, the verdict rules, API
+  examples and the physical-verification limitation (raw TCP confirms
+  `raw-tcp-socket-delivery` only; enable SNMP where device confirmation is
+  required).
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.70` | `sha256:db04a20ce855e2172d80ae1477da1e7021064a9672daffdf401f4c745beb6eed` | `sha256:13deadbfb1877883151d872c47ec0c1797e88dcc1c46686d4dcb089561cb8490` |
+
+Verified for this publish:
+
+- Build from `23e4ce7`; labels report `0.1.70`; `HEALTHCHECK` → `/health/ready`;
+  `USER printops`; `STOPSIGNAL SIGTERM`.
+- `docker buildx imagetools inspect` returns the digests above; `docker push`
+  reported `0.1.70: digest: sha256:13deadbf…` (856 B index).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.70` →
+  **PASS**: health/version, SPA/assets/deep links, owner/login, SQLite
+  persistence, runner binary, single API worker.
+- Test suites: `packages/adapters` 93 passed in `src/raw-tcp-9100` + `src/cups`
+  (8 probe cases incl. the no-printing guarantee against fake ZPL/ESC-POS/silent
+  servers), `apps/api` 37 passed in `printer-cups-server.test.ts` (6 new
+  direct-check cases: shape, port passthrough, IPv6, invalid/URI host, station
+  without CUPS, permissions), `apps/web` 874 passed (4 jsdom cases for the panel,
+  the DIRECT verdict, the prefilled address switch and the no-action verdict).
+
+Not re-run for this publish (no change in those areas): full `apps/api` suite,
+CUPS 20/20 E2E, Playwright, the Go suites and the Windows installers.
+
+Deploy:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.70
+docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+```
+
+Then: Printers → **Print without CUPS** → enter `192.168.10.192` → **Check** →
+`DIRECT` → **Use this address**.
+
+---
 # PrintOps App 0.1.69
 
 Published for `linux/amd64` from `c7c959e` on 2026-11-30. App-only release
