@@ -83,6 +83,22 @@ interface CupsScanReport {
 
 type CupsReadinessCode = 'MISSING_FILTER' | 'INSECURE_FILTER' | 'STOPPED';
 
+/** Device classes that can print directly, by the native language they speak. */
+type DirectCheckLanguage = 'zpl' | 'tspl' | 'escpos' | 'unknown';
+
+/** `POST /printers/direct-check`: what PrintOps found at one printer address. */
+interface DirectCheckResult {
+  host: string;
+  port: number;
+  reachable: boolean;
+  language: DirectCheckLanguage;
+  model?: string;
+  /** Every probe the adapter ran and what answered, in order. */
+  evidence: string[];
+  ippReachable: boolean;
+  recommendedPath: 'DIRECT' | 'CUPS' | 'CUPS_OR_IPP' | 'UNREACHABLE';
+}
+
 /** A driver (PPD) the CUPS server can install for a queue. */
 interface CupsPpd {
   name: string;
@@ -161,6 +177,7 @@ export default function Printers() {
   const [ppdFileError, setPpdFileError] = useState<string | null>(null);
   const [cupsTab, setCupsTab] = useState<'add' | 'queues' | 'connection' | null>(null);
   const [cupsMode, setCupsMode] = useState<'scan' | 'address'>('scan');
+  const [directHost, setDirectHost] = useState('');
   const cupsServer = useApiResource(fetchCupsServer, { enabled: cupsOpen });
   const cupsQueues = useApiResource(fetchCupsQueues, { enabled: cupsOpen });
   const cupsAdmin = useApiResource(fetchCupsAdmin, { enabled: cupsOpen });
@@ -240,6 +257,48 @@ export default function Printers() {
     setManualUri(candidate.deviceUri);
     setManualQueue(suggestRawTcpQueueName(candidate));
     setCupsMode('address');
+  };
+  /**
+   * Ask an address whether it can print without CUPS. This talks to the device
+   * itself (raw TCP 9100 and, failing that, port 631), so it works on a station
+   * with no CUPS configured at all.
+   */
+  const checkDirectPrinter = useApiAction(async (host: string) => {
+    return apiFetch<DirectCheckResult>('/printers/direct-check', {
+      method: 'POST',
+      body: JSON.stringify({ host: host.trim() }),
+    });
+  });
+  /**
+   * A device the check proved printable directly is added through the same
+   * address flow the raw-TCP scan hint offers: the CUPS dialog opens on the
+   * address form with the socket:// URI and a queue name prefilled.
+   */
+  const useDirectAddress = (verdict: DirectCheckResult) => {
+    useRawTcpAddress({
+      host: verdict.host,
+      deviceUri: `socket://${verdict.host}:${verdict.port}`,
+      port: verdict.port,
+    });
+    setCupsTab('add');
+    setCupsDialog('connect');
+  };
+  const directLanguageLabel = (language: DirectCheckLanguage): string => {
+    if (language === 'zpl') return t('page.printers.directLanguageZpl');
+    if (language === 'tspl') return t('page.printers.directLanguageTspl');
+    if (language === 'escpos') return t('page.printers.directLanguageEscpos');
+    return t('page.printers.directLanguageUnknown');
+  };
+  const directVerdict = checkDirectPrinter.result;
+  /** One clear recommendation line per verdict; the evidence stays below it. */
+  const directVerdictTitle = (verdict: DirectCheckResult): string => {
+    if (verdict.recommendedPath === 'DIRECT') {
+      return t('page.printers.directResultDirect').replace('{language}', directLanguageLabel(verdict.language));
+    }
+    if (verdict.recommendedPath === 'UNREACHABLE') {
+      return t('page.printers.directResultUnreachable').replace('{port}', String(verdict.port));
+    }
+    return t('page.printers.directResultIpp').replace('{port}', String(verdict.port));
   };
   /**
    * A queue can be created with a PPD that is not installed on the CUPS host:
@@ -807,6 +866,101 @@ export default function Printers() {
           </Stack>
         </Dialog>
       )}
+
+      {/* Direct printing needs no spooler, so this section stays available on a
+          station without CUPS: it explains which device classes print natively
+          and checks one address against the device itself. */}
+      <Panel
+        title={t('page.printers.directTitle')}
+        description={t('page.printers.directSubtitle')}
+        tone="subtle"
+        padding="lg"
+      >
+        <Stack gap="lg">
+          <Stack gap="sm">
+            <Text weight="semibold">{t('page.printers.directGuideDirectTitle')}</Text>
+            <Stack as="ul" gap="xs">
+              <Text as="li" wrap>{t('page.printers.directGuideZpl')}</Text>
+              <Text as="li" wrap>{t('page.printers.directGuideTspl')}</Text>
+              <Text as="li" wrap>{t('page.printers.directGuideEscpos')}</Text>
+            </Stack>
+            <Text weight="semibold">{t('page.printers.directGuideCupsTitle')}</Text>
+            <Stack as="ul" gap="xs">
+              <Text as="li" wrap>{t('page.printers.directGuideCupsPpd')}</Text>
+              <Text as="li" wrap>{t('page.printers.directGuideCupsUsb')}</Text>
+              <Text as="li" wrap>{t('page.printers.directGuideCupsIpp')}</Text>
+              <Text as="li" wrap>{t('page.printers.directGuideCupsDocuments')}</Text>
+            </Stack>
+            <Text tone="muted" wrap>{t('page.printers.directGuideNote')}</Text>
+          </Stack>
+
+          <Divider />
+
+          <Stack gap="md">
+            <Text weight="semibold">{t('page.printers.directCheckTitle')}</Text>
+            <Inline gap="sm" align="end" style={{ flexWrap: 'wrap' }}>
+              <div style={{ flex: '1 1 14rem', minWidth: 0 }}>
+                <FormField label={t('page.printers.directCheckLabel')} hint={t('page.printers.directCheckHint')}>
+                  {(control) => (
+                    <Input {...control} value={directHost} placeholder="192.168.10.50"
+                      disabled={checkDirectPrinter.pending}
+                      onChange={(event) => {
+                        checkDirectPrinter.reset();
+                        setDirectHost(event.target.value);
+                      }} />
+                  )}
+                </FormField>
+              </div>
+              <Button busy={checkDirectPrinter.pending}
+                disabled={!directHost.trim()}
+                onClick={() => void checkDirectPrinter.run(directHost)}>
+                {t('page.printers.directCheckAction')}
+              </Button>
+            </Inline>
+            {checkDirectPrinter.error != null && <ErrorState error={checkDirectPrinter.error} />}
+            {directVerdict && (
+              <Stack gap="sm">
+                <Inline gap="sm" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                  <Mono weight="semibold">{`${directVerdict.host}:${directVerdict.port}`}</Mono>
+                  <Badge tone={directVerdict.recommendedPath === 'DIRECT'
+                    ? 'success'
+                    : directVerdict.recommendedPath === 'UNREACHABLE' ? 'warning' : 'info'}>
+                    {directVerdict.recommendedPath}
+                  </Badge>
+                  <Text tone="muted">
+                    {`${t('page.printers.directLanguage')}: ${directLanguageLabel(directVerdict.language)}`}
+                  </Text>
+                  {directVerdict.model && (
+                    <Text tone="muted" wrap>{`${t('page.printers.directModel')}: ${directVerdict.model}`}</Text>
+                  )}
+                </Inline>
+                <Alert
+                  tone={directVerdict.recommendedPath === 'DIRECT'
+                    ? 'success'
+                    : directVerdict.recommendedPath === 'UNREACHABLE' ? 'warning' : 'info'}
+                  title={directVerdictTitle(directVerdict)}
+                  footer={directVerdict.recommendedPath === 'DIRECT' && runtime.data?.runtimeMode === 'linux-server'
+                    ? (
+                      <Inline gap="sm" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                        <Button variant="secondary" size="sm" onClick={() => useDirectAddress(directVerdict)}>
+                          {t('page.printers.directUseAddress')}
+                        </Button>
+                        <Text size="label" tone="muted" wrap>{t('page.printers.directUseAddressHint')}</Text>
+                      </Inline>
+                    )
+                    : undefined}
+                />
+                <Stack gap="xs">
+                  <Text size="label" tone="muted">{t('page.printers.directEvidence')}</Text>
+                  {directVerdict.evidence.map((line, index) => (
+                    <Text key={`${index}-${line}`} size="label" tone="muted" wrap>{line}</Text>
+                  ))}
+                </Stack>
+              </Stack>
+            )}
+          </Stack>
+        </Stack>
+      </Panel>
 
       {printersResource.loading && !printersResource.data ? (
         <LoadingState />

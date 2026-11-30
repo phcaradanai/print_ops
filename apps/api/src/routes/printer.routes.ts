@@ -1,12 +1,15 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { isIP } from 'node:net';
 import type { CreatePrinterService } from '../services/create-printer.service.js';
 import type { GetPrinterStatusService } from '../services/get-printer-status.service.js';
 import { evaluatePrinterReadiness, type PrinterRepositoryPort } from '@printerops/domain';
 import {
   missingCupsServerMethods,
+  probeDirectPrinter,
   type AdapterRegistry,
   type CupsPrinterAdapter,
   type CupsServerControlMethod,
+  type DirectPrinterProbeInput,
 } from '@printerops/adapters';
 import { AppError, NotFoundError, ValidationError } from '@printerops/shared';
 import {
@@ -33,6 +36,39 @@ function requestedHosts(body: { targets?: string; hosts?: string[] }): string[] 
     if (/^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(targets)) return [targets];
     throw error;
   }
+}
+
+/**
+ * Accept the address an operator pastes into the direct-printing check.
+ *
+ * The probe needs a bare host and an optional port. A pasted `host:9100` is
+ * accepted (operators copy it from printer labels and CUPS URIs), while a full
+ * device URI is rejected with instructions: probing a URI as if it were a host
+ * would report a confusing "unreachable" for a perfectly good printer.
+ */
+function requestedDirectTarget(body: { host?: unknown; port?: unknown }): DirectPrinterProbeInput {
+  const raw = typeof body.host === 'string' ? body.host.trim() : '';
+  if (!raw) {
+    throw new ValidationError('Enter the printer IP address or host name to check, such as 192.168.10.50');
+  }
+  if (raw.includes('://')) {
+    throw new ValidationError('Enter the printer IP address or host name only, without socket:// or tcp://');
+  }
+  const bracketed = /^\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?$/.exec(raw);
+  const named = /^([A-Za-z0-9][A-Za-z0-9.-]{0,252})(?::(\d{1,5}))?$/.exec(raw);
+  const bareIpv6 = isIP(raw) === 6 ? raw : undefined;
+  const host = bareIpv6 ?? bracketed?.[1] ?? named?.[1];
+  const embeddedPort = bracketed?.[2] ?? named?.[2];
+  if (!host || (bracketed !== null && isIP(host) !== 6)) {
+    throw new ValidationError('Enter the printer IP address or host name to check, such as 192.168.10.50');
+  }
+  const port = typeof body.port === 'number'
+    ? body.port
+    : embeddedPort === undefined ? undefined : Number(embeddedPort);
+  if (port !== undefined && (!Number.isInteger(port) || port < 1 || port > 65_535)) {
+    throw new ValidationError('Enter a TCP port between 1 and 65535');
+  }
+  return port === undefined ? { host } : { host, port };
 }
 
 /**
@@ -87,6 +123,11 @@ export async function printerRoutes(
     cupsSettings?: ReturnType<typeof cupsServerSettings>;
     cupsAdmin?: ReturnType<typeof cupsAdminSettings>;
     cupsProvisioning?: CupsProvisioningService;
+    /**
+     * Direct-printing probe. Defaults to the adapter implementation; injected
+     * by tests so no real socket is opened.
+     */
+    probeDirect?: typeof probeDirectPrinter;
   }
 ): Promise<void> {
   // Previously guarded only by `app.authenticate` (any logged-in user, incl.
@@ -288,6 +329,29 @@ export async function printerRoutes(
   }, async (req) => {
     if (!deps.cupsProvisioning) throw new NotFoundError('CUPS', 'local adapter');
     return deps.cupsProvisioning.scan(requestedHosts(req.body));
+  });
+
+  /**
+   * Check one printer address for direct printing without CUPS.
+   *
+   * This route deliberately needs no CUPS scheduler and no CUPS adapter: it
+   * opens a raw TCP connection to the device itself, sends the non-printing
+   * identification queries (`~HI`, `ESC @ + GS I`) and reports what answered.
+   * That keeps the answer available on a Windows station as well as on a Linux
+   * CUPS host.
+   */
+  app.post<{ Body: { host: string; port?: number } }>('/printers/direct-check', {
+    onRequest: [requirePermission('printer:read')],
+    schema: { body: {
+      type: 'object', required: ['host'], properties: {
+        host: { type: 'string', maxLength: 260 },
+        port: { type: 'integer', minimum: 1, maximum: 65_535 },
+      },
+    } },
+  }, async (req) => {
+    const target = requestedDirectTarget(req.body);
+    const probe = deps.probeDirect ?? probeDirectPrinter;
+    return probe(target);
   });
 
   const adminCredentials = async (explicit?: { user?: string; password?: string }) => {

@@ -12,6 +12,8 @@ import {
   type CupsAdminCredentialProbe,
   type CupsCommandCapture,
   type CupsCommandResult,
+  type DirectPrinterProbe,
+  type DirectPrinterProbeInput,
 } from '@printerops/adapters';
 import { printerRoutes } from '../routes/printer.routes.js';
 import { InMemoryPrinterRepository } from '../infra/repos/in-memory-printer.repo.js';
@@ -86,6 +88,10 @@ async function buildHarness(options: {
   adminPost?: ReturnType<typeof probeOk>;
   server?: string;
   logLines?: string[];
+  /** Injected direct-printing probe, so no test opens a device socket. */
+  probeDirect?: (input: DirectPrinterProbeInput) => Promise<DirectPrinterProbe>;
+  /** Build the station without any CUPS adapter, as a Windows/standalone host. */
+  noCups?: boolean;
 } = {}) {
   const logLines = options.logLines;
   const app = Fastify({
@@ -108,7 +114,7 @@ async function buildHarness(options: {
         runCapture: options.runCapture ?? reachableClient(),
         adminPost: options.adminPost ?? probeOk(),
       });
-  if (options.cups === undefined) registry.registerAdapter(adapter as CupsPrinterAdapter);
+  if (options.cups === undefined && !options.noCups) registry.registerAdapter(adapter as CupsPrinterAdapter);
   const audit = new InMemoryAuditRepository();
   const createPrinter = new CreatePrinterService(printers, new InMemoryEventBus(), audit);
   const provisioning = new CupsProvisioningService(
@@ -122,7 +128,7 @@ async function buildHarness(options: {
     registry,
     createPrinter,
     getPrinterStatus: new GetPrinterStatusService(printers, registry),
-    cups: adapter as CupsPrinterAdapter,
+    ...(options.noCups ? {} : { cups: adapter as CupsPrinterAdapter }),
     cupsSettings: options.cupsSettings === false ? undefined : cupsSettings,
     ...(options.cupsProvisioning
       ? { cupsProvisioning: options.cupsProvisioning as CupsProvisioningService }
@@ -130,6 +136,7 @@ async function buildHarness(options: {
         ? { cupsProvisioning: provisioning }
         : {}),
     ...(options.cupsAdmin ? { cupsAdmin: options.cupsAdmin as never } : {}),
+    ...(options.probeDirect ? { probeDirect: options.probeDirect } : {}),
   });
   return {
     app,
@@ -728,5 +735,102 @@ describe('POST /printers/cups-queues with an uploaded PPD', () => {
     expect(body[start - 1]).toBe(0x03);
     expect(body.subarray(start).equals(PPD)).toBe(true);
     expect(body.includes(Buffer.from('Epson_TM-L100.ppd'))).toBe(true);
+  });
+});
+
+describe('POST /printers/direct-check', () => {
+  /** Probe double: records the target and answers with a direct-print verdict. */
+  function fakeProbe(overrides: Partial<DirectPrinterProbe> = {}) {
+    const calls: DirectPrinterProbeInput[] = [];
+    const probeDirect = vi.fn(async (input: DirectPrinterProbeInput): Promise<DirectPrinterProbe> => {
+      calls.push(input);
+      return {
+        host: input.host,
+        port: input.port ?? 9100,
+        reachable: true,
+        language: 'zpl',
+        model: 'ZTC ZD230-203dpi ZPL',
+        evidence: ['TCP 9100 accepted a connection and received the ZPL ~HI identification'],
+        ippReachable: false,
+        recommendedPath: 'DIRECT',
+        ...overrides,
+      };
+    });
+    return { probeDirect, calls };
+  }
+
+  function postDirect(h: Harness, payload: Record<string, unknown>, token?: string) {
+    return h.app.inject({
+      method: 'POST',
+      url: '/printers/direct-check',
+      ...(token ? { headers: { authorization: `Bearer ${token}` } } : {}),
+      payload,
+    });
+  }
+
+  it('returns the probe verdict for a device that prints without CUPS', async () => {
+    const probe = fakeProbe();
+    const h = await buildHarness({ probeDirect: probe.probeDirect });
+
+    const response = await postDirect(h, { host: '192.168.10.50' }, h.token);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      host: '192.168.10.50',
+      port: 9100,
+      reachable: true,
+      language: 'zpl',
+      model: 'ZTC ZD230-203dpi ZPL',
+      ippReachable: false,
+      recommendedPath: 'DIRECT',
+    });
+    expect(probe.calls).toEqual([{ host: '192.168.10.50' }]);
+  });
+
+  it('passes an explicit port through and accepts a pasted host:port', async () => {
+    const probe = fakeProbe({ language: 'escpos', model: 'EPSON TM-T88V' });
+    const h = await buildHarness({ probeDirect: probe.probeDirect });
+
+    expect((await postDirect(h, { host: '192.168.10.60', port: 9200 }, h.token)).statusCode).toBe(200);
+    expect((await postDirect(h, { host: '192.168.10.61:9101' }, h.token)).statusCode).toBe(200);
+    expect(probe.calls).toEqual([
+      { host: '192.168.10.60', port: 9200 },
+      { host: '192.168.10.61', port: 9101 },
+    ]);
+  });
+
+  it('rejects an empty or URI-shaped host with the shared validation error and never probes', async () => {
+    const probe = fakeProbe();
+    const h = await buildHarness({ probeDirect: probe.probeDirect });
+
+    for (const host of ['   ', 'socket://192.168.10.50:9100', 'http://192.168.10.50']) {
+      const response = await postDirect(h, { host }, h.token);
+      expect(response.statusCode, host).toBe(400);
+      expect(response.json()).toMatchObject({ code: 'VALIDATION_ERROR' });
+    }
+    expect(probe.probeDirect).not.toHaveBeenCalled();
+  });
+
+  it('needs no CUPS scheduler or CUPS adapter', async () => {
+    const probe = fakeProbe();
+    const h = await buildHarness({ probeDirect: probe.probeDirect, noCups: true });
+
+    const response = await postDirect(h, { host: '192.168.10.50' }, h.token);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ recommendedPath: 'DIRECT' });
+    // The CUPS-only read fails on this station, which is exactly the point:
+    // the direct-printing answer must not depend on it.
+    expect((await getJson(h, '/printers/cups-server')).statusCode).toBe(404);
+  });
+
+  it('requires the printer:read permission', async () => {
+    const probe = fakeProbe();
+    const h = await buildHarness({ probeDirect: probe.probeDirect });
+    const runnerToken = h.app.jwt.sign({ sub: 'runner-1', role: 'ADMIN', kind: 'runner' });
+
+    expect((await postDirect(h, { host: '192.168.10.50' })).statusCode).toBe(401);
+    expect((await postDirect(h, { host: '192.168.10.50' }, runnerToken)).statusCode).toBe(403);
+    expect(probe.probeDirect).not.toHaveBeenCalled();
   });
 });
