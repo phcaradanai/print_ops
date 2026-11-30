@@ -364,7 +364,13 @@ export async function printerRoutes(
     }
 
     const adapter = deps.registry.getAdapterForPrinter(printer);
-    const result = await adapter.printTestPage(printer.connectionUri, printer.id);
+    // Raw transports (TCP 9100) must pick a native command language for the test
+    // page from the printer's own identity; rendered jobs never need this.
+    const result = await adapter.printTestPage(printer.connectionUri, printer.id, {
+      printerName: printer.name,
+      printerCode: printer.code,
+      metadata: printer.metadata,
+    });
     if (result.errorCode === 'PRINT_NOT_VERIFIABLE'
       && result.raw && typeof result.raw === 'object'
       && 'spoolerAccepted' in result.raw && result.raw.spoolerAccepted === true) {

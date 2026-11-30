@@ -15,6 +15,19 @@ export interface QueueEntry {
   submittedAt: Date;
 }
 
+/**
+ * Extra context for a test print.
+ *
+ * A raw transport (TCP 9100, IPP without a PPD) has to choose a native command
+ * language for the test page, and the only hints available are the printer's
+ * name/code/model. Real jobs do not need this: they arrive already rendered.
+ */
+export interface PrintTestPageContext {
+  printerName?: string;
+  printerCode?: string;
+  metadata?: Record<string, unknown>;
+}
+
 export interface PrinterAdapterPort {
   readonly protocol: string;
   readonly adapterName: string;
@@ -23,7 +36,11 @@ export interface PrinterAdapterPort {
   getStatus(connectionUri: string): Promise<PrinterStatus>;
   getCapabilities(connectionUri: string): Promise<PrinterCapability>;
   executeCommand(command: PrintCommand): Promise<PrinterAdapterResult>;
-  printTestPage(connectionUri: string, printerId: string): Promise<PrinterAdapterResult>;
+  printTestPage(
+    connectionUri: string,
+    printerId: string,
+    context?: PrintTestPageContext,
+  ): Promise<PrinterAdapterResult>;
   listQueue(connectionUri: string): Promise<QueueEntry[]>;
   cancelJob(connectionUri: string, jobId: string): Promise<PrinterAdapterResult>;
 }

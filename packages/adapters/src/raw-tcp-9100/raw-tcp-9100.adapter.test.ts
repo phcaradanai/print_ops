@@ -1,0 +1,185 @@
+import { createServer, type Server } from 'node:net';
+import { describe, expect, it } from 'vitest';
+import { RawTcp9100Adapter } from './raw-tcp-9100.adapter.js';
+
+interface Collector {
+  port: number;
+  received: () => Buffer;
+  close: () => Promise<void>;
+}
+
+/** A fake printer: accepts the TCP connection and records every byte. */
+async function startCollector(): Promise<Collector> {
+  const chunks: Buffer[] = [];
+  const server: Server = createServer((socket) => {
+    socket.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  return {
+    port,
+    received: () => Buffer.concat(chunks),
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+async function waitForBytes(collector: Collector, expected: number, timeoutMs = 2_000): Promise<Buffer> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const buffer = collector.received();
+    if (buffer.byteLength >= expected) return buffer;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`collector received ${collector.received().byteLength} of ${expected} expected bytes`);
+}
+
+async function closedPort(): Promise<number> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return port;
+}
+
+describe('RawTcp9100Adapter', () => {
+  it('parses every URI shape an operator or discovery can produce', () => {
+    const adapter = new RawTcp9100Adapter();
+
+    expect(adapter.parseUri('tcp://192.168.10.192:9100')).toEqual({ host: '192.168.10.192', port: 9100 });
+    expect(adapter.parseUri('socket://10.0.0.7:9101')).toEqual({ host: '10.0.0.7', port: 9101 });
+    expect(adapter.parseUri('raw_tcp_9100://10.0.0.7')).toEqual({ host: '10.0.0.7', port: 9100 });
+    expect(adapter.parseUri('10.0.0.7:9200')).toEqual({ host: '10.0.0.7', port: 9200 });
+    expect(adapter.parseUri('10.0.0.7')).toEqual({ host: '10.0.0.7', port: 9100 });
+    expect(() => adapter.parseUri('   ')).toThrowError(/no connection URI/i);
+  });
+
+  it('writes the rendered native payload to port 9100 and reports delivery evidence', async () => {
+    const collector = await startCollector();
+    try {
+      const adapter = new RawTcp9100Adapter({ connectTimeoutMs: 1_000, writeTimeoutMs: 2_000 });
+      const payload = '^XA^FO10,10^FDPrintOps^FS^XZ';
+      const result = await adapter.executeCommand({
+        jobId: 'job-1',
+        printerId: 'printer-1',
+        traceId: 'trace-1',
+        connectionUri: `tcp://127.0.0.1:${collector.port}`,
+        renderedPrintPayload: payload,
+        mimeType: 'application/zpl',
+        copies: 1,
+        duplex: false,
+        colorMode: 'monochrome',
+        metadata: {},
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.raw).toMatchObject({
+        host: '127.0.0.1',
+        port: collector.port,
+        deviceConfirmation: 'raw-tcp-socket-delivery',
+      });
+      const received = await waitForBytes(collector, payload.length);
+      expect(received.toString('utf8')).toBe(payload);
+    } finally {
+      await collector.close();
+    }
+  });
+
+  it('refuses a document that is not a native printer language instead of printing a PDF blob', async () => {
+    const adapter = new RawTcp9100Adapter();
+    const result = await adapter.executeCommand({
+      jobId: 'job-2',
+      printerId: 'printer-1',
+      traceId: 'trace-2',
+      connectionUri: 'tcp://127.0.0.1:9100',
+      documentBase64: Buffer.from('%PDF-1.7 ...').toString('base64'),
+      mimeType: 'application/pdf',
+      copies: 1,
+      duplex: false,
+      colorMode: 'monochrome',
+      metadata: {},
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe('PAYLOAD_MISSING');
+    expect(result.message).toMatch(/rendered payload/i);
+  });
+
+  it('reports an unreachable printer as a transport failure, not a registry error', async () => {
+    const port = await closedPort();
+    const adapter = new RawTcp9100Adapter({ connectTimeoutMs: 400, writeTimeoutMs: 400 });
+    const result = await adapter.executeCommand({
+      jobId: 'job-3',
+      printerId: 'printer-1',
+      traceId: 'trace-3',
+      connectionUri: `tcp://127.0.0.1:${port}`,
+      renderedPrintPayload: '^XA^XZ',
+      mimeType: 'application/zpl',
+      copies: 1,
+      duplex: false,
+      colorMode: 'monochrome',
+      metadata: {},
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe('PRINT_TRANSPORT_FAILED');
+    expect(result.message).toContain(`127.0.0.1:${port}`);
+  });
+
+  it('detects reachability and maps it to an online/offline status', async () => {
+    const collector = await startCollector();
+    const port = await closedPort();
+    try {
+      const adapter = new RawTcp9100Adapter({ connectTimeoutMs: 400, writeTimeoutMs: 400 });
+
+      expect(await adapter.detect(`tcp://127.0.0.1:${collector.port}`)).toBe(true);
+      expect(await adapter.detect(`tcp://127.0.0.1:${port}`)).toBe(false);
+
+      const online = await adapter.getStatus(`tcp://127.0.0.1:${collector.port}`);
+      expect(online).toMatchObject({ code: 'online', detected: true, rawStatus: 'tcp-9100-reachable' });
+
+      const offline = await adapter.getStatus(`tcp://127.0.0.1:${port}`);
+      expect(offline).toMatchObject({ code: 'offline', detected: false, rawStatus: 'tcp-9100-unreachable' });
+    } finally {
+      await collector.close();
+    }
+  });
+
+  it('sends a test page in the language the printer actually speaks', async () => {
+    const collector = await startCollector();
+    try {
+      const adapter = new RawTcp9100Adapter({ connectTimeoutMs: 1_000, writeTimeoutMs: 2_000 });
+      const uri = `tcp://127.0.0.1:${collector.port}`;
+
+      const zpl = await adapter.printTestPage(uri, 'printer-1', { printerName: 'Zebra ZD230' });
+      expect(zpl.success).toBe(true);
+      const tspl = await adapter.printTestPage(uri, 'printer-1', { printerName: 'TSC TE200' });
+      expect(tspl.success).toBe(true);
+      const escpos = await adapter.printTestPage(uri, 'printer-1', { metadata: { model: 'Epson TM-L100' } });
+      expect(escpos.success).toBe(true);
+
+      // All three pages reach the same collector; each language leaves its own
+      // marker (ZPL ^XA, ESC/POS init + cut) so a regression in the guess shows up.
+      const escPosInit = Buffer.from([0x1b, 0x40]);
+      const deadline = Date.now() + 2_000;
+      let bytes = collector.received();
+      while (Date.now() < deadline && !bytes.includes(escPosInit)) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        bytes = collector.received();
+      }
+      expect(bytes.toString('utf8')).toContain('^XA');
+      expect(bytes.includes(escPosInit)).toBe(true);
+      expect(bytes.includes(Buffer.from([0x1d, 0x56, 0x00]))).toBe(true);
+    } finally {
+      await collector.close();
+    }
+  });
+
+  it('declines cancellation: port 9100 has no job channel', async () => {
+    const adapter = new RawTcp9100Adapter();
+    const result = await adapter.cancelJob('tcp://127.0.0.1:9100', 'job-4');
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe('CANCEL_UNSUPPORTED');
+  });
+});

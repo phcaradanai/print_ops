@@ -63,7 +63,7 @@ import { RbacPermissionPolicy } from './infra/permission/rbac-permission.policy.
 import { buildApiKeyAuth, hashApiKey, apiKeyPrefix } from './infra/middleware/api-key.js';
 import { SimpleTemplateRenderer } from './infra/template/simple-template-renderer.js';
 
-import { AdapterRegistry, FakePrinterAdapter, WindowsSpoolerAdapter, CupsPrinterAdapter } from '@printerops/adapters';
+import { AdapterRegistry, FakePrinterAdapter, WindowsSpoolerAdapter, CupsPrinterAdapter, RawTcp9100Adapter } from '@printerops/adapters';
 import type { ControlCommandEnvelope, ControlOtaTransitionEvent, DeviceHeartbeatPayload } from '@printerops/domain';
 import { generateId, ValidationError } from '@printerops/shared';
 
@@ -602,6 +602,10 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
   const registry = new AdapterRegistry();
   registry.registerAdapter(new FakePrinterAdapter());
   registry.registerAdapter(new WindowsSpoolerAdapter());
+  // Direct-to-printer TCP 9100 (label/receipt printers with a network card).
+  // Discovered printers arrive with protocol `raw_tcp_9100`; without this
+  // registration every test print and job failed with "No adapter registered".
+  registry.registerAdapter(new RawTcp9100Adapter());
   const cupsSettings = process.env['PRINTOPS_RUNTIME_MODE'] === 'linux-server' ? cupsServerSettings() : undefined;
   const cupsAdmin = cupsSettings ? cupsAdminSettings() : undefined;
   const cups = cupsSettings
