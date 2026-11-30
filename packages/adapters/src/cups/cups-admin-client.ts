@@ -152,11 +152,16 @@ const DEFAULT_SOCKET = '/run/cups/cups.sock';
 const DEFAULT_CUPS_PORT = 631;
 
 /**
- * A CUPS-Add-Modify-Printer request that uploads a driver carries the PPD bytes
- * after the IPP message and labels the body with this media type instead of
- * `application/ipp`; the scheduler then installs that file as the queue's PPD.
+ * Media type a driver upload must NOT use.
+ *
+ * CUPS routes a POST by Content-Type: `application/ipp` reaches the IPP handler,
+ * anything else (including `application/vnd.cups-ppd`) is handed to the web UI,
+ * which answers HTTP 200 with an HTML page or an empty body. Uploading a PPD
+ * therefore keeps `application/ipp` and appends the driver after the IPP message
+ * — verified against CUPS 2.4: status `successful-ok` and the PPD lands in
+ * `/etc/cups/ppd/<queue>.ppd`.
  */
-const CUPS_PPD_CONTENT_TYPE = 'application/vnd.cups-ppd';
+const CUPS_WEB_UI_CONTENT_TYPE = 'application/vnd.cups-ppd';
 
 /**
  * The name CUPS keeps for an uploaded PPD: a plain file name without any
@@ -440,7 +445,7 @@ export class CupsAdminClient {
       encodeIppRequest(IPP_OPERATIONS.cupsAddModifyPrinter, attributes),
       uploaded.content,
     ]);
-    return this.sendBody('CUPS-Add-Modify-Printer', '/admin/', body, options, CUPS_PPD_CONTENT_TYPE);
+    return this.sendBody('CUPS-Add-Modify-Printer', '/admin/', body, options);
   }
 
   /** Remove a queue. Idempotent: a missing queue reports `notFound`. */
@@ -578,7 +583,10 @@ export class CupsAdminClient {
           transport: targetOf(this.transport),
           unauthorized: false,
           notFound: false,
-          message: `CUPS answered ${label} with HTTP ${response.httpStatus} but no IPP response body`,
+          message: `CUPS answered ${label} with HTTP ${response.httpStatus} but no IPP response body. `
+            + 'That answer means the request reached the CUPS web interface instead of its IPP handler '
+            + '(it happens when a request body is labelled ' + CUPS_WEB_UI_CONTENT_TYPE + ' instead of application/ipp, '
+            + 'or when the server is not the scheduler). Check that CUPS_SERVER points at the scheduler itself.',
           httpStatus: response.httpStatus,
         };
       }
