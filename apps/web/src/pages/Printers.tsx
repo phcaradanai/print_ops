@@ -67,9 +67,18 @@ interface CupsDevice {
   driverless: boolean;
 }
 
+/** A host with no IPP service that still accepts a raw TCP connection. */
+interface CupsRawTcpCandidate {
+  host: string;
+  deviceUri: string;
+  port: number;
+}
+
 interface CupsScanReport {
   devices: CupsDevice[];
   failures: Array<{ host: string; error: string }>;
+  /** Hosts a scan can only reach over raw TCP, offered as `socket://` queues. */
+  rawTcpCandidates?: CupsRawTcpCandidate[];
 }
 
 type CupsReadinessCode = 'MISSING_FILTER' | 'INSECURE_FILTER' | 'STOPPED';
@@ -111,6 +120,12 @@ function suggestQueueName(host: string): string {
   return derived.slice(0, 127);
 }
 
+/** Queue name for a raw TCP device: the transport is in the name, not a driver. */
+function suggestRawTcpQueueName(candidate: CupsRawTcpCandidate): string {
+  const host = candidate.host.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return `tcp_${host}_${candidate.port}`.slice(0, 127);
+}
+
 /** The CUPS account exists but the scheduler refuses it for queue changes. */
 function isCupsAdminRequired(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'CUPS_ADMIN_REQUIRED';
@@ -134,6 +149,7 @@ export default function Printers() {
   const [serverDraft, setServerDraft] = useState<string | null>(null);
   const [scanRange, setScanRange] = useState('');
   const [foundDevices, setFoundDevices] = useState<CupsDevice[] | null>(null);
+  const [rawTcpCandidates, setRawTcpCandidates] = useState<CupsRawTcpCandidate[]>([]);
   const [deviceDrafts, setDeviceDrafts] = useState<Record<string, string>>({});
   const [adminUser, setAdminUser] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
@@ -178,6 +194,7 @@ export default function Printers() {
       body: JSON.stringify({ targets }),
     });
     setFoundDevices(report.devices);
+    setRawTcpCandidates(report.rawTcpCandidates ?? []);
     setDeviceDrafts(Object.fromEntries(report.devices.map((device) => [device.host, suggestQueueName(device.host)])));
     return report;
   });
@@ -213,6 +230,17 @@ export default function Printers() {
     cupsQueues.refresh();
     return created;
   });
+  /**
+   * A host the scan could only reach over raw TCP is still a usable printer.
+   * Switch to the address form with the socket:// URI and a queue name already
+   * filled in, instead of leaving the operator at the "no IPP printer" message.
+   */
+  const useRawTcpAddress = (candidate: CupsRawTcpCandidate) => {
+    createManualQueue.reset();
+    setManualUri(candidate.deviceUri);
+    setManualQueue(suggestRawTcpQueueName(candidate));
+    setCupsMode('address');
+  };
   /**
    * A queue can be created with a PPD that is not installed on the CUPS host:
    * PrintOps sends the driver bytes and CUPS installs them for the queue. The
@@ -312,6 +340,7 @@ export default function Printers() {
               createCupsQueue.reset();
               saveCupsAdmin.reset();
               setFoundDevices(null);
+              setRawTcpCandidates([]);
               setAdminPassword('');
               setUploadedPpd(null);
               setPpdFileError(null);
@@ -423,8 +452,27 @@ export default function Printers() {
                         </Button>
                         <Text tone="muted" wrap>{t('page.printers.cupsFindActionHint')}</Text>
                         {scanCupsDevices.error != null && <ErrorState error={scanCupsDevices.error} />}
-                        {foundDevices && foundDevices.length === 0 && (
+                        {foundDevices && foundDevices.length === 0 && rawTcpCandidates.length === 0 && (
                           <Text tone="muted" wrap>{t('page.printers.cupsFindEmpty')}</Text>
+                        )}
+                        {foundDevices && foundDevices.length === 0 && rawTcpCandidates.length > 0 && (
+                          <RecordList>
+                            {rawTcpCandidates.map((candidate) => (
+                              <RecordCard key={candidate.host}>
+                                <RecordHeader>
+                                  <Text weight="semibold"><Mono>{candidate.host}</Mono></Text>
+                                </RecordHeader>
+                                <Text tone="muted" wrap>
+                                  {t('page.printers.cupsFindRawTcp').replace('{uri}', candidate.deviceUri)}
+                                </Text>
+                                <Inline gap="sm">
+                                  <Button variant="secondary" onClick={() => useRawTcpAddress(candidate)}>
+                                    {t('page.printers.cupsFindRawTcpAction')}
+                                  </Button>
+                                </Inline>
+                              </RecordCard>
+                            ))}
+                          </RecordList>
                         )}
                         {foundDevices && foundDevices.length > 0 && (
                           <RecordList>

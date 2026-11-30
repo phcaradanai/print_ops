@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { createServer, type Server } from 'node:net';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   IPP_TAGS,
   decodeIppResponse,
@@ -310,5 +311,86 @@ describe('CUPS provisioning', () => {
     expect(h.adminPosts.filter((post) => post.body.readUInt16BE(2) === 0x4003)).toHaveLength(0);
     expect(h.runs).toHaveLength(0);
     expect(h.created).toHaveLength(0);
+  });
+});
+
+describe('CUPS scan with a raw TCP-only device', () => {
+  const listeners: Server[] = [];
+
+  afterEach(async () => {
+    for (const listener of listeners.splice(0)) {
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
+  });
+
+  /** A local listener standing in for the raw TCP port of a label printer. */
+  async function rawTcpDevice(): Promise<number> {
+    const listener = createServer((socket) => {
+      socket.on('error', () => undefined);
+      socket.end();
+    });
+    listeners.push(listener);
+    await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve));
+    const address = listener.address();
+    if (address === null || typeof address === 'string') throw new Error('the raw TCP listener has no port');
+    return address.port;
+  }
+
+  /** Scan service whose IPP probe answers only for `ippHost`. */
+  function scanService(rawTcpPort: number, ippHost: string): CupsProvisioningService {
+    const adapter = new CupsPrinterAdapter({
+      probePrinter: async (endpoint) => {
+        if (endpoint.hostname !== ippHost) throw new Error('connect ECONNREFUSED');
+        return {
+          ok: true,
+          endpoint,
+          statusCode: 0,
+          printer: {
+            makeModel: 'EPSON L6580 Series',
+            info: 'EPSON L6580 Series',
+            state: 3,
+            acceptingJobs: true,
+            stateReasons: [],
+            uriSupported: [`ipps://${ippHost}:631/ipp/print`],
+            formats: ['image/urf'],
+          },
+        };
+      },
+      rawTcpPort,
+    });
+    const printers = new InMemoryPrinterRepository();
+    const audit = new InMemoryAuditRepository();
+    return new CupsProvisioningService(
+      adapter,
+      printers,
+      new CreatePrinterService(printers, new InMemoryEventBus(), audit),
+      audit,
+    );
+  }
+
+  it('reports a host that answers only on its raw TCP port', async () => {
+    const port = await rawTcpDevice();
+
+    const report = await scanService(port, '192.168.10.11').scan(['127.0.0.1']);
+
+    expect(report.devices).toEqual([]);
+    expect(report.rawTcpCandidates).toEqual([
+      { host: '127.0.0.1', deviceUri: `socket://127.0.0.1:${port}`, port },
+    ]);
+    // The IPP failure is still reported, so nothing about the old contract moves.
+    expect(report.failures.map((failure) => failure.host)).toEqual(['127.0.0.1']);
+  });
+
+  it('still lists IPP printers and adds the raw TCP candidate beside them', async () => {
+    const port = await rawTcpDevice();
+
+    const report = await scanService(port, '192.168.10.11').scan(['192.168.10.11', '127.0.0.1']);
+
+    expect(report.devices.map((device) => device.host)).toEqual(['192.168.10.11']);
+    expect(report.devices[0]!.uri).toBe('ipps://192.168.10.11:631/ipp/print');
+    expect(report.rawTcpCandidates).toEqual([
+      { host: '127.0.0.1', deviceUri: `socket://127.0.0.1:${port}`, port },
+    ]);
+    expect(report.failures.map((failure) => failure.host)).toEqual(['127.0.0.1']);
   });
 });

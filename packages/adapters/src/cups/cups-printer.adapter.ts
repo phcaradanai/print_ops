@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { connect as connectTcp } from 'node:net';
 import { readRenderTransformOverrides } from '@printerops/shared';
 import { applyHtmlRenderTransform, applyHtmlMarginCompensation, applyHtmlCalibration, resolveHtmlPageSettings } from '../windows/windows-spooler.adapter.js';
 import {
@@ -89,6 +90,11 @@ export interface CupsPrinterDeps {
   credentials?: CupsCredentials;
   /** Budget for one scheduler/connectivity probe; never applied to a print. */
   connectivityTimeoutMs?: number;
+  /**
+   * Raw TCP port reported as a fallback when a host answers no IPP endpoint.
+   * Defaults to 9100; tests set an ephemeral port they control.
+   */
+  rawTcpPort?: number;
 }
 
 /** A printer found on the network by asking the device itself, not CUPS. */
@@ -106,7 +112,19 @@ export type CupsDiscoveredDevice = {
   driverless: boolean;
 };
 
-export type CupsProbeResult = { host: string; device?: CupsDiscoveredDevice; error?: string };
+/**
+ * A host that answered no IPP endpoint but accepted a plain TCP connection.
+ * Raw TCP printers (ZPL/TSPL/ESC-POS label and receipt devices) do not speak
+ * IPP at all, so CUPS drives them through a `socket://` queue instead.
+ */
+export type CupsRawTcpProbe = { reachable: boolean; port: number; deviceUri: string };
+
+export type CupsProbeResult = {
+  host: string;
+  device?: CupsDiscoveredDevice;
+  error?: string;
+  rawTcp?: CupsRawTcpProbe;
+};
 
 /** One printer driver (PPD) the CUPS scheduler can install for a queue. */
 export type CupsPpd = {
@@ -145,6 +163,41 @@ function isDnsFailure(code: string | undefined): boolean {
 
 function isTransportFailure(code: string | undefined): boolean {
   return code !== undefined && TRANSPORT_FAILURE_ERRNOS.has(code);
+}
+
+/** Port a raw TCP print device listens on; CUPS reaches it over `socket://`. */
+const RAW_TCP_DEFAULT_PORT = 9100;
+
+/** Extra budget a raw-TCP hint may add to one host inside a range scan. */
+const RAW_TCP_PROBE_TIMEOUT_MS = 1_200;
+
+/**
+ * Resolve true when `host:port` accepts a plain TCP connection.
+ *
+ * Every failure (refusal, timeout, DNS) resolves false: this probe only adds a
+ * hint next to the IPP result, so it must never fail the discovery of a host.
+ */
+function probeRawTcpPort(host: string, port: number, timeoutMs: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let socket: ReturnType<typeof connectTcp> | undefined;
+    const finish = (reachable: boolean): void => {
+      if (settled) return;
+      settled = true;
+      socket?.destroy();
+      resolve(reachable);
+    };
+    try {
+      socket = connectTcp({ host: host.replace(/^\[(.+)\]$/, '$1'), port });
+    } catch {
+      resolve(false);
+      return;
+    }
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+  });
 }
 
 /**
@@ -249,6 +302,7 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
   private readonly adminPost: typeof ippPostRequest;
   private readonly probePrinter: typeof getPrinterAttributes;
   private readonly connectivityTimeoutMs: number;
+  private readonly rawTcpPort: number;
   private credentials: CupsCredentials | undefined;
   /** Short-lived driver list; a stock CUPS has thousands of PPDs. */
   private ppdCache: { expiresAt: number; entries: CupsPpd[] } | undefined;
@@ -260,6 +314,7 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
     this.adminPost = deps.adminPost ?? ippPostRequest;
     this.probePrinter = deps.probePrinter ?? getPrinterAttributes;
     this.connectivityTimeoutMs = deps.connectivityTimeoutMs ?? 8_000;
+    this.rawTcpPort = deps.rawTcpPort ?? RAW_TCP_DEFAULT_PORT;
     this.credentials = deps.credentials;
     // Prefer the structured seam. The throwing seam stays supported for the
     // existing tests, and is adapted so an injected failure still carries the
@@ -567,7 +622,24 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
       }
       lastError = failure;
     }
-    return { host: clean, error: lastError };
+    // No IPP endpoint answered. A raw TCP label/receipt printer never speaks
+    // IPP, so report the socket URI the operator can add instead of a dead end.
+    const rawTcp = await this.rawTcpHint(clean);
+    return rawTcp === undefined
+      ? { host: clean, error: lastError }
+      : { host: clean, error: lastError, rawTcp };
+  }
+
+  /**
+   * Ask the host's raw TCP port, the transport CUPS uses for `socket://`
+   * queues. This runs only after every IPP endpoint failed and its result is a
+   * hint: a refusal or timeout is omitted, never raised, so discovery of a host
+   * cannot fail because of it.
+   */
+  private async rawTcpHint(host: string): Promise<CupsRawTcpProbe | undefined> {
+    const port = this.rawTcpPort;
+    if (!(await probeRawTcpPort(host, port, RAW_TCP_PROBE_TIMEOUT_MS))) return undefined;
+    return { reachable: true, port, deviceUri: `socket://${host}:${port}` };
   }
 
   /** Probe several hosts with bounded concurrency; result order matches input. */

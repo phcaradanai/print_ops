@@ -27,9 +27,23 @@ export type CupsReadiness = {
   code?: 'MISSING_FILTER' | 'INSECURE_FILTER' | 'STOPPED';
 };
 
+/** A host with no IPP service that still accepts a raw TCP connection. */
+export type CupsRawTcpCandidate = {
+  host: string;
+  /** Device URI for the CUPS queue, e.g. `socket://192.168.10.192:9100`. */
+  deviceUri: string;
+  port: number;
+};
+
 export type CupsScanReport = {
   devices: CupsDiscoveredDevice[];
   failures: Array<{ host: string; error: string }>;
+  /**
+   * Hosts no IPP endpoint answered for, but whose raw TCP port accepts a
+   * connection. These are label/receipt printers CUPS drives over `socket://`
+   * and the dialog can offer them as a one-click switch to the address form.
+   */
+  rawTcpCandidates: CupsRawTcpCandidate[];
 };
 
 export type CupsQueueCreation = {
@@ -158,6 +172,12 @@ export class CupsProvisioningService {
       devices: results.flatMap((result) => (result.device ? [result.device] : [])),
       failures: results.flatMap((result) =>
         result.device || !result.error ? [] : [{ host: result.host, error: result.error }]),
+      // A device that answers only on its raw TCP port is still usable, so say
+      // so instead of leaving the operator with a dead end.
+      rawTcpCandidates: results.flatMap((result) =>
+        !result.device && result.rawTcp?.reachable
+          ? [{ host: result.host, deviceUri: result.rawTcp.deviceUri, port: result.rawTcp.port }]
+          : []),
     };
   }
 
