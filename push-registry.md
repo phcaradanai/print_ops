@@ -1,3 +1,94 @@
+# PrintOps App 0.1.67
+
+Published for `linux/amd64` from `90f9fe7` on 2026-11-30. App-only release
+(Web Control stays on 1.0.30). Makes a Swarm/Compose station behave under a
+supervisor, and makes a discovered network printer actually printable:
+
+- **Supervisor-safe shutdown** — `server.ts` owns SIGTERM ordering: stop
+  listening (`app.close()`), let in-flight requests finish against a live store,
+  `beginShutdown()` (503 instead of 500), `closeDatabase()`, `exit 0`, capped by
+  `PRINTOPS_SHUTDOWN_TIMEOUT_MS` (20 s). This removes the window where a replaced
+  task kept answering with a closed database (`HTTP 500 disk I/O error`,
+  `SQLite not initialised`).
+- **DB-aware health** — new unauthenticated `GET /health/ready`
+  (`/api/health/ready`) probes SQLite with `SELECT 1` and returns 503 while
+  closing/closed/broken; the image `HEALTHCHECK` targets it, so an unusable task
+  is replaced instead of staying green. Readiness degrades instead of throwing
+  and returns 503 only when the store is unusable.
+- **Resilience** — a background save failure (EIO/ENOSPC/EROFS) is recorded as
+  `lastSaveError` and no longer kills the process; `export()` moved inside the
+  write wrapper; `server.ts` logs and exits 1 when `buildApp()` cannot open the
+  store.
+- **Runner startup retry** — the Go runner no longer exits when the API is not
+  listening yet: login + registration retry with exponential backoff (1 s → 5 s)
+  for up to two minutes, retrying only transient failures (connection refused,
+  timeout, 5xx/408/429). A rejected credential still fails fast. This removes the
+  Swarm cold-start crash loop (`dev login: ... connection refused`).
+- **Raw TCP 9100 printing works** — `RawTcp9100Adapter` was never registered and
+  was a throwing stub, so a discovered `raw_tcp_9100` printer failed every test
+  print with `No adapter registered for protocol: raw_tcp_9100`. It is now
+  registered and implemented (connect/write timeouts, rendered-payload or native
+  base64 delivery, `raw-tcp-socket-delivery` evidence, `PRINT_NOT_VERIFIABLE` on
+  a mid-write drop, reachability-based status). The test page is written in the
+  printer's language (ZPL default, TSPL for TSC/Gprinter-style, ESC/POS for
+  Epson TM/receipt), and a PDF/HTML document with no rendered payload is refused
+  with `PAYLOAD_MISSING` instead of being dumped raw onto port 9100. The registry
+  normalises protocol spellings (`raw-tcp-9100` / `raw_tcp_9100` / `rawtcp` /
+  `tcp` / `socket://…`).
+- **Stack files deploy in both modes** — `docker compose` and
+  `docker stack deploy` from the same file: `replicas: 1`, node-label placement,
+  `update_config.order: stop-first`, service-level `stop_grace_period: 30s`,
+  stable aliases `printops-app`/`printops-cups`/`printops-runner`, explicit
+  `DB_MODE`/`PRINTOPS_DB_PATH`. `depends_on` uses the list form everywhere
+  (Portainer's parser rejects the mapping form), the stack network declares no
+  driver (Swarm → overlay, Compose → bridge) and fixed `container_name`s are
+  gone. New `infra/docker/docker-compose.swarm.yml` for the app+runner+cups
+  station; runbook in `docs/operations/deploy-swarm.md`.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.67` | `sha256:27e072b4ed72ad8d48e62b60056cad9c3250a979703c6c76cf5015a3889a009e` | `sha256:e7c3848ff2c2e327321fde5496a23c2553adc2ab3ddd1067a375037193664133` |
+
+Verified for this publish:
+
+- Build from `90f9fe7` with
+  `--build-arg APP_VERSION=0.1.67 --build-arg SOURCE_REVISION=90f9fe778ed0bd72b7f034e6ae1dfa92783f8839`;
+  labels report `0.1.67` / `90f9fe7`; `HEALTHCHECK` uses `/health/ready`;
+  `USER printops`, `STOPSIGNAL SIGTERM`.
+- `docker buildx imagetools inspect` returns the manifests above and `docker
+  push` reported `0.1.67: digest: sha256:e7c3848f…` (856 B index).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.67` →
+  **PASS**: health/version, SPA/assets/deep links, owner/login, SQLite
+  persistence, runner binary, single API worker.
+- Runtime checks on the built image: `/health/ready` → 200 with
+  `database.state=ready`, `schemaVersion=11`; admin login → 200; `docker stop`
+  → 0.5 s, exit code 0, logs `[server] SIGTERM received; draining` →
+  `[server] shutdown complete`; `docker compose up` of the station stack brings
+  app + cups + runner up with the runner logging one
+  `startup: API is not ready yet; retrying` line and then connecting — no
+  restart.
+- Test suites: `packages/adapters` 202 passed (7 new raw-TCP cases against a real
+  local TCP collector, 3 registry alias cases), `apps/api` 824 passed / 1 skipped
+  (includes the shutdown/`/health/ready` lifecycle suite), Go runner
+  `go test ./...` passed (startup retry + `IsRetryable` coverage),
+  `npm run test:release-verifier` 31 passed / 1 skipped.
+
+Not re-run for this publish (no change in those areas): CUPS 20/20 E2E, the
+`apps/web` unit/Playwright suites, and the Windows desktop installers — no new
+MSI/NSIS is produced by this release, so the 0.1.66 installer hashes below stay
+the reference for the desktop channel.
+
+Deploy:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.67
+docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+# or: docker service update --image registry.pg.xenex.io/printops-app:0.1.67 printops_app
+curl -s http://127.0.0.1:8081/health/ready   # 200 + database.ok=true
+```
+
+---
+
 # PrintOps App 0.1.66
 
 Published for `linux/amd64` from `3e85070` on 2026-11-27. App-only release
