@@ -1,3 +1,62 @@
+# PrintOps App 0.1.69
+
+Published for `linux/amd64` from `c7c959e` on 2026-11-30. App-only release
+(Web Control stays on 1.0.30). Removes the dead end an operator hit when typing
+a single printer address into the CUPS scan field:
+
+- **Scan recognises raw TCP 9100 printers** — the "Ip range or CIDR" search only
+  probes IPP (port 631), so a label/receipt printer that speaks ZPL/TSPL/ESC-POS
+  could only ever answer "No IPP printer answered in that range". The probe now
+  also opens a plain TCP connection to the host's 9100 port (bounded 1200 ms,
+  never turns into a probe error) and `POST /printers/cups-scan` reports
+  `rawTcpCandidates: [{ host, deviceUri, port }]` alongside the existing
+  `devices` / `failures`.
+- **One-click path from the result** — when nothing answered IPP but a host
+  accepted a connection on 9100, the dialog lists it with a "Use as TCP 9100
+  printer" button that switches to the address form with
+  `socket://<host>:9100` and a queue name (`tcp_192_168_10_192_9100`) prefilled.
+  The PPD can then be picked from the CUPS list or uploaded as a file (0.1.68).
+  The old message stays for the true-negative case. EN/TH strings added.
+- Carries 0.1.68 unchanged: PPD upload, Thai readiness strings, raw TCP 9100
+  printing, supervisor-safe shutdown and DB-aware `/health/ready`, runner
+  startup retry, dual-mode (Compose + Swarm) stack files.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.69` | `sha256:7e301110b5841db07653e6c305e7a6cb9c9323ddb57326e46be3332b29b37c46` | `sha256:6672984b015484ad0ba450b496aa6e49384b32f77ea9a4729fd52326c8734ae3` |
+
+Verified for this publish:
+
+- Build from `c7c959e` with
+  `--build-arg APP_VERSION=0.1.69 --build-arg SOURCE_REVISION=c7c959e…`; labels
+  report `0.1.69`; `HEALTHCHECK` → `/health/ready`; `USER printops`;
+  `STOPSIGNAL SIGTERM`.
+- `docker buildx imagetools inspect` returns the digests above; `docker push`
+  reported `0.1.69: digest: sha256:6672984b…` (856 B index).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.69` →
+  **PASS**: health/version, SPA/assets/deep links, owner/login, SQLite
+  persistence, runner binary, single API worker.
+- Test suites: `packages/adapters` 78 passed in `src/cups` (raw-TCP probe against
+  a real local listener, reachable and closed port), `apps/api` targeted 47
+  passed (two scan cases: raw-only host, IPP host still listed beside a raw
+  candidate), `apps/web` 870 passed (button switches mode, prefills URI/queue,
+  no re-scan).
+
+Not re-run for this publish (no change in those areas): full `apps/api` suite,
+CUPS 20/20 E2E, Playwright, the Go suites and the Windows installers.
+
+Deploy:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.69
+docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+```
+
+Then: Printers → add a CUPS printer → scan `192.168.10.192` → press
+**Use as TCP 9100 printer** (or enter `socket://192.168.10.192:9100` directly in
+the address mode) and choose/upload the PPD.
+
+---
 # PrintOps App 0.1.68
 
 Published for `linux/amd64` from `6afc97c` on 2026-11-30. App-only release
