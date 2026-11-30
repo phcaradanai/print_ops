@@ -59,7 +59,7 @@ services:
         window: 120s
 
   app:
-    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.69}
+    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.70}
     init: true
     environment:
       PRINTOPS_DEV_SEED: "${PRINTOPS_DEV_SEED:-true}"
@@ -125,7 +125,7 @@ services:
       # > PRINTOPS_SHUTDOWN_TIMEOUT_MS so SIGTERM draining can finish.
 
   runner:
-    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.69}
+    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.70}
     command: ["/usr/local/bin/printops-runner", "run"]
     healthcheck:
       disable: true
