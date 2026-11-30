@@ -1,3 +1,58 @@
+# PrintOps App 0.1.72
+
+Published for `linux/amd64` from `b331503` on 2026-11-30. App-only release
+(Web Control stays on 1.0.30). Fixes the deploy that looked like the app
+shutting itself down on Swarm:
+
+- **Station placement** — the stack required `node.labels.printops.station ==
+  true`. On a node without that label every task is unschedulable, so a
+  stop-first update stopped the running app and could not start the replacement;
+  app, cups and runner all disappeared. Placement now pins the hostname the
+  existing deployment already uses (`node.hostname == ${PRINTOPS_STATION_NODE}`
+  with `dev-master-01` as the default) and documents the label form for fleets
+  that prefer it.
+- **Healthcheck budget** — 3 s timeout with a 20 s start period could mark a task
+  unhealthy while a synchronous sql.js snapshot plus a busy runner blocked the
+  event loop, and the orchestrator then stops the task (SIGTERM, which the app
+  handles as a clean shutdown). Now 10 s timeout, 60 s start period, 6 retries,
+  and `update_config.monitor: 120s` so one slow probe cannot force a rollback.
+  `start_interval` was removed because older engines reject it in stack files.
+- **Diagnostics** — the shutdown log line now carries the uptime the signal
+  arrived at, and `/health/ready` logs a throttled reason whenever it answers
+  503, so "who stopped the task" is answerable from the app log alone.
+- No persistence semantics changed: crash durability still saves on every write
+  (a debounce was prototyped and rejected because it broke that guarantee).
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.72` | `sha256:c21d33c985b1b2d86a2f8fbf82638b6a1cb41f862c423e9ec9401dba87a57478` | `sha256:ef7363ea9d9b6328240947802104d644803caf6d4579e195e0dd0d44b0280e5d` |
+
+Verified for this publish:
+
+- Build from `b331503`; labels report `0.1.72`; `HEALTHCHECK` → `/health/ready`
+  with the widened budget.
+- `docker push` reported `0.1.72: digest: sha256:ef7363ea…` (856 B index).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.72` →
+  **PASS**.
+- `docker compose config` and `docker stack config` pass for all three stack
+  files; the placement resolves to `dev-master-01` by default and follows
+  `PRINTOPS_STATION_NODE` when set.
+- Tests: `apps/api` typecheck plus 47 DB/CUPS cases (including the
+  crash-durability test that a save-debounce prototype failed).
+
+Deploy:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.72
+# node name differs? export PRINTOPS_STATION_NODE=<node hostname>
+docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+docker service ps printops_app --no-trunc   # must be Running on the pinned node
+```
+
+If a task is still stuck, `docker service ps --no-trunc` prints the scheduling
+error (wrong node name, unschedulable label) instead of leaving it silent.
+
+---
 # PrintOps App 0.1.71
 
 Published for `linux/amd64` from `4a662c8` on 2026-11-30. App-only release
