@@ -57,59 +57,14 @@ func runRunner(ctx context.Context) error {
 	metrics := telemetry.NewMetrics()
 	client := api.NewClient(cfg.APIBaseURL)
 
-	// Auth: prefer explicit token; otherwise dev login.
-	if cfg.Token != "" {
-		client.Token = cfg.Token
-		log.Info("auth: using provided runner token (redacted)")
-	} else if cfg.BootstrapSecret != "" {
-		log.Info("auth: exchanging desktop bootstrap credential")
-		loginCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if err := client.LoginRunner(loginCtx, cfg.BootstrapSecret); err != nil {
-			cancel()
-			return fmt.Errorf("runner login: %w", err)
-		}
-		cancel()
-		log.Info("auth: runner login succeeded")
-	} else {
-		log.Info("auth: no token set; performing dev login", "email", cfg.DevEmail)
-		loginCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		if err := client.Login(loginCtx, cfg.DevEmail, cfg.DevPassword); err != nil {
-			cancel()
-			return fmt.Errorf("dev login: %w", err)
-		}
-		cancel()
-		log.Info("auth: dev login succeeded")
-	}
-
-	// Register (or re-register) the runner with the API.
-	regCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	reg, err := client.Register(regCtx, api.RegisterRequest{
-		Name:               cfg.RunnerName,
-		Hostname:           cfg.Hostname,
-		SupportedProtocols: supportedProtocols(cfg),
-		Metadata: map[string]any{
-			"os":                       cfg.OS,
-			"arch":                     cfg.Arch,
-			"version":                  cfg.Version,
-			"executor_mode":            effectiveExecutorMode(cfg),
-			"configured_executor_mode": string(cfg.ExecutorMode),
-			"jobs_enabled":             cfg.JobsEnabled,
-			"discovery_mode":           string(cfg.ResolveDiscoveryMode()),
-			"network_printer_search":   true,
-		},
-		Os:       cfg.OS,
-		Arch:     cfg.Arch,
-		Version:  cfg.Version,
-		RunnerID: cfg.RunnerID,
-	})
-	cancel()
+	reg, err := authenticateAndRegister(ctx, cfg, client, log)
 	if err != nil {
-		return fmt.Errorf("register: %w", err)
+		return err
 	}
-	runnerID := reg.ID
-	if runnerID == "" {
+	if reg.ID == "" {
 		return errors.New("register: API returned empty runner id")
 	}
+	runnerID := reg.ID
 	log = log.With("runner_id", runnerID)
 	log.Info("registered with API", "name", reg.Name, "status", reg.Status)
 
@@ -165,6 +120,117 @@ func runRunner(ctx context.Context) error {
 		"completed", jobLooper.Completed(), "failed", jobLooper.Failed(),
 		"metrics", metrics.Snapshot())
 	return nil
+}
+
+// Startup retry knobs. Variables rather than constants so tests can shrink them.
+var (
+	startupAuthInitialDelay = 1 * time.Second
+	startupAuthMaxDelay     = 5 * time.Second
+	startupAuthDeadline     = 2 * time.Minute
+)
+
+// authenticateAndRegister logs in and registers this runner, retrying while the
+// API is not ready yet.
+//
+// Swarm ignores `depends_on`, so a runner task routinely starts before its API is
+// listening — or while the API task is still opening SQLite, or draining on
+// SIGTERM (HTTP 500/503). Exiting on the first failure turned that into a crash
+// loop: noisy restarts, and a permanently dead runner whenever
+// deploy.restart_policy.max_attempts was non-zero. Only transient failures are
+// retried; a rejected credential still fails fast so a misconfiguration is not
+// hidden behind an endless retry.
+func authenticateAndRegister(
+	ctx context.Context,
+	cfg *config.Config,
+	client *api.Client,
+	log *logging.Logger,
+) (*api.RegisterResponse, error) {
+	deadline := time.Now().Add(startupAuthDeadline)
+	delay := startupAuthInitialDelay
+
+	for attempt := 1; ; attempt++ {
+		reg, err := attemptAuthenticateAndRegister(ctx, cfg, client, log)
+		if err == nil {
+			return reg, nil
+		}
+		if !api.IsRetryable(err) || time.Now().After(deadline) {
+			return nil, err
+		}
+
+		log.Warn("startup: API is not ready yet; retrying",
+			"attempt", attempt,
+			"error", err.Error(),
+			"retry_in_ms", delay.Milliseconds())
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(delay):
+		}
+		delay *= 2
+		if delay > startupAuthMaxDelay {
+			delay = startupAuthMaxDelay
+		}
+	}
+}
+
+// attemptAuthenticateAndRegister performs one login + registration attempt.
+func attemptAuthenticateAndRegister(
+	ctx context.Context,
+	cfg *config.Config,
+	client *api.Client,
+	log *logging.Logger,
+) (*api.RegisterResponse, error) {
+	// Auth: prefer explicit token; otherwise dev login.
+	if cfg.Token != "" {
+		client.Token = cfg.Token
+		log.Info("auth: using provided runner token (redacted)")
+	} else if cfg.BootstrapSecret != "" {
+		log.Info("auth: exchanging desktop bootstrap credential")
+		loginCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := client.LoginRunner(loginCtx, cfg.BootstrapSecret)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("runner login: %w", err)
+		}
+		log.Info("auth: runner login succeeded")
+	} else {
+		log.Info("auth: no token set; performing dev login", "email", cfg.DevEmail)
+		loginCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := client.Login(loginCtx, cfg.DevEmail, cfg.DevPassword)
+		cancel()
+		if err != nil {
+			return nil, fmt.Errorf("dev login: %w", err)
+		}
+		log.Info("auth: dev login succeeded")
+	}
+
+	// Register (or re-register) the runner with the API.
+	regCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	reg, err := client.Register(regCtx, api.RegisterRequest{
+		Name:               cfg.RunnerName,
+		Hostname:           cfg.Hostname,
+		SupportedProtocols: supportedProtocols(cfg),
+		Metadata: map[string]any{
+			"os":                       cfg.OS,
+			"arch":                     cfg.Arch,
+			"version":                  cfg.Version,
+			"executor_mode":            effectiveExecutorMode(cfg),
+			"configured_executor_mode": string(cfg.ExecutorMode),
+			"jobs_enabled":             cfg.JobsEnabled,
+			"discovery_mode":           string(cfg.ResolveDiscoveryMode()),
+			"network_printer_search":   true,
+		},
+		Os:       cfg.OS,
+		Arch:     cfg.Arch,
+		Version:  cfg.Version,
+		RunnerID: cfg.RunnerID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("register: %w", err)
+	}
+	return reg, nil
 }
 
 func effectiveExecutorMode(cfg *config.Config) string {

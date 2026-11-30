@@ -16,10 +16,54 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 )
+
+// HTTPError is a non-2xx API response.
+//
+// It keeps the historical "HTTP <code>: <body>" message so existing log greps
+// and the `strings.Contains(err.Error(), "HTTP 404")` checks keep working, while
+// letting callers classify the failure: retry a 503, fail fast on a 401.
+type HTTPError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, truncate(e.Body, 200))
+}
+
+// IsRetryable reports whether an error is worth retrying.
+//
+// Retryable: the API is not listening yet (connection refused), the request
+// timed out, or the API answered 5xx/408/429 — the states a Swarm task sees
+// while its API is still booting its SQLite store or draining.
+//
+// Not retryable: a rejected credential (401/403), a validation error or a
+// malformed response. Retrying those cannot help, and a supervisor restart loop
+// would only hide the misconfiguration.
+func IsRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode >= 500 ||
+			httpErr.StatusCode == http.StatusRequestTimeout ||
+			httpErr.StatusCode == http.StatusTooManyRequests
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF)
+}
 
 // Client is the PrintOps API client.
 type Client struct {
@@ -236,7 +280,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, out 
 		return resp, fmt.Errorf("read body: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		return resp, fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncate(string(raw), 200))
+		return resp, &HTTPError{StatusCode: resp.StatusCode, Body: string(raw)}
 	}
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
