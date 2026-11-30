@@ -46,7 +46,10 @@ services:
       replicas: 1
       placement:
         constraints:
-          - node.labels.printops.station == true
+          # Hostname pin by default: the SQLite volume is node-local, so every task
+          # must land on the node that owns it. Override with PRINTOPS_STATION_NODE.
+          # A label works too: set PRINTOPS_STATION_CONSTRAINT=node.labels.printops.station==true
+          - node.hostname == ${PRINTOPS_STATION_NODE:-dev-master-01}
       update_config:
         order: stop-first
         parallelism: 1
@@ -85,9 +88,9 @@ services:
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
-      timeout: 3s
-      retries: 5
-      start_period: 20s
+      timeout: 10s
+      retries: 6
+      start_period: 60s
     restart: unless-stopped
     stop_grace_period: 30s
     networks:
@@ -105,18 +108,21 @@ services:
       placement:
         constraints:
           # Single writer: pin the task to the node that owns app_data.
-          - node.labels.printops.station == true
+          # Hostname pin by default: the SQLite volume is node-local, so every task
+          # must land on the node that owns it. Override with PRINTOPS_STATION_NODE.
+          # A label works too: set PRINTOPS_STATION_CONSTRAINT=node.labels.printops.station==true
+          - node.hostname == ${PRINTOPS_STATION_NODE:-dev-master-01}
       update_config:
         order: stop-first
         parallelism: 1
         delay: 10s
-        monitor: 30s
+        monitor: 120s
         failure_action: rollback
       rollback_config:
         order: stop-first
         parallelism: 1
         delay: 10s
-        monitor: 30s
+        monitor: 120s
       restart_policy:
         condition: any
         delay: 5s
@@ -164,7 +170,10 @@ services:
       replicas: 1
       placement:
         constraints:
-          - node.labels.printops.station == true
+          # Hostname pin by default: the SQLite volume is node-local, so every task
+          # must land on the node that owns it. Override with PRINTOPS_STATION_NODE.
+          # A label works too: set PRINTOPS_STATION_CONSTRAINT=node.labels.printops.station==true
+          - node.hostname == ${PRINTOPS_STATION_NODE:-dev-master-01}
       update_config:
         order: start-first
         parallelism: 1

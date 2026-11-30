@@ -1459,9 +1459,17 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
   // staying "healthy" while every database request returns 500. It also reports
   // 503 as soon as graceful shutdown starts, which is the signal Swarm needs to
   // stop routing to this task.
+  // A failing readiness probe makes the orchestrator stop the task, so record
+  // *why* it answered 503 (throttled) instead of leaving the log silent.
+  let lastUnreadyLogAt = 0;
   const readiness = async (_req: FastifyRequest, reply: FastifyReply) => {
     const database = probeDatabase();
     const ready = !useSqlite || database.ok;
+    if (!ready && Date.now() - lastUnreadyLogAt > 30_000) {
+      lastUnreadyLogAt = Date.now();
+      // eslint-disable-next-line no-console
+      console.warn(`[health] /health/ready 503: database ${database.state}${database.error ? ` (${database.error})` : ''}`);
+    }
     return reply
       .status(ready ? 200 : 503)
       .header('Cache-Control', 'no-store')

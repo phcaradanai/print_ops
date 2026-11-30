@@ -30,8 +30,13 @@ async function shutdown(app: App, reason: string, exitCode = 0): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
 
+  // Name what was running when the signal arrived: a supervisor restart loop
+  // looks like "the app shuts itself down" unless the log carries the uptime and
+  // whether requests were still being served.
   // eslint-disable-next-line no-console
-  console.log(`[server] ${reason} received; draining (timeout ${SHUTDOWN_TIMEOUT_MS}ms)`);
+  console.log(
+    `[server] ${reason} received after ${Math.round(process.uptime())}s uptime; draining (timeout ${SHUTDOWN_TIMEOUT_MS}ms)`,
+  );
   const forceExit = setTimeout(() => {
     // eslint-disable-next-line no-console
     console.error('[server] graceful shutdown timed out; exiting before the supervisor kills the task');

@@ -67,6 +67,9 @@ EXPOSE 3001
 # and returns 503 during graceful shutdown, which is what makes Docker/Swarm
 # replace a broken or draining task instead of routing requests to it.
 STOPSIGNAL SIGTERM
-HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \
+# timeout 10s: a synchronous sql.js snapshot on a slow volume can block the
+# event loop several seconds; a 3 s budget made the task look dead and Swarm
+# restarted it in a loop.
+HEALTHCHECK --interval=10s --timeout=10s --start-period=60s --start-interval=5s --retries=6 \
     CMD node -e "fetch('http://127.0.0.1:3001/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["node", "dist/server.js"]
