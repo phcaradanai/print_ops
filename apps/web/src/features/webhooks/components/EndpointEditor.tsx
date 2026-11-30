@@ -29,6 +29,7 @@ function localizedError(t: (key: string) => string, value?: string): string | un
 export function EndpointEditor({ controller }: { controller: WebhookWorkspaceController }) {
   const {
     t,
+    permissions,
     form,
     updateForm,
     errors,
@@ -41,6 +42,12 @@ export function EndpointEditor({ controller }: { controller: WebhookWorkspaceCon
     testCallback,
   } = controller;
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Saving an existing endpoint is PUT (webhook:update); creating is POST
+  // (webhook:create). Testing an already-saved endpoint is webhook:test.
+  const canSave = editingId ? permissions.canUpdate : permissions.canCreate;
+  const canTest = permissions.canTest;
+  const permissionHint = t('permission.disabledHint');
 
   const selectedPolicy = useMemo(
     () => policies.find((policy) => policy.id === form.routePolicyId),
@@ -340,23 +347,48 @@ export function EndpointEditor({ controller }: { controller: WebhookWorkspaceCon
 
       <div className="webhook-editor-actions" role="group" aria-label={t('page.webhooks.editorCreateTitle')}>
         <Button variant="ghost" onClick={closeEditor}>{t('common.cancel')}</Button>
-        <Button variant="secondary" busy={busy} onClick={() => saveEndpoint(false)}>
+        <Button
+          variant="secondary"
+          busy={busy}
+          onClick={() => saveEndpoint(false)}
+          disabled={!canSave}
+          title={canSave ? undefined : permissionHint}
+          aria-describedby={canSave ? undefined : 'webhook-save-permission'}
+        >
           {t('page.webhooks.saveDraft')}
         </Button>
         <Stack gap="xs" className="webhook-test-action">
           <Button
             variant="secondary"
-            disabled={!editingId || busy}
+            disabled={!editingId || busy || !canTest}
             onClick={() => testCallback()}
+            title={canTest ? undefined : permissionHint}
           >
             <ActionIcon name="play" /> {t('page.webhooks.testSavedEndpoint')}
           </Button>
           {!editingId && <Text size="label" tone="muted">{t('page.webhooks.unsavedTestHelp')}</Text>}
+          {!canTest && (
+            <Text size="label" tone="muted" id="webhook-test-permission">
+              {t('permission.readOnlyTitle')} — {permissionHint}
+            </Text>
+          )}
         </Stack>
-        <Button busy={busy} onClick={() => saveEndpoint(true)}>
+        <Button
+          busy={busy}
+          onClick={() => saveEndpoint(true)}
+          disabled={!canSave}
+          title={canSave ? undefined : permissionHint}
+          aria-describedby={canSave ? undefined : 'webhook-save-permission'}
+        >
           {editingId ? t('page.webhooks.saveEndpoint') : t('page.webhooks.createEndpoint')}
         </Button>
       </div>
+
+      {!canSave && (
+        <Text as="p" id="webhook-save-permission" role="note" size="label" tone="muted">
+          {t('permission.readOnlyTitle')} — {permissionHint}
+        </Text>
+      )}
     </Stack>
   );
 }

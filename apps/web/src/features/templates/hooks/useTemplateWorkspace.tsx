@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useRef, useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { apiFetch } from '../../../api/client.js';
 import { ApiError, errorMessage } from '../../../api/errors.js';
+import { useHasPermission } from '../../../api/session.js';
 import { useLocale } from '../../../i18n/index.js';
 import { useApiResource } from '../../../hooks/useApiResource.js';
 import { exportJsonFile } from '../../../tauri.js';
@@ -8,6 +9,7 @@ import type {
   Template, PaperProfileOption, PreviewResponse, SampleMode, 
   TemplateExportFile, TemplateExportEntry 
 } from '../model/types.js';
+import { TEMPLATE_PERMISSIONS } from '../permissions.js';
 import { buildSample, localPreview, ENGINES } from './helpers.js';
 
 const WS_PATH_KEY = 'printops-workspace-path';
@@ -28,7 +30,23 @@ export function classifyTemplateDeleteFailure(err: unknown): 'bound' | 'forbidde
   return 'generic';
 }
 
+/**
+ * Which Templates controls the signed-in role may use, resolved from the same
+ * `ROLE_PERMISSIONS` table the API guards with. `canImport` needs both the
+ * create and the update route (see `../permissions.ts`). Read-only surfaces —
+ * search, filters, pagination, server/local preview, export — are deliberately
+ * absent: they only read.
+ */
+export interface TemplatePermissions {
+  canCreate: boolean;
+  canUpdate: boolean;
+  canPublish: boolean;
+  canDelete: boolean;
+  canImport: boolean;
+}
+
 interface TemplateWorkspaceState {
+  permissions: TemplatePermissions;
   templates: Template[];
   profiles: PaperProfileOption[];
   templatesResource: ReturnType<typeof useApiResource<Template[]>>;
@@ -100,6 +118,20 @@ export function useTemplateWorkspace() {
 
 export function TemplateWorkspaceProvider({ children }: { children: ReactNode }) {
   const { t } = useLocale();
+  const canCreate = useHasPermission(TEMPLATE_PERMISSIONS.create);
+  const canUpdate = useHasPermission(TEMPLATE_PERMISSIONS.update);
+  const canPublish = useHasPermission(TEMPLATE_PERMISSIONS.publish);
+  const canDelete = useHasPermission(TEMPLATE_PERMISSIONS.delete);
+  const permissions = useMemo<TemplatePermissions>(
+    () => ({
+      canCreate,
+      canUpdate,
+      canPublish,
+      canDelete,
+      canImport: canCreate && canUpdate,
+    }),
+    [canCreate, canUpdate, canPublish, canDelete],
+  );
   const [form, setForm] = useState({ ...EMPTY_FORM });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -231,6 +263,12 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
   }, [formDirty, selectedId, templates, renderServerPreview, form, formProfile, t]);
 
   const submit = useCallback(async () => {
+    // UI is an early warning only: the API still enforces this. Refusing here
+    // keeps a blocked Save from producing an avoidable 403 banner.
+    if (!(editingId ? canUpdate : canCreate)) {
+      setMessage({ tone: 'error', text: t('permission.disabledHint') });
+      return;
+    }
     if (!form.templateCode.trim() || !form.name.trim()) {
       setMessage({ tone: 'error', text: t('page.templates.requiredFields') });
       return;
@@ -255,7 +293,7 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
     } finally {
       setBusy(false);
     }
-  }, [form, editingId, load, t]);
+  }, [canCreate, canUpdate, form, editingId, load, t]);
 
   const startEdit = useCallback((tpl: Template) => {
     previewRequestIdRef.current += 1;
@@ -308,6 +346,10 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
   }, [formDirty, closeWorkspace]);
 
   const duplicate = useCallback(async (tpl: Template) => {
+    if (!canCreate) {
+      setMessage({ tone: 'error', text: t('permission.disabledHint') });
+      return;
+    }
     try {
       await apiFetch('/v1/templates', {
         method: 'POST',
@@ -324,9 +366,13 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
     } catch (err: unknown) {
       setMessage({ tone: 'error', text: `${t('page.templates.actionFailed')} ${errorMessage(err)}` });
     }
-  }, [load, t]);
+  }, [canCreate, load, t]);
 
   const publish = useCallback(async (id: string) => {
+    if (!canPublish) {
+      setMessage({ tone: 'error', text: t('permission.disabledHint') });
+      return;
+    }
     try {
       await apiFetch(`/v1/templates/${id}/publish`, { method: 'POST' });
       setMessage({ tone: 'ok', text: t('page.templates.publishedOk') });
@@ -334,11 +380,16 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
     } catch (err: unknown) {
       setMessage({ tone: 'error', text: `${t('page.templates.actionFailed')} ${errorMessage(err)}` });
     }
-  }, [load, t]);
+  }, [canPublish, load, t]);
 
   const confirmDelete = useCallback(async () => {
     const target = pendingDelete;
     if (!target) return;
+    if (!canDelete) {
+      setPendingDelete(null);
+      setMessage({ tone: 'error', text: t('page.templates.deleteForbidden') });
+      return;
+    }
     setPendingDelete(null);
     try {
       await apiFetch(`/v1/templates/${target.id}`, { method: 'DELETE' });
@@ -364,7 +415,7 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
           : t('page.templates.actionFailed');
       setMessage({ tone: 'error', text });
     }
-  }, [pendingDelete, selectedId, editingId, load, t]);
+  }, [pendingDelete, selectedId, editingId, canDelete, load, t]);
 
   const exportTemplates = useCallback(async () => {
     const rows = templates;
@@ -404,6 +455,12 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
   }, [templates, profiles, t]);
 
   const importTemplates = useCallback(async (file: File) => {
+    // Import creates missing codes (POST) and overwrites existing ones (PUT),
+    // so it needs both routes' permissions; see ../permissions.ts.
+    if (!permissions.canImport) {
+      setMessage({ tone: 'error', text: t('permission.disabledHint') });
+      return;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(await file.text());
@@ -469,9 +526,10 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
       text: firstFailure ? `${summary} — ${firstFailure}` : summary,
     });
     load();
-  }, [profiles, templates, load, t]);
+  }, [permissions.canImport, profiles, templates, load, t]);
 
   const value = {
+    permissions,
     templates, profiles, templatesResource, profilesResource, load,
     message, setMessage, busy,
     workspaceOpen, setWorkspaceOpen, editingId, setEditingId, selectedId, setSelectedId,

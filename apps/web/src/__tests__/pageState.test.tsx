@@ -68,8 +68,13 @@ describe('ErrorState', () => {
 
   it('renders a retry affordance only when the caller can retry', () => {
     const err = new ApiError({ status: 500, path: '/printers', message: 'boom' });
-    expect(render(<ErrorState error={err} onRetry={() => {}} />)).toContain(t('th', 'error.retry'));
-    expect(render(<ErrorState error={err} />)).not.toContain(t('th', 'error.retry'));
+    const withRetry = render(<ErrorState error={err} onRetry={() => {}} />);
+    expect(withRetry).toContain(t('th', 'error.retry'));
+    expect(withRetry).toContain('state-panel-actions');
+    // The explanation below may mention trying again in prose; the affordance is
+    // the action row, so assert on that rather than on the word itself.
+    const withoutRetry = render(<ErrorState error={err} />);
+    expect(withoutRetry).not.toContain('state-panel-actions');
   });
 
   it('still shows something for a plain Error with no ApiError metadata', () => {

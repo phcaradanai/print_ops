@@ -15,6 +15,7 @@ import { sanitizePreviewHtml } from '../../lib/previewHtml.js';
 export function TemplateWorkspaceInner() {
   const { t } = useLocale();
   const {
+    permissions,
     workspaceOpen, busy, message, setMessage, templatesResource, profilesResource,
     search, setSearch, exportTemplates, importTemplates, newTemplate, requestCloseWorkspace,
     editingId, form, confirmDiscard, setConfirmDiscard, closeWorkspace, pendingDelete, setPendingDelete,
@@ -23,6 +24,13 @@ export function TemplateWorkspaceInner() {
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
+  // One localized sentence, reused as the title/aria reason on every blocked
+  // control. The permission token itself never reaches the screen.
+  const permissionHint = t('permission.disabledHint');
+  const readOnlyForRole = !permissions.canCreate
+    && !permissions.canUpdate
+    && !permissions.canPublish
+    && !permissions.canDelete;
 
 
   return (
@@ -53,10 +61,16 @@ export function TemplateWorkspaceInner() {
               onClick={() => importInputRef.current?.click()}
               busy={busy}
               busyLabel={t('page.templates.importing')}
+              disabled={!permissions.canImport}
+              title={permissions.canImport ? undefined : permissionHint}
             >
               <TransferIcon action="import" /> {t('page.templates.importBtn')}
             </Button>
-            <Button onClick={newTemplate}>
+            <Button
+              onClick={newTemplate}
+              disabled={!permissions.canCreate}
+              title={permissions.canCreate ? undefined : permissionHint}
+            >
               <TemplateIcon name="plus" /> {t('page.templates.newTemplate')}
             </Button>
             <Freshness
@@ -76,6 +90,15 @@ export function TemplateWorkspaceInner() {
         )
       }
     >
+      {readOnlyForRole && !workspaceOpen && (
+        // The page has room here and a read-only viewer needs the reason up
+        // front, not only in a tooltip on a disabled button. The editor states
+        // it inline beside its own Save instead.
+        <Text as="p" role="note" size="label" tone="muted">
+          {t('permission.readOnlyTitle')} — {permissionHint}
+        </Text>
+      )}
+
       {message && (
         <Alert
           tone={message.tone === 'ok' ? 'success' : 'error'}
@@ -140,7 +163,12 @@ export function TemplateWorkspaceInner() {
             <Button variant="secondary" onClick={() => setPendingDelete(null)}>
               {t('common.cancel')}
             </Button>
-            <Button variant="danger" onClick={() => confirmDelete()}>
+            <Button
+              variant="danger"
+              onClick={() => confirmDelete()}
+              disabled={!permissions.canDelete}
+              title={permissions.canDelete ? undefined : permissionHint}
+            >
               {t('common.delete')}
             </Button>
           </Inline>

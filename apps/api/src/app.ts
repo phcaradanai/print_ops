@@ -1492,7 +1492,7 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
       runnerBootstrapSecret: process.env['PRINTOPS_RUNNER_BOOTSTRAP_SECRET'],
     });
     await printerRoutes(api, { printers: printerRepo, createPrinter, getPrinterStatus, registry, cups, cupsSettings, cupsAdmin, cupsProvisioning });
-    await jobRoutes(api, { jobs: jobRepo, traces: traceRepo, createJob, executeJob, reprintJob, jobPreview });
+    await jobRoutes(api, { jobs: jobRepo, traces: traceRepo, createJob, executeJob, reprintJob, cancelJob, jobPreview });
     await runnerRoutes(api, { runners: runnerRepo, jobs: jobRepo, registerRunner, runnerHeartbeat, runnerLifecycle });
     await auditRoutes(api, { audit: auditRepo });
     await exportRoutes(api, { exportJobs, audit: auditRepo, printers: printerRepo, exporter });

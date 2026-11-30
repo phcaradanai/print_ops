@@ -20,9 +20,14 @@ const VARIABLES: { token: string; labelKey: string }[] = [
 export function TemplateEditor() {
   const { t } = useLocale();
   const {
-    form, updateEditorForm, profiles, editingId, busy,
+    permissions, form, updateEditorForm, profiles, editingId, busy,
     showLocalPreview, submit, requestCloseWorkspace
   } = useTemplateWorkspace();
+
+  // Saving an existing template is PUT (template:update); creating is POST
+  // (template:create). Read-only preview stays available either way.
+  const canSave = editingId ? permissions.canUpdate : permissions.canCreate;
+  const permissionHint = t('permission.disabledHint');
 
   const formRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLTextAreaElement | null>(null);
@@ -198,6 +203,9 @@ export function TemplateEditor() {
               onClick={() => submit()}
               busy={busy}
               busyLabel={t('page.templates.saving')}
+              disabled={!canSave}
+              title={canSave ? undefined : permissionHint}
+              aria-describedby={canSave ? undefined : 'template-save-permission'}
             >
               <TemplateIcon name="save" />{' '}
               {editingId ? t('page.templates.saveBtn') : t('page.templates.createTemplate')}
@@ -207,6 +215,12 @@ export function TemplateEditor() {
             </Button>
           </Inline>
         </Toolbar>
+
+        {!canSave && (
+          <Text as="p" id="template-save-permission" role="note" size="label" tone="muted">
+            {t('permission.readOnlyTitle')} — {permissionHint}
+          </Text>
+        )}
       </Stack>
     </Card>
   );

@@ -43,7 +43,7 @@ export function getErrorAdvice(errorCode?: string): ErrorAdvice | null {
       actionStepKey: 'errorAdvice.paper.action',
     };
   }
-  if (code.includes('UNVERIFIED') || code.includes('AMBIGUOUS')) {
+  if (code.includes('UNVERIFIED') || code.includes('AMBIGUOUS') || code.includes('VERIFIABLE')) {
     return {
       titleKey: 'errorAdvice.unverified.title',
       adviceKey: 'errorAdvice.unverified.advice',

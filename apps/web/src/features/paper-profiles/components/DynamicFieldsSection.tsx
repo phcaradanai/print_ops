@@ -1,11 +1,10 @@
 import type { RefObject } from 'react';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
-import { Alert, IconButton } from '../../../components/ui/index.js';
+import { IconButton } from '../../../components/ui/index.js';
 import { Section } from './editorPrimitives.js';
 import { FieldCard } from './FieldCard.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
-import { formatValidationIssue, validateDynamicFieldDiagnostics } from '../model/validation.js';
 
 export function DynamicFieldsSection({ editor, t, anchorRef, onNotice }: {
   editor: PaperProfileEditor;
@@ -14,7 +13,6 @@ export function DynamicFieldsSection({ editor, t, anchorRef, onNotice }: {
   onNotice: (message: string) => void;
 }) {
   const fields = editor.ux.dynamicFields;
-  const diagnostics = validateDynamicFieldDiagnostics(editor.form, fields);
   const add = () => {
     editor.addField();
     onNotice(t('page.paperProfiles.addedFieldNote'));
@@ -37,9 +35,8 @@ export function DynamicFieldsSection({ editor, t, anchorRef, onNotice }: {
           </div>
         )}
         <p className="pp-preview-only-hint">{t('page.paperProfiles.previewOnlyHint')}</p>
-        {diagnostics.errors.map((issue) => (
-          <Alert key={issue.field} tone="error">{formatValidationIssue(t, issue)}</Alert>
-        ))}
+        {/* Each card states its own blocking reason, next to the field it is
+            about, instead of listing them all away from the offending field. */}
         <div className="pp-field-list">
           {fields.map((field) => <FieldCard key={field.id} field={field} editor={editor} t={t} />)}
         </div>

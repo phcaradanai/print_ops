@@ -48,6 +48,9 @@ async function openTemplates(page: Page, onDelete: () => void) {
 
   await installHarness(page, {
     locale: 'en',
+    // template:delete is an OWNER permission; ADMIN is correctly refused by the
+    // new permission-aware control, so this flow has to run as OWNER.
+    role: 'OWNER',
     api: async (url, route, method) => {
       const path = url.pathname.replace(/^\/api/, '');
       if (path === '/v1/templates' && method === 'GET') {

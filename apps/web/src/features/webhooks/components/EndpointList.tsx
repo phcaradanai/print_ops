@@ -52,6 +52,7 @@ export function EndpointList({
   const { locale } = useLocale();
   const {
     t,
+    permissions,
     search,
     setSearch,
     statusFilter,
@@ -80,6 +81,10 @@ export function EndpointList({
 
   const distinctLabel = (key: string, endpoint: Endpoint) =>
     `${t(key)} ${endpoint.endpointCode}`;
+  // RowActionMenuItem has no reason slot, so a blocked item carries the short
+  // localized reason in its own label — never the permission token.
+  const blockedSuffix = (allowed: boolean) => allowed ? '' : ` — ${t('permission.readOnlyTitle')}`;
+  const permissionHint = t('permission.disabledHint');
 
   const rowActions = (endpoint: Endpoint, menuLabel?: string) => (
     <Inline gap="xs" className="webhook-row-actions">
@@ -102,8 +107,9 @@ export function EndpointList({
           },
           {
             id: 'test',
-            label: distinctLabel('page.webhooks.testCallbackTitle', endpoint),
+            label: distinctLabel('page.webhooks.testCallbackTitle', endpoint) + blockedSuffix(permissions.canTest),
             icon: <ActionIcon name="play" />,
+            disabled: !permissions.canTest,
             onSelect: () => void testCallback(endpoint),
           },
           {
@@ -111,15 +117,17 @@ export function EndpointList({
             label: distinctLabel(
               endpoint.enabled ? 'page.webhooks.setDraftTitle' : 'page.webhooks.enableTitle',
               endpoint,
-            ),
+            ) + blockedSuffix(permissions.canUpdate),
             icon: <ActionIcon name={endpoint.enabled ? 'pause' : 'check'} />,
+            disabled: !permissions.canUpdate,
             onSelect: () => void toggleEndpoint(endpoint),
           },
           {
             id: 'delete',
-            label: distinctLabel('page.webhooks.deleteTitle', endpoint),
+            label: distinctLabel('page.webhooks.deleteTitle', endpoint) + blockedSuffix(permissions.canUpdate),
             icon: <ActionIcon name="delete" />,
             danger: true,
+            disabled: !permissions.canUpdate,
             onSelect: () => setPendingDelete(endpoint),
           },
         ]}
@@ -141,7 +149,12 @@ export function EndpointList({
         ariaLabel={t('page.webhooks.resourceToolbar')}
         actions={
           <Inline gap="sm" className="webhook-toolbar-actions">
-            <Button variant="secondary" onClick={onImportRequested}>
+            <Button
+              variant="secondary"
+              onClick={onImportRequested}
+              disabled={!permissions.canImport}
+              title={permissions.canImport ? undefined : permissionHint}
+            >
               <TransferIcon action="import" /> {t('page.webhooks.import')}
             </Button>
             <Button variant="secondary" onClick={() => exportEndpoints('all')}>
@@ -188,7 +201,12 @@ export function EndpointList({
             <Button variant="ghost" onClick={() => setSelectedIds([])}>
               {t('page.webhooks.clearSelection')}
             </Button>
-            <Button variant="danger" onClick={() => setBatchDeleteOpen(true)}>
+            <Button
+              variant="danger"
+              onClick={() => setBatchDeleteOpen(true)}
+              disabled={!permissions.canUpdate}
+              title={permissions.canUpdate ? undefined : permissionHint}
+            >
               <ActionIcon name="delete" /> {t('page.webhooks.deleteSelected')}
             </Button>
           </Inline>
@@ -252,6 +270,8 @@ export function EndpointList({
                       onLabel={t('page.webhooks.statusEnabled')}
                       offLabel={t('page.webhooks.statusDraft')}
                       checked={endpoint.enabled}
+                      disabled={!permissions.canUpdate}
+                      title={permissions.canUpdate ? undefined : permissionHint}
                       onChange={() => void toggleEndpoint(endpoint)}
                     />
                   </DataCell>
@@ -298,6 +318,8 @@ export function EndpointList({
                   onLabel={t('page.webhooks.statusEnabled')}
                   offLabel={t('page.webhooks.statusDraft')}
                   checked={endpoint.enabled}
+                  disabled={!permissions.canUpdate}
+                  title={permissions.canUpdate ? undefined : permissionHint}
                   onChange={() => void toggleEndpoint(endpoint)}
                 />
               </RecordHeader>

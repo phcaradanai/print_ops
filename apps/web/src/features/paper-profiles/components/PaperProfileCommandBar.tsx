@@ -48,7 +48,13 @@ export function PaperProfileCommandBar({ editor, persistence, popups, t, scrollT
           <span>{statusText}</span>
           {saveStatus === 'error' && (
             <SharedIconButton variant="ghost" size="sm" className="pp-command-status__dismiss"
-              label={t('common.cancel')} onClick={editor.dismissSaveError}>
+              label={t('common.cancel')}
+              onClick={() => {
+                // Dismissing the summary also drops the field highlights it
+                // explains, so the form goes back to a neutral state.
+                editor.dismissSaveError();
+                persistence.clearSaveValidation();
+              }}>
               <PaperProfileIcon name="close" />
             </SharedIconButton>
           )}

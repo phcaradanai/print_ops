@@ -74,6 +74,7 @@ function controllerFor(
   };
   return {
     t: (key: string) => labels[key] ?? key,
+    permissions: { canCreate: true, canUpdate: true, canTest: true, canImport: true },
     form,
     updateForm: vi.fn(),
     errors: {},

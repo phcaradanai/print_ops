@@ -13,6 +13,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ApiError, errorMessage, errorTechnicalSummary } from '../api/errors.js';
 import { useLocale } from '../i18n/index.js';
+import { explainApiError } from '../lib/apiErrorAdvice.js';
 import { formatRelativeTime } from '../lib/relativeTime.js';
 import { Alert } from './Alert.js';
 import { Button } from './Button.js';
@@ -66,6 +67,39 @@ function useErrorHeadline(error: unknown, fallback?: string): string {
     if (error.isServer) return t('error.server.title');
   }
   return t('error.load.title');
+}
+
+/**
+ * The server message, unless it would leak an internal permission token.
+ * "Missing permission: printer:control" is not something an operator can act
+ * on; the explanation below already says the role lacks access.
+ */
+function errorDetail(error: unknown, fallback: string): string | null {
+  if (
+    error instanceof ApiError &&
+    error.status === 403 &&
+    /^Missing permission:/i.test(error.message.trim())
+  ) {
+    return null;
+  }
+  return errorMessage(error, fallback);
+}
+
+function ErrorExplanation({ error }: { error: unknown }) {
+  const { t } = useLocale();
+  const explanation = explainApiError(error);
+  return (
+    <dl className="state-panel-explain">
+      <div className="state-panel-explain__row">
+        <dt>{t('apiErrorAdvice.causeLabel')}</dt>
+        <dd>{t(explanation.causeKey)}</dd>
+      </div>
+      <div className="state-panel-explain__row">
+        <dt>{t('apiErrorAdvice.actionLabel')}</dt>
+        <dd>{t(explanation.actionKey)}</dd>
+      </div>
+    </dl>
+  );
 }
 
 interface ErrorViewProps {
@@ -147,12 +181,13 @@ function ErrorDetails({ error }: { error: unknown }) {
 export function ErrorState({ error, title, onRetry }: ErrorViewProps) {
   const { t } = useLocale();
   const headline = useErrorHeadline(error, title);
-  const detail = errorMessage(error, t('common.error'));
+  const detail = errorDetail(error, t('common.error'));
 
   return (
     <div className="state-panel state-panel--error" role="alert">
       <p className="state-panel-title">{headline}</p>
-      {detail !== headline && <p className="state-panel-message">{detail}</p>}
+      {detail != null && detail !== headline && <p className="state-panel-message">{detail}</p>}
+      <ErrorExplanation error={error} />
       <ErrorDetails error={error} />
       {onRetry && (
         <div className="state-panel-actions">
@@ -173,19 +208,24 @@ export function ErrorState({ error, title, onRetry }: ErrorViewProps) {
 export function ErrorBanner({ error, title, onRetry, onDismiss }: ErrorViewProps) {
   const { t } = useLocale();
   const headline = useErrorHeadline(error, title);
-  const detail = errorMessage(error, t('common.error'));
+  const detail = errorDetail(error, t('common.error'));
 
   return (
     <Alert
       tone="error"
       title={headline}
-      footer={<ErrorDetails error={error} />}
+      footer={
+        <>
+          <ErrorExplanation error={error} />
+          <ErrorDetails error={error} />
+        </>
+      }
       onRetry={onRetry}
       retryLabel={t('error.retry')}
       onDismiss={onDismiss}
       dismissLabel={t('error.dismiss')}
     >
-      {detail !== headline ? detail : undefined}
+      {detail != null && detail !== headline ? detail : undefined}
     </Alert>
   );
 }

@@ -4169,6 +4169,42 @@ td > .state-panel--empty {
   justify-content: center;
 }
 
+/* Cause + next step added to every error surface (PageState). */
+.state-panel-explain {
+  display: grid;
+  gap: var(--spacing-xs);
+  margin: var(--spacing-sm) 0;
+  padding: var(--spacing-sm);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-subtle);
+  text-align: left;
+}
+
+.state-panel-explain__row {
+  display: grid;
+  grid-template-columns: minmax(0, 9rem) minmax(0, 1fr);
+  gap: var(--spacing-sm);
+}
+
+.state-panel-explain dt {
+  margin: 0;
+  font-weight: 600;
+  color: var(--neutral-text);
+}
+
+.state-panel-explain dd {
+  margin: 0;
+  color: var(--neutral-text-muted);
+}
+
+@media (max-width: 640px) {
+  .state-panel-explain__row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}
+
 .state-panel-details {
   margin-top: var(--spacing-sm);
 }

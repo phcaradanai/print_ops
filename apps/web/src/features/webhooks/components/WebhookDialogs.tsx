@@ -24,6 +24,7 @@ import type { WebhookWorkspaceController } from '../useWebhookWorkspace.js';
 export function WebhookDialogs({ controller }: { controller: WebhookWorkspaceController }) {
   const {
     t,
+    permissions,
     policies,
     busy,
     detailsEndpoint,
@@ -45,6 +46,12 @@ export function WebhookDialogs({ controller }: { controller: WebhookWorkspaceCon
     setSelectedAttempt,
   } = controller;
   const [copied, setCopied] = useState(false);
+  // The DELETE routes (single and batch) are guarded by `webhook:update`, and
+  // testing a saved endpoint by `webhook:test` — see ../permissions.ts.
+  const canUpdate = permissions.canUpdate;
+  const canTest = permissions.canTest;
+  const canImport = permissions.canImport;
+  const permissionHint = t('permission.disabledHint');
 
   const translateCandidateStatus = (candidate: ImportCandidate) => {
     if (candidate.status === 'new') return t('page.webhooks.importStatusNew');
@@ -75,7 +82,12 @@ export function WebhookDialogs({ controller }: { controller: WebhookWorkspaceCon
         title={t('page.webhooks.endpointDetailTitle').replace('{code}', detailsEndpoint?.endpointCode ?? '')}
         footer={
           <>
-            <Button variant="secondary" onClick={() => detailsEndpoint && void testCallback(detailsEndpoint)}>
+            <Button
+              variant="secondary"
+              onClick={() => detailsEndpoint && void testCallback(detailsEndpoint)}
+              disabled={!canTest}
+              title={canTest ? undefined : permissionHint}
+            >
               <ActionIcon name="play" /> {t('page.webhooks.testSavedEndpoint')}
             </Button>
             <Button onClick={() => setDetailsEndpoint(null)}>{t('common.close')}</Button>
@@ -162,7 +174,13 @@ export function WebhookDialogs({ controller }: { controller: WebhookWorkspaceCon
             <Button variant="secondary" onClick={() => setPendingDelete(null)}>
               {t('common.cancel')}
             </Button>
-            <Button variant="danger" busy={busy} onClick={() => confirmDelete()}>
+            <Button
+              variant="danger"
+              busy={busy}
+              onClick={() => confirmDelete()}
+              disabled={!canUpdate}
+              title={canUpdate ? undefined : permissionHint}
+            >
               <ActionIcon name="delete" /> {t('page.webhooks.deleteTitle')}
             </Button>
           </>
@@ -187,7 +205,13 @@ export function WebhookDialogs({ controller }: { controller: WebhookWorkspaceCon
             <Button variant="secondary" onClick={() => setBatchDeleteOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button variant="danger" busy={busy} onClick={() => confirmBatchDelete()}>
+            <Button
+              variant="danger"
+              busy={busy}
+              onClick={() => confirmBatchDelete()}
+              disabled={!canUpdate}
+              title={canUpdate ? undefined : permissionHint}
+            >
               <ActionIcon name="delete" />{' '}
               {t('page.webhooks.batchDeleteConfirm').replace('{n}', String(selectedEndpoints.length))}
             </Button>
@@ -215,7 +239,12 @@ export function WebhookDialogs({ controller }: { controller: WebhookWorkspaceCon
             <Button variant="secondary" onClick={() => setImportCandidates(null)}>
               {t('common.cancel')}
             </Button>
-            <Button busy={busy} onClick={() => confirmImport()}>
+            <Button
+              busy={busy}
+              onClick={() => confirmImport()}
+              disabled={!canImport}
+              title={canImport ? undefined : permissionHint}
+            >
               {t('page.webhooks.importApply')}
             </Button>
           </>

@@ -19,6 +19,11 @@ export function FieldCard({ field, editor, t }: {
   // Fixed-size boxes: no font, no text format. A shape still uses `color` for its outline.
   const isMachineReadable = field.type === 'barcode' || field.type === 'qrcode' || field.type === 'shape' || field.type === 'image';
   const isSelected = editor.state.selectedFieldId === field.id;
+  // Blocking reasons for this field, stated on the card itself: a save blocked by
+  // an anchor outside the paper must say why where the operator is looking, not
+  // only in the command bar's "check the highlighted fields" summary.
+  const blockingErrors = validateDynamicFieldDiagnostics(editor.form, [field]).errors;
+  const errorId = blockingErrors.length > 0 ? `paper-field-error-${field.id}` : undefined;
   const selectFieldFromKeyboard = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
     event.preventDefault();
@@ -26,10 +31,11 @@ export function FieldCard({ field, editor, t }: {
   };
   return (
     <div id={`paper-field-${field.id}`}
-      className={`pp-field-row${isSelected ? ' is-selected' : ''}`}
+      className={`pp-field-row${isSelected ? ' is-selected' : ''}${blockingErrors.length > 0 ? ' is-invalid' : ''}`}
       role="group"
       tabIndex={0}
       aria-label={`${field.label || field.key || t('page.paperProfiles.untitledField')}. ${t('page.paperProfiles.selectFieldHint')}`}
+      aria-describedby={errorId}
       aria-current={isSelected ? 'true' : undefined}
       onClick={(event) => {
         // Shift/Cmd/Ctrl-click builds a selection here too, like on the canvas.
@@ -69,6 +75,15 @@ export function FieldCard({ field, editor, t }: {
           <PaperProfileIcon name="close" />
         </IconButton>
       </div>
+      {blockingErrors.length > 0 && (
+        <div className="pp-field-row__warning" id={errorId}>
+          {blockingErrors.map((issue) => (
+            <Alert key={`${issue.field}:${issue.messageKey}`} tone="error">
+              {formatValidationIssue(t, issue)}
+            </Alert>
+          ))}
+        </div>
+      )}
       <div className="pp-field-row__group-label">{t('page.paperProfiles.groupContentOutput')}</div>
       <div className="pp-field-row__content">
         <Input

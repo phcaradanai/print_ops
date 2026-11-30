@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../../api/client.js';
 import { errorMessage } from '../../api/errors.js';
+import { useHasPermission } from '../../api/session.js';
 import { useApiResource } from '../../hooks/useApiResource.js';
 import { useLocale } from '../../i18n/index.js';
 import { saveOrDownloadJsonFile } from '../../utils/fileExport.js';
 import { parseWebhookImportJson } from './parseImportJson.js';
+import { WEBHOOK_PERMISSIONS } from './permissions.js';
 import {
   EMPTY_WEBHOOK_FORM,
   buildEndpointPayload,
@@ -36,8 +38,28 @@ import type {
 
 let feedbackSequence = 0;
 
+/**
+ * Which Webhooks controls the signed-in role may use, resolved from the same
+ * `ROLE_PERMISSIONS` table the API guards with. `canImport` needs both the
+ * create and update route (see `./permissions.ts`). Read-only surfaces —
+ * search, filters, paging, details, copy, export — are deliberately absent.
+ */
+export interface WebhookPermissions {
+  canCreate: boolean;
+  canUpdate: boolean;
+  canTest: boolean;
+  canImport: boolean;
+}
+
 export function useWebhookWorkspace() {
   const { t } = useLocale();
+  const canCreate = useHasPermission(WEBHOOK_PERMISSIONS.create);
+  const canUpdate = useHasPermission(WEBHOOK_PERMISSIONS.update);
+  const canTest = useHasPermission(WEBHOOK_PERMISSIONS.test);
+  const permissions = useMemo<WebhookPermissions>(
+    () => ({ canCreate, canUpdate, canTest, canImport: canCreate && canUpdate }),
+    [canCreate, canUpdate, canTest],
+  );
   const [view, setView] = useState<WebhookView>('endpoints');
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [policies, setPolicies] = useState<Policy[]>([]);
@@ -169,6 +191,11 @@ export function useWebhookWorkspace() {
   }, []);
 
   const saveEndpoint = useCallback(async (enabled: boolean) => {
+    // UI is an early warning only: the API still enforces this.
+    if (!(editingId ? canUpdate : canCreate)) {
+      showFeedback({ tone: 'error', text: t('permission.disabledHint'), persistent: true });
+      return false;
+    }
     const nextErrors = validateWebhookForm(form, policies, policiesResource.error != null);
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) {
@@ -203,9 +230,13 @@ export function useWebhookWorkspace() {
     } finally {
       setBusy(false);
     }
-  }, [closeEditor, editingId, endpointsResource.refresh, form, policies, policiesResource.error, showFeedback, t]);
+  }, [canCreate, canUpdate, closeEditor, editingId, endpointsResource.refresh, form, policies, policiesResource.error, showFeedback, t]);
 
   const testCallback = useCallback(async (endpoint?: Endpoint) => {
+    if (!canTest) {
+      showFeedback({ tone: 'error', text: t('permission.disabledHint'), persistent: true });
+      return;
+    }
     const endpointId = endpoint?.id ?? editingId;
     if (!endpointId) return;
     setBusy(true);
@@ -235,9 +266,13 @@ export function useWebhookWorkspace() {
     } finally {
       setBusy(false);
     }
-  }, [callbackLogResource.refresh, editingId, showFeedback, t]);
+  }, [callbackLogResource.refresh, canTest, editingId, showFeedback, t]);
 
   const toggleEndpoint = useCallback(async (endpoint: Endpoint) => {
+    if (!canUpdate) {
+      showFeedback({ tone: 'error', text: t('permission.disabledHint'), persistent: true });
+      return;
+    }
     setBusy(true);
     try {
       await apiFetch(`/v1/webhook-endpoints/${endpoint.id}`, {
@@ -260,10 +295,14 @@ export function useWebhookWorkspace() {
     } finally {
       setBusy(false);
     }
-  }, [endpointsResource.refresh, showFeedback, t]);
+  }, [canUpdate, endpointsResource.refresh, showFeedback, t]);
 
   const confirmDelete = useCallback(async () => {
     if (!pendingDelete) return;
+    if (!canUpdate) {
+      showFeedback({ tone: 'error', text: t('permission.disabledHint'), persistent: true });
+      return;
+    }
     setBusy(true);
     try {
       await apiFetch(`/v1/webhook-endpoints/${pendingDelete.id}`, { method: 'DELETE' });
@@ -283,11 +322,16 @@ export function useWebhookWorkspace() {
     } finally {
       setBusy(false);
     }
-  }, [endpointsResource.refresh, pendingDelete, showFeedback, t]);
+  }, [canUpdate, endpointsResource.refresh, pendingDelete, showFeedback, t]);
 
   const confirmBatchDelete = useCallback(async () => {
     const targets = selectedEndpoints;
     if (targets.length === 0) return;
+    if (!canUpdate) {
+      setBatchDeleteOpen(false);
+      showFeedback({ tone: 'error', text: t('permission.disabledHint'), persistent: true });
+      return;
+    }
     setBusy(true);
     const result: BatchDeleteResult = { deletedIds: [], failed: [] };
     await Promise.all(targets.map(async (endpoint) => {
@@ -317,7 +361,7 @@ export function useWebhookWorkspace() {
     });
     endpointsResource.refresh();
     setBusy(false);
-  }, [endpointsResource.refresh, selectedEndpoints, showFeedback, t]);
+  }, [canUpdate, endpointsResource.refresh, selectedEndpoints, showFeedback, t]);
 
   const prepareImport = useCallback(async (file: File) => {
     try {
@@ -343,6 +387,12 @@ export function useWebhookWorkspace() {
 
   const confirmImport = useCallback(async () => {
     if (!importCandidates) return;
+    // Import creates new codes (POST) and overwrites existing ones (PUT).
+    if (!permissions.canImport) {
+      setImportCandidates(null);
+      showFeedback({ tone: 'error', text: t('permission.disabledHint'), persistent: true });
+      return;
+    }
     setBusy(true);
     const result: ImportResult = { success: 0, skipped: 0, failed: [], total: importCandidates.length };
 
@@ -394,7 +444,7 @@ export function useWebhookWorkspace() {
     });
     endpointsResource.refresh();
     setBusy(false);
-  }, [endpoints, endpointsResource.refresh, importCandidates, overwriteExisting, showFeedback, t]);
+  }, [endpoints, endpointsResource.refresh, importCandidates, permissions.canImport, overwriteExisting, showFeedback, t]);
 
   const exportEndpoints = useCallback(async (scope: 'all' | 'filtered' | 'selected') => {
     const rows = scope === 'all' ? endpoints : scope === 'filtered' ? filteredEndpoints : selectedEndpoints;
@@ -439,6 +489,7 @@ export function useWebhookWorkspace() {
 
   return {
     t,
+    permissions,
     view,
     setView,
     endpoints,

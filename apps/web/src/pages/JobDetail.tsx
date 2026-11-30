@@ -1,10 +1,11 @@
 import { useParams, Link, useSearchParams } from 'react-router-dom';
-import { useCallback, useEffect, useState } from 'react';
-import { apiFetch } from '../api/client.js';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { apiFetch, errorMessage } from '../api/client.js';
 import { ApiError } from '../api/errors.js';
 import { useHasPermission } from '../api/session.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
+import { useApiAction } from '../hooks/useApiAction.js';
 import { shouldPollJobDetail, type JobDetailPollingInput } from '../lib/jobDetailPolling.js';
 import {
   getJobVerdict,
@@ -32,6 +33,7 @@ import {
   CardDetailItem,
   CardDetail,
   CodeBlock,
+  Dialog,
   Freshness,
   Grid,
   Inline,
@@ -325,6 +327,120 @@ interface SandboxInputSnapshot {
   scenarios?: SandboxScenarioSnapshot[];
 }
 
+
+/**
+ * Operator-initiated cancellation — visibility rule and outcome mapping.
+ *
+ * `CancelJobService` guarantees cancellation only *before* dispatch; after
+ * dispatch it records the request and the executor's real verdict still wins.
+ * The two server outcomes mean different things to a person holding the label
+ * (`CANCELLED`: no page will come out; `CANCEL_REQUESTED`: a page still might),
+ * so the UI must never collapse them into one "cancelled" notice.
+ *
+ * Mirrors `GUARANTEED_CANCELLABLE`/`BEST_EFFORT_STATUSES` in
+ * `apps/api/src/services/cancel-job.service.ts`. Kept here rather than derived
+ * from the verdict: "can I still stop this?" is a different question from
+ * "did it print?" and deserves an explicit list.
+ */
+export const CANCELLABLE_JOB_STATUSES = [
+  'ACCEPTED',
+  'VALIDATED',
+  'QUEUED',
+  'DISPATCHED',
+  'PRINTING',
+] as const;
+
+const CANCELLABLE = new Set<string>(CANCELLABLE_JOB_STATUSES);
+
+/** True while the server will accept a cancel request for this status. */
+export function isJobCancellable(status: string): boolean {
+  return CANCELLABLE.has(status);
+}
+
+/**
+ * Whether the Cancel control belongs on this page at all: permission AND a
+ * cancellable status. Terminal jobs have nothing left to cancel, and offering
+ * an action the server refuses is worse than not offering it.
+ */
+export function offersCancelControl(status: string, mayCancel: boolean): boolean {
+  return mayCancel && isJobCancellable(status);
+}
+
+export type CancelOutcome = 'CANCELLED' | 'CANCEL_REQUESTED';
+
+/**
+ * Read the guarantee level the server reported.
+ *
+ * Only an explicit `CANCELLED` is treated as guaranteed. A missing or unknown
+ * value degrades to `CANCEL_REQUESTED`, because claiming "no page will come
+ * out" on ambiguous evidence is the one mistake this control must not make.
+ */
+export function cancelOutcomeFromResponse(response: unknown): CancelOutcome {
+  const outcome = (response as { cancel_outcome?: unknown } | null | undefined)?.cancel_outcome;
+  return outcome === 'CANCELLED' ? 'CANCELLED' : 'CANCEL_REQUESTED';
+}
+
+/**
+ * Copy + notice tone for a settled cancel. `CANCELLED` is a success (the job
+ * cannot print any more); `CANCEL_REQUESTED` is informational, never an error —
+ * the request was accepted, the physical result is simply still unknown.
+ */
+export function cancelNotice(outcome: CancelOutcome): { tone: 'ok' | 'info'; key: string } {
+  return outcome === 'CANCELLED'
+    ? { tone: 'ok', key: 'page.jobDetail.cancelOutcomeCancelled' }
+    : { tone: 'info', key: 'page.jobDetail.cancelOutcomeRequested' };
+}
+
+export interface CancelJobDialogProps {
+  open: boolean;
+  /** The cancel request is in flight: both footer actions are held. */
+  busy: boolean;
+  /** Last failure, shown inside the dialog so it stays correctable. */
+  error: string | null;
+  onClose: () => void;
+  onConfirm: () => void;
+  t: (key: string) => string;
+}
+
+/**
+ * Confirmation for stopping a job.
+ *
+ * Deliberately separate from the reprint dialog: cancelling is not a reprint
+ * and must not inherit its duplicate-risk form. The dialog closes only after
+ * the request settles; a failure leaves it open with the server's message so
+ * the operator can retry or dismiss without losing the context.
+ */
+export function CancelJobDialog({ open, busy, error, onClose, onConfirm, t }: CancelJobDialogProps) {
+  if (!open) return null;
+
+  return (
+    <Dialog
+      open={open}
+      onClose={() => { if (!busy) onClose(); }}
+      title={t('page.jobDetail.cancelTitle')}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            {t('common.close')}
+          </Button>
+          <Button
+            variant="danger"
+            onClick={onConfirm}
+            busy={busy}
+            busyLabel={t('page.jobDetail.cancelConfirm')}
+          >
+            {t('page.jobDetail.cancelConfirm')}
+          </Button>
+        </>
+      }
+    >
+      <Stack gap="md">
+        <Text as="p">{t('page.jobDetail.cancelBody')}</Text>
+        {error && <Alert tone="error">{error}</Alert>}
+      </Stack>
+    </Dialog>
+  );
+}
 
 const STEP_TONE: Record<string, string> = {
   success: 'success',
@@ -914,11 +1030,22 @@ export default function JobDetail() {
   // VIEWER holds job:read but not job:retry. Offering an action the server will
   // refuse is worse than not offering it — say why instead.
   const mayReprint = useHasPermission('job:retry');
+  // Same reasoning for cancellation: VIEWER does not hold job:cancel.
+  const mayCancel = useHasPermission('job:cancel');
 
   const [reprintOpen, setReprintOpen] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [copiedDebug, setCopiedDebug] = useState(false);
   const [copiedSandboxRecipe, setCopiedSandboxRecipe] = useState(false);
-  const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ tone: 'ok' | 'info' | 'error'; text: string } | null>(null);
+
+  // POST /api/jobs/:id/cancel. The server owns the guarantee level and reports
+  // it as `cancel_outcome`; this page reads it rather than assuming that asking
+  // to cancel is the same as having stopped a print.
+  const cancelAction = useApiAction(
+    (jobId: string) => apiFetch<{ cancel_outcome?: string }>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
+  );
 
   const fetchJob = useCallback(() => apiFetch<Job>(`/jobs/${id}`), [id]);
   // A job with no trace yet answers 404. That is a fact about the job, not a
@@ -1068,6 +1195,88 @@ export default function JobDetail() {
   const identityComplete = Boolean(job.requestId) && Boolean(job.runnerId);
   const errorAdvice = job.errorCode ? getErrorAdvice(job.errorCode) : null;
 
+  const openCancel = () => {
+    setCancelError(null);
+    setCancelOpen(true);
+  };
+
+  /**
+   * Cancellation is a request, not a promise: the dialog closes only once the
+   * server has answered. A failure keeps it open with the server's own message,
+   * so the operator can retry or dismiss without retyping context.
+   */
+  const confirmCancel = async () => {
+    const result = await cancelAction.run(job.id);
+    const failure = cancelAction.getError();
+    if (failure != null || !result) {
+      setCancelError(errorMessage(failure));
+      return;
+    }
+
+    const outcome = cancelOutcomeFromResponse(result);
+    const copy = cancelNotice(outcome);
+    setCancelOpen(false);
+    setCancelError(null);
+    setNotice({ tone: copy.tone, text: t(copy.key) });
+    // Refresh what is on screen. This is a manual attempt, not a polling
+    // restart: once the refreshed status is terminal the existing polling
+    // effect turns automatic polling off for the page.
+    refreshAll();
+  };
+
+  /**
+   * The verdict band's action slot. Reprint and Cancel are never offered for
+   * the same status (reprint belongs to terminal outcomes, cancel to live
+   * ones), but both are built here so the reprint safety gate and the UNVERIFIED
+   * "check the printer first" messaging above stay untouched.
+   */
+  const verdictActions: ReactNode[] = [];
+  if (offersReprint(verdict)) {
+    if (!mayReprint) {
+      verdictActions.push(
+        <Text key="reprint-denied" as="p" size="label" tone="muted">{t('page.jobDetail.reprintNotPermitted')}</Text>,
+      );
+    } else if (!identityComplete) {
+      verdictActions.push(
+        <Text key="reprint-identity" as="p" size="label" tone="muted">{t('page.jobDetail.reprintBlockedIdentity')}</Text>,
+      );
+    } else {
+      verdictActions.push(
+        <Button
+          key="reprint"
+          variant={reprintButtonVariant(verdict)}
+          onClick={() => setReprintOpen(true)}
+        >
+          {reprintOfJobId ? t('page.jobDetail.reprintAgain') : t('page.jobDetail.reprint')}
+        </Button>,
+      );
+    }
+  } else if (job.status === 'DUPLICATE_RETURNED' && job.requestId) {
+    verdictActions.push(
+      <Link
+        key="original"
+        className="ui-link"
+        to={`/jobs?search=${encodeURIComponent(job.requestId)}`}
+      >
+        {t('page.jobDetail.reprintOpenOriginal')} →
+      </Link>,
+    );
+  }
+
+  if (isJobCancellable(job.status)) {
+    verdictActions.push(
+      mayCancel ? (
+        <Button key="cancel" variant="danger" onClick={openCancel}>
+          {t('page.jobDetail.cancelJob')}
+        </Button>
+      ) : (
+        // Permission withheld: say why rather than silently removing the escape
+        // hatch the operator is looking for.
+        <Text key="cancel-denied" as="p" size="label" tone="muted">{t('permission.disabledHint')}</Text>
+      ),
+    );
+  }
+
   return (
     <PageLayout
       className="job-detail"
@@ -1100,7 +1309,7 @@ export default function JobDetail() {
 
       {notice && (
         <Alert
-          tone={notice.tone === 'ok' ? 'success' : 'error'}
+          tone={notice.tone === 'ok' ? 'success' : notice.tone === 'info' ? 'info' : 'error'}
           onDismiss={() => setNotice(null)}
           dismissLabel={t('common.close')}
         >
@@ -1131,28 +1340,7 @@ export default function JobDetail() {
               </Text>
             ) : undefined
           }
-          actions={
-            offersReprint(verdict) ? (
-              mayReprint ? (
-                identityComplete ? (
-                  <Button
-                    variant={reprintButtonVariant(verdict)}
-                    onClick={() => setReprintOpen(true)}
-                  >
-                    {reprintOfJobId ? t('page.jobDetail.reprintAgain') : t('page.jobDetail.reprint')}
-                  </Button>
-                ) : (
-                  <Text as="p" size="label" tone="muted">{t('page.jobDetail.reprintBlockedIdentity')}</Text>
-                )
-              ) : (
-                <Text as="p" size="label" tone="muted">{t('page.jobDetail.reprintNotPermitted')}</Text>
-              )
-            ) : job.status === 'DUPLICATE_RETURNED' && job.requestId ? (
-              <Link className="ui-link" to={`/jobs?search=${encodeURIComponent(job.requestId)}`}>
-                {t('page.jobDetail.reprintOpenOriginal')} →
-              </Link>
-            ) : undefined
-          }
+          actions={verdictActions.length > 0 ? verdictActions : undefined}
         />
 
         {/* The failure's own words + operator physical troubleshooting advice */}
@@ -1163,6 +1351,8 @@ export default function JobDetail() {
             footer={
               errorAdvice ? (
                 <Stack gap="xs">
+                  <Text size="label" weight="semibold">{t('apiErrorAdvice.causeLabel')}</Text>
+                  <Text>{t(errorAdvice.adviceKey)}</Text>
                   <Text size="label" weight="semibold">{t('page.jobDetail.operatorActionTitle')}</Text>
                   <Text>{t(errorAdvice.actionStepKey)}</Text>
                 </Stack>
@@ -1359,6 +1549,18 @@ export default function JobDetail() {
           refreshAll();
         }}
         onError={(text) => setNotice({ tone: 'error', text })}
+        t={t}
+      />
+
+      <CancelJobDialog
+        open={cancelOpen}
+        busy={cancelAction.pending}
+        error={cancelError}
+        onClose={() => {
+          setCancelOpen(false);
+          setCancelError(null);
+        }}
+        onConfirm={() => { void confirmCancel(); }}
         t={t}
       />
     </PageLayout>

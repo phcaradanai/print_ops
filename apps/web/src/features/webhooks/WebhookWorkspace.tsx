@@ -26,6 +26,7 @@ export default function WebhookWorkspace() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const {
     t,
+    permissions,
     view,
     setView,
     feedback,
@@ -47,6 +48,11 @@ export default function WebhookWorkspace() {
     });
   };
 
+  const permissionHint = t('permission.disabledHint');
+  const readOnlyForRole = !permissions.canCreate
+    && !permissions.canUpdate
+    && !permissions.canTest;
+
   const headerActions = (
     <Inline gap="sm" className="webhook-page-actions">
       <Freshness
@@ -56,7 +62,11 @@ export default function WebhookWorkspace() {
         onRefresh={refreshEndpoints}
       />
       {view !== 'editor' && (
-        <Button onClick={openCreate}>
+        <Button
+          onClick={openCreate}
+          disabled={!permissions.canCreate}
+          title={permissions.canCreate ? undefined : permissionHint}
+        >
           <ActionIcon name="plus" /> {t('page.webhooks.createEndpoint')}
         </Button>
       )}
@@ -122,6 +132,15 @@ export default function WebhookWorkspace() {
             {t('page.webhooks.viewHistory')}
           </Tab>
         </TabList>
+      )}
+
+      {readOnlyForRole && view !== 'editor' && (
+        // The page has room here and a read-only session needs the reason up
+        // front, not only in a tooltip on a disabled control. The editor states
+        // it inline beside its own Save.
+        <Text as="p" id="webhook-permission-hint" role="note" size="label" tone="muted">
+          {t('permission.readOnlyTitle')} — {permissionHint}
+        </Text>
       )}
 
       {view === 'endpoints' && endpointsResource.error != null && (

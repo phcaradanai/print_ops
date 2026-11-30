@@ -1063,3 +1063,22 @@ test, the bulk test now covers undo), typecheck, Control build.
   dialog relies on `Fieldset` descriptions for longer guidance; the vision endpoint
   timed out during the final screenshot pass, so the last visual check used the DOM
   snapshot and the 390/1440 captures directly.
+
+## 2026-11-30 — First-print guide and error explanations
+
+- The Dashboard now carries a dismissible **Get to your first print** card. It reads four facts from the live API (printers, paper profiles, templates, printer/template bindings), marks each step done or pending, and gives exactly one button per pending step. It is gated on the three permissions that can create those records, so a VIEWER or OPERATOR never sees setup buttons that end in a 403. The card disappears by itself when all four are true.
+- Every shared `ErrorState` / `ErrorBanner` now answers two questions an operator actually asks: **Likely cause** and **What you can do**, both localized, mapped from the HTTP status family and the physical print error codes already used by Job Detail. Internal permission tokens (`Missing permission: …`) no longer reach the operator screen; the raw detail remains under Technical details. Job Detail now leads its failure alert with the cause before the operator action.
+- Empty Audit Logs and Printer Bindings states now explain what will appear there and link to the next setup step instead of dead-ending.
+- EN/TH keys were added at parity; layout uses existing primitives and tokens only (`firstPrintGuide.css` is feature-scoped, `.state-panel-explain` lives in the shared page-state block). No new global override and no `!important`.
+- Verification: 889 web unit tests passed; production web build passed; typecheck clean; first-print guide Playwright spec 3/3 (Thai at 1440 and 390, English hidden-when-complete); full Playwright suite 193 passed / 75 skipped. Captures: `test-results/first-print-guide-{1440,390}-th.png`.
+- Remaining debt: inline form validation still collapses to one banner in the paper-profile editor, and Web Control keeps its own reprint reason/copies behaviour; both are P1/P2 items from the 2026-11-30 audit.
+
+## 2026-11-30 - Operator-safety sprint
+
+- **Operator cancel shipped end-to-end.** `POST /jobs/:id/cancel` (and `/api` prefix) is guarded by `job:cancel`; 200 returns `CANCELLED` for a pre-dispatch job, 202 returns `CANCEL_REQUESTED` after dispatch so the printer's real verdict still wins. Job Detail shows a permission- and status-aware Cancel action with a confirmation dialog, a success notice for 200 and an informational (not error) notice for 202.
+- **Web Control reprint now matches the dashboard.** Batch results are per job, partial failures keep the dialog and failed targets, copies default to the original per job (originals above 20 display truthfully; only the plan is capped), deviations require explicit confirmation, and the reason starts empty and is required.
+- **Paper-profile saves explain themselves.** Field-level errors, focus/scroll to the first invalid control, a compact summary, and a blocking reason rendered on the offending dynamic-field card. Blank codes become ASCII slugs; a pure-Thai name with no ASCII blocks the save instead of storing Thai text as the integration code.
+- **Permission-aware controls** on Templates and Webhooks: create/save/publish/delete/import/test are disabled with a localized reason when the role lacks the exact permission the API route checks; read-only surfaces stay usable. Remaining ungated surfaces (paper profiles, bindings, Settings) are recorded as debt.
+- Verification: web unit 100 files / 990 tests; API 849 passed / 1 skipped; Playwright 198 passed / 75 skipped (workers capped at 4 for the screenshot-heavy suite); API/web typecheck and production web build pass. Independent review PASS after three defects were fixed.
+- Remaining: S-11 on paper profiles/bindings/Settings, router-level unsaved-changes guard, DPI/unit cross-check, and a persistent "cancellation requested" indicator after the 202 notice is dismissed.
+

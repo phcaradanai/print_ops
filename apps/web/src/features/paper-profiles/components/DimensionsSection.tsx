@@ -1,6 +1,7 @@
 import { DISPLAY_UNITS, DPI_OPTIONS } from '../model/defaults.js';
 import { displayValue, toMillimeters } from '../model/units.js';
 import type { PaperForm, PaperProfileLayout } from '../model/types.js';
+import { formFieldControlName, type PaperProfileFieldMessages } from '../model/saveValidation.js';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import { FormField, Grid, Select, Switch } from '../../../components/ui/index.js';
 import { Section } from './editorPrimitives.js';
@@ -9,19 +10,22 @@ import { PaperProfileIcon } from './PaperProfileIcon.js';
 import { DraftNumberInput } from './DraftNumberInput.js';
 import { normalizeRotation } from '@printerops/shared';
 
-export function DimensionInput({ editor, field, label, t }: {
+export function DimensionInput({ editor, field, label, t, error }: {
   editor: PaperProfileEditor;
   field: keyof Pick<PaperForm, 'widthMm' | 'heightMm' | 'gapMm' | 'marginTopMm' | 'marginRightMm' | 'marginBottomMm' | 'marginLeftMm'>;
   label: string;
   t: Translate;
+  /** Inline message from the last blocked save. */
+  error?: string;
 }) {
   const { displayUnit } = editor.ux;
   const valueMm = editor.form[field] ?? 0;
   return (
-    <FormField label={`${t(label)} (${displayUnit})`}>
+    <FormField label={`${t(label)} (${displayUnit})`} error={error}>
       {(control) => (
         <DraftNumberInput
           {...control}
+          name={formFieldControlName(field)}
           step="any"
           value={Number(displayValue(valueMm, displayUnit, editor.form.dpi))}
           onValueChange={(value) => editor.patchForm(field, toMillimeters(value, displayUnit, editor.form.dpi))}
@@ -31,11 +35,12 @@ export function DimensionInput({ editor, field, label, t }: {
   );
 }
 
-function LayoutInput({ editor, field, label, t }: {
+function LayoutInput({ editor, field, label, t, error }: {
   editor: PaperProfileEditor;
   field: keyof PaperProfileLayout;
   label: string;
   t: Translate;
+  error?: string;
 }) {
   const layout = editor.form.layout;
   const value = layout?.[field] ?? (field === 'columns' ? 1 : field === 'cellWidthMm'
@@ -46,10 +51,11 @@ function LayoutInput({ editor, field, label, t }: {
         ? Math.max(0, editor.form.heightMm - editor.form.marginTopMm - editor.form.marginBottomMm + (editor.form.gapMm ?? 0))
         : 0);
   return (
-    <FormField label={t(label)}>
+    <FormField label={t(label)} error={error}>
       {(control) => (
         <DraftNumberInput
           {...control}
+          name={formFieldControlName(`layout.${field}`)}
           min={field === 'columns' ? 1 : 0}
           step={field === 'columns' ? 1 : 'any'}
           value={value}
@@ -89,10 +95,12 @@ function layoutIssues(form: PaperForm): string[] {
   return issues;
 }
 
-export function DimensionsSection({ editor, t, anchorRef }: {
+export function DimensionsSection({ editor, t, anchorRef, fieldErrors }: {
   editor: PaperProfileEditor;
   t: Translate;
   anchorRef: React.RefObject<HTMLDivElement>;
+  /** Inline messages from the last blocked save, keyed by form field. */
+  fieldErrors?: PaperProfileFieldMessages;
 }) {
   const { form, ux } = editor;
   return (
@@ -113,9 +121,12 @@ export function DimensionsSection({ editor, t, anchorRef }: {
             )}
           </FormField>
 
-          <DimensionInput editor={editor} field="widthMm" label="page.paperProfiles.width" t={t} />
-          <DimensionInput editor={editor} field="heightMm" label="page.paperProfiles.height" t={t} />
-          <DimensionInput editor={editor} field="gapMm" label="page.paperProfiles.gap" t={t} />
+          <DimensionInput editor={editor} field="widthMm" label="page.paperProfiles.width" t={t}
+            error={fieldErrors?.widthMm} />
+          <DimensionInput editor={editor} field="heightMm" label="page.paperProfiles.height" t={t}
+            error={fieldErrors?.heightMm} />
+          <DimensionInput editor={editor} field="gapMm" label="page.paperProfiles.gap" t={t}
+            error={fieldErrors?.gapMm} />
 
           <FormField label={t('page.paperProfiles.orientation')}>
             {(control) => (
@@ -134,10 +145,11 @@ export function DimensionsSection({ editor, t, anchorRef }: {
             )}
           </FormField>
 
-          <FormField label={t('page.paperProfiles.dpi')}>
+          <FormField label={t('page.paperProfiles.dpi')} error={fieldErrors?.dpi}>
             {(control) => (
               <Select
                 {...control}
+                name={formFieldControlName('dpi')}
                 value={form.dpi}
                 onChange={(event) => editor.patchForm('dpi', Number(event.target.value))}
               >
@@ -158,11 +170,12 @@ export function DimensionsSection({ editor, t, anchorRef }: {
               </Select>
             )}
           </FormField>
-          <FormField label={t('page.paperProfiles.rotation')}>
+          <FormField label={t('page.paperProfiles.rotation')} error={fieldErrors?.rotation}>
             {(control) => (
               <div className="pp-rotation-control">
                 <DraftNumberInput
                   {...control}
+                  name={formFieldControlName('rotation')}
                   min={0}
                   max={359.999}
                   step="any"
@@ -209,11 +222,16 @@ export function DimensionsSection({ editor, t, anchorRef }: {
             <span>{t('page.paperProfiles.layoutHint')}</span>
           </div>
           <Grid columns={3} gap="md">
-            <LayoutInput editor={editor} field="columns" label="page.paperProfiles.layoutColumns" t={t} />
-            <LayoutInput editor={editor} field="cellWidthMm" label="page.paperProfiles.layoutCellWidth" t={t} />
-            <LayoutInput editor={editor} field="cellHeightMm" label="page.paperProfiles.layoutCellHeight" t={t} />
-            <LayoutInput editor={editor} field="columnGapMm" label="page.paperProfiles.layoutColumnGap" t={t} />
-            <LayoutInput editor={editor} field="rowPitchMm" label="page.paperProfiles.layoutRowPitch" t={t} />
+            <LayoutInput editor={editor} field="columns" label="page.paperProfiles.layoutColumns" t={t}
+              error={fieldErrors?.['layout.columns']} />
+            <LayoutInput editor={editor} field="cellWidthMm" label="page.paperProfiles.layoutCellWidth" t={t}
+              error={fieldErrors?.['layout.cellWidthMm']} />
+            <LayoutInput editor={editor} field="cellHeightMm" label="page.paperProfiles.layoutCellHeight" t={t}
+              error={fieldErrors?.['layout.cellHeightMm']} />
+            <LayoutInput editor={editor} field="columnGapMm" label="page.paperProfiles.layoutColumnGap" t={t}
+              error={fieldErrors?.['layout.columnGapMm']} />
+            <LayoutInput editor={editor} field="rowPitchMm" label="page.paperProfiles.layoutRowPitch" t={t}
+              error={fieldErrors?.['layout.rowPitchMm']} />
           </Grid>
           <div className="pp-layout-summary" role="status">
             {editor.form.layout

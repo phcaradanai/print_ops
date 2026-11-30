@@ -1,4 +1,5 @@
 import { useCallback, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { apiFetch } from '../api/client.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
@@ -96,7 +97,17 @@ export default function AuditLogs() {
           responsive
           initialSort={{ id: 'time', desc: true }}
           sortLabel={(header) => t('common.sortBy').replace('{column}', header)}
-          empty={<EmptyState title={t('page.auditLogs.noLogs')} />}
+          empty={
+            <EmptyState
+              title={t('page.auditLogs.noLogs')}
+              hint={t('page.auditLogs.emptyHint')}
+              action={
+                <Link className="ui-link" to="/jobs">
+                  {t('page.auditLogs.emptyAction')}
+                </Link>
+              }
+            />
+          }
         />
       )}
     </PageLayout>

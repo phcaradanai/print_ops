@@ -61,6 +61,7 @@ export default function PaperProfileWorkspace() {
     exportFailed: t('page.paperProfiles.exportFailed'),
     importFailed: t('page.paperProfiles.importJsonFailed'),
     importedCount: (count) => t('page.paperProfiles.importedCount').replace('{n}', String(count)),
+    fixFields: t('page.paperProfiles.fixFields'),
     validationMessage: t,
   });
   const onArtworkFeedback = useCallback((message: string) => {

@@ -33,6 +33,7 @@ function formatDate(value: string | undefined, locale: string): string {
 export function TemplateLibrary() {
   const { t, locale } = useLocale();
   const {
+    permissions,
     templates, templatesResource,
     search, setSearch, chip, setChip, sortDesc, setSortDesc,
     page, setPage, pageSize, setPageSize,
@@ -41,6 +42,9 @@ export function TemplateLibrary() {
   } = useTemplateWorkspace();
 
   const libraryRef = useRef<HTMLDivElement | null>(null);
+  // Localized reason carried by every control this role may not use. It never
+  // names a permission token.
+  const permissionHint = t('permission.disabledHint');
 
   const statusCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -131,7 +135,7 @@ export function TemplateLibrary() {
         <EmptyState
           title={t('page.templates.emptyTitle')}
           hint={t('page.templates.emptyHint')}
-          action={<Button onClick={newTemplate}><TemplateIcon name="plus" /> {t('page.templates.newTemplate')}</Button>}
+          action={<Button onClick={newTemplate} disabled={!permissions.canCreate} title={permissions.canCreate ? undefined : permissionHint}><TemplateIcon name="plus" /> {t('page.templates.newTemplate')}</Button>}
         />
       ) : <>
         <DataTable label={t('page.templates.listTitle')} responsive>
@@ -174,8 +178,10 @@ export function TemplateLibrary() {
                     <IconButton
                       size="sm"
                       label={t('page.templates.duplicateTemplate').replace('{name}', tpl.name)}
-                      title={t('page.templates.duplicate')}
+                      title={permissions.canCreate ? t('page.templates.duplicate') : undefined}
                       onClick={() => void duplicate(tpl)}
+                      disabled={!permissions.canCreate}
+                      disabledReason={permissions.canCreate ? undefined : permissionHint}
                     ><TemplateIcon name="duplicate" /></IconButton>
                     <IconButton
                       size="sm"
@@ -191,6 +197,8 @@ export function TemplateLibrary() {
                           id: 'publish',
                           label: t('common.publish'),
                           icon: <TemplateIcon name="check" />,
+                          disabled: !permissions.canPublish,
+                          disabledReason: permissions.canPublish ? undefined : permissionHint,
                           onSelect: () => void publish(tpl.id),
                         },
                         {
@@ -199,6 +207,8 @@ export function TemplateLibrary() {
                           icon: <TemplateIcon name="delete" />,
                           danger: true,
                           restoreFocus: false,
+                          disabled: !permissions.canDelete,
+                          disabledReason: permissions.canDelete ? undefined : permissionHint,
                           onSelect: () => setPendingDelete(tpl),
                         },
                       ]}

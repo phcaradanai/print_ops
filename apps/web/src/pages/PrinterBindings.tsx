@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { apiFetch } from '../api/client.js';
 import { errorMessage } from '../api/errors.js';
 import { useLocale } from '../i18n/index.js';
@@ -282,7 +283,15 @@ export default function PrinterBindings() {
               ))}
               {bindings.length === 0 && (
                 <TableEmpty columns={6}>
-                  <EmptyState title={t('page.bindings.noBindings')} />
+                  <EmptyState
+                    title={t('page.bindings.noBindings')}
+                    hint={t('page.bindings.emptyHint')}
+                    action={
+                      <Link className="ui-link" to="/templates">
+                        {t('page.bindings.emptyAction')}
+                      </Link>
+                    }
+                  />
                 </TableEmpty>
               )}
             </tbody>

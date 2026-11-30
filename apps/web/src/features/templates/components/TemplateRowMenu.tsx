@@ -26,6 +26,11 @@ export interface TemplateRowMenuItem {
   icon: ReactNode;
   danger?: boolean;
   restoreFocus?: boolean;
+  /** Refuse the action. The row menu keeps the item visible so the menu's
+   *  contents do not change shape with the signed-in role. */
+  disabled?: boolean;
+  /** Localized reason, announced and shown as the item's tooltip. */
+  disabledReason?: string;
   onSelect: () => void;
 }
 
@@ -181,7 +186,13 @@ export function TemplateRowMenu({
               type="button"
               role="menuitem"
               className={item.danger ? 'tpl-row-menu-popover__item tpl-row-menu-popover__item--danger' : 'tpl-row-menu-popover__item'}
+              // aria-disabled (not `disabled`) keeps the reason reachable: the
+              // item stays focusable so a keyboard user can read the tooltip.
+              aria-disabled={item.disabled || undefined}
+              aria-label={item.disabled && item.disabledReason ? `${item.label}: ${item.disabledReason}` : undefined}
+              title={item.disabled ? item.disabledReason : undefined}
               onClick={() => {
+                if (item.disabled) return;
                 setOpen(false);
                 setPosition(null);
                 item.onSelect();

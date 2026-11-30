@@ -6,6 +6,7 @@ import { redactJob, redactJobs } from './job-redaction.js';
 import { requirePermission } from './v1/permission-guard.js';
 import type { ReprintJobService, ReprintJobInput } from '../services/reprint-job.service.js';
 import type { JobPreviewService } from '../services/job-preview.service.js';
+import type { CancelJobService } from '../services/cancel-job.service.js';
 import { AppError } from '@printerops/shared';
 
 export async function jobRoutes(
@@ -16,6 +17,7 @@ export async function jobRoutes(
     createJob: CreatePrintJobService;
     executeJob: ExecuteJobService;
     reprintJob: ReprintJobService;
+    cancelJob: CancelJobService;
     jobPreview?: JobPreviewService;
   }
 ): Promise<void> {
@@ -26,6 +28,7 @@ export async function jobRoutes(
   const read = { onRequest: [requirePermission('job:read')] };
   const create = { onRequest: [requirePermission('job:create')] };
   const reprint = { onRequest: [requirePermission('job:retry')] };
+  const cancel = { onRequest: [requirePermission('job:cancel')] };
   const traceRead = { onRequest: [requirePermission('trace:read')] };
 
   app.get('/jobs', read, async (req) => {
@@ -78,6 +81,26 @@ export async function jobRoutes(
     try {
       const job = await deps.reprintJob.execute(id, req.body as ReprintJobInput, actor);
       return reply.status(201).send(job);
+    } catch (err) {
+      if (err instanceof AppError) {
+        return reply.status(err.statusCode).send({ error: err.code, message: err.message });
+      }
+      throw err;
+    }
+  });
+
+  // Operator-facing cancel. 200 means the job IS cancelled (it was still
+  // pre-dispatch, so nothing can have printed). 202 means cancellation was only
+  // REQUESTED: the document is already with an executor and its real verdict
+  // wins, so the caller must keep waiting for the terminal result.
+  app.post('/jobs/:id/cancel', cancel, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const actor = (req.user as { sub: string }).sub;
+    try {
+      const { job, outcome } = await deps.cancelJob.execute(id, actor);
+      return reply
+        .status(outcome === 'CANCELLED' ? 200 : 202)
+        .send({ ...redactJob(job), cancel_outcome: outcome });
     } catch (err) {
       if (err instanceof AppError) {
         return reply.status(err.statusCode).send({ error: err.code, message: err.message });

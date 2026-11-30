@@ -65,7 +65,10 @@ test.describe('control dimension consistency', () => {
               if (r.width === 0 || r.height === 0) return false;
               const s = getComputedStyle(el);
               if (s.visibility === 'hidden' || s.position === 'absolute') return false;
-              // Text-like links, tabs and segmented items are not standard controls.
+              // Text-like links, tabs, segmented items and chips are not standard
+              // controls: a compact chip beside a standard button is a deliberate
+              // control-class difference, not a ragged toolbar.
+              if (el.classList.contains('ui-chip')) return false;
               if (el.closest('table, [role="tablist"], [role="menu"], nav, [role="radiogroup"], label')) {
                 if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement)) return false;
               }

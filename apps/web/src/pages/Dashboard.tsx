@@ -3,6 +3,9 @@ import { Link, useNavigate } from 'react-router-dom';
 import { apiFetch } from '../api/client.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
+import { useHasPermission } from '../api/session.js';
+import { FirstPrintGuide } from '../features/onboarding/FirstPrintGuide.js';
+import type { FirstPrintFacts } from '../features/onboarding/firstPrint.js';
 import { printerHealth, runnerHealth } from '../lib/deviceHealth.js';
 import { formatCreatedAt } from '../lib/formatCreatedAt.js';
 import { formatRelativeTime } from '../lib/relativeTime.js';
@@ -73,14 +76,40 @@ export default function Dashboard() {
   const fetchJobs = useCallback(() => apiFetch<Job[]>('/jobs?limit=500'), []);
   const fetchPrinters = useCallback(() => apiFetch<Printer[]>('/printers'), []);
   const fetchRunners = useCallback(() => apiFetch<Runner[]>('/runners'), []);
+  const fetchSetupTemplates = useCallback(() => apiFetch<unknown[]>('/v1/templates'), []);
+  const fetchSetupProfiles = useCallback(() => apiFetch<unknown[]>('/v1/paper-profiles'), []);
+  const fetchSetupBindings = useCallback(() => apiFetch<unknown[]>('/v1/printer-template-bindings'), []);
+
+  // The guide only makes sense for a role that can perform the setup; other
+  // roles would get four buttons that end in a 403.
+  const canConfigureGuide =
+    useHasPermission('printer:create') &&
+    useHasPermission('template:create') &&
+    useHasPermission('paper-profile:create');
 
   const jobsResource = useApiResource(fetchJobs);
   const printersResource = useApiResource(fetchPrinters);
   const runnersResource = useApiResource(fetchRunners);
+  const setupTemplatesResource = useApiResource(fetchSetupTemplates, { enabled: canConfigureGuide });
+  const setupProfilesResource = useApiResource(fetchSetupProfiles, { enabled: canConfigureGuide });
+  const setupBindingsResource = useApiResource(fetchSetupBindings, { enabled: canConfigureGuide });
 
   const jobs = jobsResource.data ?? [];
   const printers = printersResource.data ?? [];
   const runners = runnersResource.data ?? [];
+
+  const setupFacts: FirstPrintFacts | null =
+    printersResource.data !== undefined &&
+    setupTemplatesResource.data !== undefined &&
+    setupProfilesResource.data !== undefined &&
+    setupBindingsResource.data !== undefined
+      ? {
+          printers: printersResource.data.length,
+          paperProfiles: setupProfilesResource.data.length,
+          templates: setupTemplatesResource.data.length,
+          bindings: setupBindingsResource.data.length,
+        }
+      : null;
 
   const resources = [jobsResource, printersResource, runnersResource];
   const failed = resources.filter((resource) => resource.error != null);
@@ -212,6 +241,8 @@ export default function Dashboard() {
         <ErrorState error={failed[0]!.error} title={t('page.dashboard.loadFailed')} onRetry={refreshAll} />
       ) : (
         <Stack gap="2xl">
+          {canConfigureGuide && setupFacts && <FirstPrintGuide facts={setupFacts} />}
+
           <Panel padding="md" className="ops-attention" aria-label={t('page.dashboard.attention')}>
             <div className="ops-attention__row">
               <Text as="span" size="label" weight="semibold" tone="muted" className="ops-attention__title">

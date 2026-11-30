@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage } from '../../../api/errors.js';
 import { useApiAction } from '../../../hooks/useApiAction.js';
 import { useApiResource } from '../../../hooks/useApiResource.js';
@@ -10,8 +10,14 @@ import {
   listPaperProfiles,
   updatePaperProfile,
 } from '../api/paperProfilesApi.js';
+import { resolvePaperProfileCode } from '../model/profileCode.js';
+import {
+  buildPaperProfileSaveValidation,
+  collectPaperProfileSaveIssues,
+  type PaperProfileSaveValidation,
+} from '../model/saveValidation.js';
 import { stringifyProfiles } from '../model/serialization.js';
-import { formatMessage, validateDynamicFields, validatePaperForm } from '../model/validation.js';
+import { formatMessage } from '../model/validation.js';
 import type { PaperProfile } from '../model/types.js';
 import type { PaperProfileEditor } from './usePaperProfileEditor.js';
 
@@ -21,6 +27,8 @@ export interface PersistenceMessages {
   exportFailed: string;
   importFailed: string;
   importedCount: (count: number) => string;
+  /** One-line summary shown when a save is blocked by validation. */
+  fixFields: string;
   validationMessage: (key: string) => string;
 }
 
@@ -34,22 +42,21 @@ export function usePaperProfilePersistence(
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
   const [pendingDeleteProfile, setPendingDeleteProfile] = useState<PaperProfile | null>(null);
   const deleteReturnFocusRef = useRef<HTMLElement | null>(null);
+  /**
+   * Last blocked save, shaped for the editor: one message per field, plus the
+   * control to focus. `null` means the form currently has nothing to complain
+   * about (never saved, or saved successfully).
+   */
+  const [saveValidation, setSaveValidation] = useState<PaperProfileSaveValidation | null>(null);
+  const saveAttemptRef = useRef(0);
+  const clearSaveValidation = useCallback(() => setSaveValidation(null), []);
 
   const saveAction = useApiAction(async () => {
-    const issues = [
-      ...validatePaperForm(editor.form),
-      ...validateDynamicFields(editor.form, editor.ux.dynamicFields),
-    ];
-    if (issues.length > 0) {
-      throw new Error(issues
-        .map((issue) => formatMessage(messages.validationMessage(issue.messageKey), issue.params ?? {}))
-        .join('; '));
-    }
-    const payload = {
-      ...editor.form,
-      code: editor.form.code || editor.form.name.toLowerCase().replace(/\s+/g, '_'),
-      fields: editor.ux.dynamicFields,
-    };
+    const form = editor.form;
+    // A blank code becomes an ASCII slug of the name; validation above has
+    // already blocked the save when not even that is possible.
+    const code = resolvePaperProfileCode(form.code, form.name) ?? form.code;
+    const payload = { ...form, code, fields: editor.ux.dynamicFields };
     return editor.state.editingProfileId
       ? updatePaperProfile(editor.state.editingProfileId, payload)
       : createPaperProfile(payload);
@@ -58,6 +65,21 @@ export function usePaperProfilePersistence(
 
   const save = useCallback(async () => {
     if (saveAction.pending) return false;
+    const issues = collectPaperProfileSaveIssues(editor.form, editor.ux.dynamicFields);
+    if (issues.length > 0) {
+      // Keep the form exactly as entered: mark the offending controls, ask for
+      // a retry in one short line, and let the caller focus the first field.
+      const attempt = saveAttemptRef.current + 1;
+      saveAttemptRef.current = attempt;
+      setSaveValidation(buildPaperProfileSaveValidation(
+        issues,
+        (issue) => formatMessage(messages.validationMessage(issue.messageKey), issue.params ?? {}),
+        attempt,
+      ));
+      editor.saveFailed(messages.fixFields);
+      return false;
+    }
+    setSaveValidation(null);
     editor.saveStarted();
     const profile = await saveAction.run();
     const err = saveAction.getError();
@@ -68,7 +90,17 @@ export function usePaperProfilePersistence(
     editor.saveSucceeded(profile?.id);
     profilesResource.refresh();
     return true;
-  }, [editor, messages.saveFailed, profilesResource, saveAction]);
+  }, [editor, messages.fixFields, messages.saveFailed, messages.validationMessage, profilesResource, saveAction]);
+
+  // A different profile, a fresh editor ("New profile"), or a form that has
+  // since saved successfully has different problems: never carry the previous
+  // blocked save's highlights across. "error" and "dirty" keep them on purpose,
+  // so the operator can still see what a failed save complained about.
+  const editingProfileId = editor.state.editingProfileId;
+  const saveStatus = editor.state.saveStatus;
+  useEffect(() => {
+    if (saveStatus === 'idle' || saveStatus === 'saved') setSaveValidation(null);
+  }, [editingProfileId, saveStatus]);
 
   const requestDelete = useCallback((profile: PaperProfile, returnFocus?: HTMLElement | null) => {
     deleteReturnFocusRef.current = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -123,6 +155,8 @@ export function usePaperProfilePersistence(
     setFeedback,
     save,
     savePending: saveAction.pending,
+    saveValidation,
+    clearSaveValidation,
     pendingDeleteProfile,
     deletePending: deleteAction.pending,
     requestDelete,

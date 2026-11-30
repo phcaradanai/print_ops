@@ -248,6 +248,119 @@ function statusBucketLabel(t: (key: string) => string, bucket: StatusBucket): st
   return t(STATUS_BUCKET_LABEL_KEYS[bucket]);
 }
 
+/**
+ * A remote re-print is a physical copy. The dashboard has always sent at most
+ * 20 per request; making that ceiling visible in the input and the clamp keeps
+ * a stray keystroke from ordering a hundred labels.
+ */
+export const MAX_REPRINT_COPIES = 20;
+
+/** One row of the reprint result list: what was asked of the station and what came back. */
+export interface ControlReprintOutcome {
+  jobId: string;
+  copies: number;
+  /** The operator-supplied cause, repeated per row so the result stays auditable. */
+  reason: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface ControlReprintSummary {
+  total: number;
+  succeeded: number;
+  failed: number;
+  allSucceeded: boolean;
+  failedJobIds: string[];
+}
+
+/** Whole copies only, inside 1 … MAX_REPRINT_COPIES. */
+export function clampReprintCopies(value: number | string | null | undefined): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(parsed)) return 1;
+  return Math.min(MAX_REPRINT_COPIES, Math.max(1, Math.round(parsed)));
+}
+
+/**
+ * The copy count the integration originally asked for, uncapped on purpose.
+ * The 20-copy ceiling belongs to the batch input (one request), not to the
+ * truth about the job: a 25-copy job must still display 25 and be flagged when
+ * the plan prints fewer, or the dialog would hide a real deviation.
+ */
+export function originalCopies(job: { copies?: number | null }): number {
+  const requested = job.copies ?? 1;
+  if (!Number.isFinite(requested)) return 1;
+  return Math.max(1, Math.round(requested));
+}
+
+/**
+ * The batch default is the highest original, never a hardcoded 1: a five-copy
+ * sticker must not silently shrink to one because it was selected with others.
+ * The plan itself is capped at the request ceiling; when that cap is below an
+ * original (e.g. 25 copies) the deviation count makes the operator confirm it.
+ */
+export function defaultBatchCopies(
+  jobs: ReadonlyArray<{ copies?: number | null }>,
+): number {
+  let highest = 1;
+  for (const job of jobs) highest = Math.max(highest, originalCopies(job));
+  return clampReprintCopies(highest);
+}
+
+/**
+ * How many jobs the single batch input would print with something other than
+ * their original copy count. The dialog carries one copies input for the whole
+ * batch, so any non-zero count is a deviation the operator must confirm
+ * explicitly before a physical copy is requested.
+ */
+export function countReprintCopyDeviations(
+  jobs: ReadonlyArray<{ copies?: number | null }>,
+  copies: number,
+): number {
+  const planned = clampReprintCopies(copies);
+  return jobs.filter((job) => originalCopies(job) !== planned).length;
+}
+
+/** Empty or whitespace-only is not a cause; the audit trail requires one. */
+export function validateReprintReason(reason: string): 'required' | null {
+  return reason.trim().length === 0 ? 'required' : null;
+}
+
+/** Per-job accounting of one batch: a single generic notice cannot tell these apart. */
+export function summarizeReprintResults(
+  outcomes: ReadonlyArray<ControlReprintOutcome>,
+): ControlReprintSummary {
+  const failedJobIds = outcomes
+    .filter((outcome) => !outcome.ok)
+    .map((outcome) => outcome.jobId);
+  return {
+    total: outcomes.length,
+    succeeded: outcomes.length - failedJobIds.length,
+    failed: failedJobIds.length,
+    allSucceeded: outcomes.length > 0 && failedJobIds.length === 0,
+    failedJobIds,
+  };
+}
+
+/**
+ * After a partial failure the dialog keeps exactly the jobs that did not print.
+ * A target with no recorded outcome stays selected too: an unaccounted request
+ * is not a success, and dropping it would hide a duplicate risk.
+ */
+export function retainFailedReprintTargets<T extends { id: string }>(
+  targets: ReadonlyArray<T>,
+  outcomes: ReadonlyArray<ControlReprintOutcome>,
+): T[] {
+  const succeeded = new Set(
+    outcomes.filter((outcome) => outcome.ok).map((outcome) => outcome.jobId),
+  );
+  return targets.filter((target) => !succeeded.has(target.id));
+}
+
+/** Short id for the confirmation list; the full id stays in the drawer and the audit trail. */
+export function shortJobId(id: string): string {
+  return id.slice(0, 8);
+}
+
 export default function WebControlJobs() {
   const { locale, t } = useLocale();
   const navigate = useNavigate();
@@ -379,9 +492,22 @@ export default function WebControlJobs() {
   const [reprintTargets, setReprintTargets] = useState<ControlSyncedJobItem[]>([]);
   const [reviewBusyJobId, setReviewBusyJobId] = useState<string | null>(null);
   const [reprintCopies, setReprintCopies] = useState(1);
+  const [reprintCopiesConfirmed, setReprintCopiesConfirmed] = useState(false);
   const [reprintReason, setReprintReason] = useState('');
+  const [reprintReasonTouched, setReprintReasonTouched] = useState(false);
   const [reprintConfirmed, setReprintConfirmed] = useState(false);
   const [reprintBusy, setReprintBusy] = useState(false);
+  /**
+   * Per-job outcomes of the last batch. Kept after a partial failure so the
+   * dialog can say which rows printed and which did not, instead of a single
+   * failure notice that libels the jobs that already went through.
+   */
+  const [reprintOutcomes, setReprintOutcomes] = useState<ControlReprintOutcome[] | null>(null);
+  /**
+   * Hard double-submit guard. State disables the button a render later; a second
+   * click in the same frame must not start a second batch of physical copies.
+   */
+  const reprintBusyRef = useRef(false);
 
   const selectedDevice = useMemo(
     () => (selectedDeviceId ? devices.find((device) => device.deviceId === selectedDeviceId) : undefined),
@@ -701,7 +827,10 @@ export default function WebControlJobs() {
     setSelectedJobIds([]);
     setDrawerJobId(null);
     setReprintTargets([]);
+    setReprintOutcomes(null);
     setReprintConfirmed(false);
+    setReprintCopiesConfirmed(false);
+    setReprintReasonTouched(false);
     setSearchTechnical(true);
     setStatusFilter('ALL');
     setOutcomeFilter('ALL');
@@ -1119,11 +1248,29 @@ export default function WebControlJobs() {
   const openReprintDialog = (jobs: ControlSyncedJobItem[]) => {
     if (!canReprint || jobs.length === 0) return;
     setReprintTargets(jobs);
-    setReprintCopies(jobs.length === 1 ? Math.max(1, jobs[0]?.copies ?? 1) : 1);
-    setReprintReason(t('control.jobs.reprintReasonDefault'));
+    // The batch input starts at the highest original so a multi-job selection
+    // never collapses to one copy; the per-job list shows what each job asked for.
+    setReprintCopies(defaultBatchCopies(jobs));
+    setReprintCopiesConfirmed(false);
+    // Empty on purpose: a prefilled sentence would make the audit entry say the
+    // same thing for every operator and every cause.
+    setReprintReason('');
+    setReprintReasonTouched(false);
+    setReprintOutcomes(null);
     setReprintConfirmed(false);
     setNotice(null);
   };
+
+  const closeReprintDialog = useCallback(() => {
+    // A batch in flight keeps the dialog: leaving mid-loop while later jobs
+    // still land would attach the outcomes to a dialog the operator dismissed.
+    if (reprintBusy) return;
+    setReprintTargets([]);
+    setReprintOutcomes(null);
+    setReprintCopiesConfirmed(false);
+    setReprintConfirmed(false);
+    setReprintReasonTouched(false);
+  }, [reprintBusy]);
 
   /**
    * Acknowledge a job, optionally with the answer only a person can give: did
@@ -1238,70 +1385,114 @@ export default function WebControlJobs() {
     [reprintStationIds, stationNameFor],
   );
 
-  const reprintDestinations = useMemo(() => {
-    const seen = new Set<string>();
-    const destinations: string[] = [];
-    for (const job of reprintTargets) {
-      const destination = formatMsg(t('control.jobs.destinationOnStation'), {
-        printer: job.printerCode || job.printerId,
-        station: stationNameFor(job.deviceId),
-      });
-      if (!seen.has(destination)) {
-        seen.add(destination);
-        destinations.push(destination);
-      }
-    }
-    return destinations;
-  }, [reprintTargets, stationNameFor, t]);
+  const reprintCopiesPlanned = clampReprintCopies(reprintCopies);
+
+  const reprintCopiesDeviationCount = useMemo(
+    () => countReprintCopyDeviations(reprintTargets, reprintCopiesPlanned),
+    [reprintTargets, reprintCopiesPlanned],
+  );
+
+  const reprintReasonIssue = validateReprintReason(reprintReason);
+
+  const reprintSummary = useMemo(
+    () => (reprintOutcomes ? summarizeReprintResults(reprintOutcomes) : null),
+    [reprintOutcomes],
+  );
+
+  /**
+   * The safety gate is the duplicate-risk acknowledgement, plus an explicit
+   * choice whenever the batch copies input stops matching the originals.
+   */
+  const reprintCanSubmit =
+    reprintTargets.length > 0 &&
+    !reprintBusy &&
+    reprintConfirmed &&
+    reprintReasonIssue === null &&
+    (reprintCopiesDeviationCount === 0 || reprintCopiesConfirmed);
 
   const handleSubmitReprint = async () => {
+    if (!reprintCanSubmit || reprintBusyRef.current) return;
+    reprintBusyRef.current = true;
     const reason = reprintReason.trim();
-    if (reprintTargets.length === 0 || !reprintConfirmed || !reason) return;
-    const copies = Math.min(20, Math.max(1, Math.round(Number(reprintCopies) || 1)));
+    const copies = clampReprintCopies(reprintCopies);
+    const targets = reprintTargets;
 
     setReprintBusy(true);
+    setReprintOutcomes(null);
+    const outcomes: ControlReprintOutcome[] = [];
     try {
-      for (const job of reprintTargets) {
+      for (const job of targets) {
         // The station comes from the job, not the current route: a batch in All
         // stations can target several devices at once.
-        await apiFetch(
-          `/v1/control/devices/${encodeURIComponent(job.deviceId)}/jobs/${encodeURIComponent(job.id)}/reprint`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              printerId: job.printerId,
-              copies,
-              reason,
-              confirmedDuplicateRisk: true,
-            }),
-          },
-        );
-      }
-      const stations = reprintStationNames.join(', ');
-      setNotice({
-        tone: 'success',
-        message:
-          reprintTargets.length === 1
-            ? formatMsg(t('control.jobs.reprintSuccessSingle'), {
-                id: reprintTargets[0]?.id.slice(0, 12) ?? '',
-                station: stations,
-              })
-            : formatMsg(t('control.jobs.reprintSuccessBatch'), {
-                count: reprintTargets.length,
-                station: stations,
+        try {
+          await apiFetch(
+            `/v1/control/devices/${encodeURIComponent(job.deviceId)}/jobs/${encodeURIComponent(job.id)}/reprint`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                printerId: job.printerId,
+                copies,
+                reason,
+                confirmedDuplicateRisk: true,
               }),
-      });
-      setReprintTargets([]);
-      setSelectedJobIds([]);
-      fleetResource.refresh();
-    } catch (err) {
-      setNotice({
-        tone: 'error',
-        message: formatMsg(t('control.jobs.reprintFailed'), { message: errorMessage(err) }),
-      });
+            },
+          );
+          outcomes.push({ jobId: job.id, copies, reason, ok: true });
+        } catch (err) {
+          // One job failing must not abort the rest of the batch: the operator
+          // selected several stations and each outcome has to be reported.
+          outcomes.push({ jobId: job.id, copies, reason, ok: false, error: errorMessage(err) });
+        }
+      }
     } finally {
+      reprintBusyRef.current = false;
       setReprintBusy(false);
+      setReprintOutcomes(outcomes);
+      fleetResource.refresh();
+
+      const failedTargets = retainFailedReprintTargets(targets, outcomes);
+      const summary = summarizeReprintResults(outcomes);
+      if (failedTargets.length === 0) {
+        const stations = reprintStationNames.join(', ');
+        setNotice({
+          tone: 'success',
+          message:
+            targets.length === 1
+              ? formatMsg(t('control.jobs.reprintSuccessSingle'), {
+                  id: shortJobId(targets[0]?.id ?? ''),
+                  station: stations,
+                })
+              : formatMsg(t('control.jobs.reprintSuccessBatch'), {
+                  count: targets.length,
+                  station: stations,
+                }),
+        });
+        setReprintTargets([]);
+        setSelectedJobIds([]);
+        setReprintReason('');
+        setReprintReasonTouched(false);
+        setReprintCopies(1);
+        setReprintCopiesConfirmed(false);
+        setReprintConfirmed(false);
+        // Every job is accounted for, so there is no open result to review.
+        setReprintOutcomes(null);
+      } else {
+        // Partial failure keeps the dialog open on the jobs that did not print.
+        // The printed ones stay in the results list above the fields.
+        setReprintTargets(failedTargets);
+        setSelectedJobIds(failedTargets.map((job) => job.id));
+        // A retry is another physical copy: the operator re-acknowledges it.
+        setReprintConfirmed(false);
+        setReprintCopiesConfirmed(false);
+        setNotice({
+          tone: 'error',
+          message: formatMsg(t('control.jobs.reprintPartialFailedNotice'), {
+            sent: summary.succeeded,
+            failed: summary.failed,
+          }),
+        });
+      }
     }
   };
 
@@ -2422,7 +2613,7 @@ export default function WebControlJobs() {
       {/* Reprint confirmation: never opened from a row, always explicit. */}
       <Dialog
         open={reprintTargets.length > 0}
-        onClose={() => setReprintTargets([])}
+        onClose={closeReprintDialog}
         title={
           reprintStationIds.length === 1
             ? formatMsg(t('control.jobs.reprintDialogTitle'), {
@@ -2441,15 +2632,15 @@ export default function WebControlJobs() {
         dismissOnBackdrop={false}
         footer={
           <>
-            <Button variant="secondary" onClick={() => setReprintTargets([])}>
+            <Button variant="secondary" disabled={reprintBusy} onClick={closeReprintDialog}>
               {t('common.cancel')}
             </Button>
             <Button
               variant={hasUnknownOutcomeTarget || hasPrintedTarget ? 'danger' : 'primary'}
               busy={reprintBusy}
               busyLabel={t('control.jobs.reprintSubmitting')}
-              disabled={!reprintConfirmed || !reprintReason.trim()}
-              onClick={handleSubmitReprint}
+              disabled={!reprintCanSubmit}
+              onClick={() => void handleSubmitReprint()}
             >
               {t('control.jobs.reprintSubmit')}
             </Button>
@@ -2466,34 +2657,108 @@ export default function WebControlJobs() {
                   count: reprintTargets.length,
                 })}
           </Text>
+          {/*
+            One row per target: short id, station status, destination and the
+            copies it originally asked for. A batch can span stations, so no
+            single destination line can stand in for all of them.
+          */}
           <Stack gap="xs">
             <Text size="label" weight="semibold" tone="muted">
-              {t('control.jobs.detailDestination')}
+              {t('control.jobs.reprintTargetsLabel')}
             </Text>
-            {reprintDestinations.map((destination) => (
-              <Text key={destination} wrap>
-                {destination}
-              </Text>
+            {reprintTargets.map((job) => (
+              <Stack key={job.id} gap="xs">
+                <Inline gap="sm">
+                  <Mono>{shortJobId(job.id)}</Mono>
+                  <StatusBadge status={job.status} size="sm" />
+                  <Text wrap>
+                    {formatMsg(t('control.jobs.destinationOnStation'), {
+                      printer: job.printerCode || job.printerId,
+                      station: stationNameFor(job.deviceId),
+                    })}
+                  </Text>
+                </Inline>
+                <Text size="label" tone="muted" wrap>
+                  {formatMsg(t('control.jobs.reprintTargetCopies'), {
+                    original: originalCopies(job),
+                    planned: reprintCopiesPlanned,
+                  })}
+                </Text>
+              </Stack>
             ))}
           </Stack>
-          <FormField label={t('control.jobs.reprintCopiesLabel')}>
+          {reprintOutcomes && reprintSummary && !reprintSummary.allSucceeded && (
+            <Alert tone="error" title={t('control.jobs.reprintResultsTitle')}>
+              <Stack gap="xs">
+                {reprintOutcomes.map((outcome) => (
+                  <Inline key={outcome.jobId} gap="sm">
+                    <Mono>{shortJobId(outcome.jobId)}</Mono>
+                    {outcome.ok ? (
+                      <Text>{t('control.jobs.reprintResultSent')}</Text>
+                    ) : (
+                      <Text tone="danger" wrap>
+                        {formatMsg(t('control.jobs.reprintResultNotSent'), {
+                          error: outcome.error ?? t('common.error'),
+                        })}
+                      </Text>
+                    )}
+                  </Inline>
+                ))}
+                <Text size="label" tone="muted" wrap>
+                  {formatMsg(t('control.jobs.reprintResultsReason'), {
+                    reason: reprintOutcomes[0]?.reason ?? reprintReason.trim(),
+                  })}
+                </Text>
+              </Stack>
+            </Alert>
+          )}
+          <FormField
+            label={t('control.jobs.reprintCopiesLabel')}
+            hint={t('control.jobs.reprintCopiesHint')}
+          >
             {(control) => (
               <Input
                 {...control}
                 type="number"
                 min={1}
-                max={20}
+                max={MAX_REPRINT_COPIES}
                 value={reprintCopies}
-                onChange={(event) => setReprintCopies(Number(event.target.value) || 1)}
+                onChange={(event) => {
+                  // Clamp in the state, not just the attribute: a typed 500
+                  // must become 20 before it can reach the submit handler.
+                  setReprintCopies(clampReprintCopies(event.target.value));
+                  setReprintCopiesConfirmed(false);
+                }}
               />
             )}
           </FormField>
-          <FormField label={t('control.jobs.reprintReasonLabel')} required>
+          {reprintCopiesDeviationCount > 0 && (
+            <Checkbox
+              label={formatMsg(t('control.jobs.reprintCopiesConfirmLabel'), {
+                count: reprintCopiesDeviationCount,
+              })}
+              checked={reprintCopiesConfirmed}
+              onChange={(event) => setReprintCopiesConfirmed(event.target.checked)}
+            />
+          )}
+          <FormField
+            label={t('control.jobs.reprintReasonLabel')}
+            required
+            requiredLabel={t('common.required')}
+            hint={t('control.jobs.reprintReasonHint')}
+            error={
+              reprintReasonTouched && reprintReasonIssue === 'required'
+                ? t('control.jobs.reprintReasonRequired')
+                : undefined
+            }
+          >
             {(control) => (
               <Input
                 {...control}
                 value={reprintReason}
+                placeholder={t('control.jobs.reprintReasonPlaceholder')}
                 onChange={(event) => setReprintReason(event.target.value)}
+                onBlur={() => setReprintReasonTouched(true)}
               />
             )}
           </FormField>

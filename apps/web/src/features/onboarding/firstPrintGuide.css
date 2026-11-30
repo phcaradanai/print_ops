@@ -1,0 +1,82 @@
+/* First-print setup guide, scoped to the Dashboard card.
+   Only tokens from the shared palette; no literal colours or font sizes. */
+
+.first-print__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+}
+
+.first-print__intro {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+
+.first-print__steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--spacing-sm);
+}
+
+.first-print__step {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-subtle);
+}
+
+.first-print__step--done {
+  background: transparent;
+  border: 1px solid var(--neutral-border);
+}
+
+.first-print__marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 999px;
+  background: var(--neutral-border);
+  color: var(--neutral-text);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.first-print__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.first-print__action {
+  justify-self: end;
+}
+
+@media (max-width: 640px) {
+  .first-print__head {
+    flex-wrap: wrap;
+  }
+
+  .first-print__intro {
+    flex: 1 1 12rem;
+  }
+
+  .first-print__step {
+    grid-template-columns: 2rem minmax(0, 1fr);
+  }
+
+  .first-print__action {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
