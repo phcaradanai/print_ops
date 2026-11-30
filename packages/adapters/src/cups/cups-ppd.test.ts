@@ -179,7 +179,10 @@ describe('CUPS PPD upload', () => {
     expect(result.ok).toBe(true);
     expect(posts).toHaveLength(1);
     expect(posts[0]!.path).toBe('/admin/');
-    expect(posts[0]!.contentType).toBe('application/vnd.cups-ppd');
+    // CUPS routes by Content-Type: only application/ipp reaches the IPP handler.
+    // Labelling the body application/vnd.cups-ppd made the scheduler answer HTTP
+    // 200 with no IPP body and never install the PPD.
+    expect(posts[0]!.contentType).toBeUndefined();
     // The driver bytes start exactly where the IPP message ends.
     const start = posts[0]!.body.indexOf(PPD);
     expect(start).toBeGreaterThan(9);
