@@ -152,6 +152,25 @@ const DEFAULT_SOCKET = '/run/cups/cups.sock';
 const DEFAULT_CUPS_PORT = 631;
 
 /**
+ * A CUPS-Add-Modify-Printer request that uploads a driver carries the PPD bytes
+ * after the IPP message and labels the body with this media type instead of
+ * `application/ipp`; the scheduler then installs that file as the queue's PPD.
+ */
+const CUPS_PPD_CONTENT_TYPE = 'application/vnd.cups-ppd';
+
+/**
+ * The name CUPS keeps for an uploaded PPD: a plain file name without any
+ * directory part. The provisioning service sanitises the operator's file name
+ * first; this keeps a direct adapter call from ever passing a path to CUPS.
+ */
+function ppdUploadName(fileName: string): string {
+  const basename = fileName.replace(/\\/g, '/').split('/').pop()?.trim() ?? '';
+  const cleaned = basename.replace(/[^A-Za-z0-9._+-]+/g, '_').replace(/^\.+/, '') || 'uploaded';
+  const named = /\.ppd$/i.test(cleaned) ? cleaned : `${cleaned}.ppd`;
+  return named.length <= 128 ? named : `${named.slice(0, 124)}.ppd`;
+}
+
+/**
  * Derive the admin transport from the configured `CUPS_SERVER`. A path means
  * the local scheduler socket (the app image default); anything else is a host
  * with an optional port, mirroring what `CUPS_SERVER` accepts for `lpstat`.
@@ -376,6 +395,9 @@ export class CupsAdminClient {
    * Create (or update) a CUPS queue that points at a discovered device.
    * `ppd-name=everywhere` selects the driverless IPP Everywhere PPD, which is
    * the only driver PrintOps can choose without guessing a vendor PPD name.
+   * An uploaded `ppdFile` is installed instead: CUPS-Add-Modify-Printer accepts
+   * the driver bytes appended to the IPP message, and `ppd-name` only names the
+   * file the scheduler keeps for the queue.
    */
   async addPrinter(
     input: {
@@ -385,19 +407,40 @@ export class CupsAdminClient {
       location?: string;
       shared?: boolean;
       ppdName?: string;
+      /** Raw PPD chosen by an operator; it wins over `ppdName`. */
+      ppdFile?: { fileName: string; content: Buffer };
     },
     options: IppRequestOptions = {},
   ): Promise<CupsAdminResult> {
+    const uploaded = input.ppdFile;
     const attributes: IppAttribute[] = [
       ...baseAttributes(this.transport, input.name, options),
       { tag: IPP_TAGS.name, name: 'printer-name', value: input.name },
       { tag: IPP_TAGS.uri, name: 'device-uri', value: input.deviceUri },
-      { tag: IPP_TAGS.name, name: 'ppd-name', value: input.ppdName ?? 'everywhere' },
+      { tag: IPP_TAGS.name, name: 'ppd-name', value: uploaded ? ppdUploadName(uploaded.fileName) : input.ppdName ?? 'everywhere' },
       { tag: IPP_TAGS.boolean, name: 'printer-is-shared', value: input.shared ?? true },
     ];
     if (input.info) attributes.push({ tag: IPP_TAGS.text, name: 'printer-info', value: input.info });
     if (input.location) attributes.push({ tag: IPP_TAGS.text, name: 'printer-location', value: input.location });
-    return this.send(IPP_OPERATIONS.cupsAddModifyPrinter, 'CUPS-Add-Modify-Printer', '/admin/', attributes, options);
+    if (!uploaded) {
+      return this.send(IPP_OPERATIONS.cupsAddModifyPrinter, 'CUPS-Add-Modify-Printer', '/admin/', attributes, options);
+    }
+    if (uploaded.content.length === 0) {
+      return {
+        ok: false,
+        transport: targetOf(this.transport),
+        unauthorized: false,
+        notFound: false,
+        message: `The uploaded PPD file ${ppdUploadName(uploaded.fileName)} is empty`,
+      };
+    }
+    // CUPS reads a PPD upload as the IPP message with the driver bytes appended
+    // straight after the end-of-attributes tag, labelled application/vnd.cups-ppd.
+    const body = Buffer.concat([
+      encodeIppRequest(IPP_OPERATIONS.cupsAddModifyPrinter, attributes),
+      uploaded.content,
+    ]);
+    return this.sendBody('CUPS-Add-Modify-Printer', '/admin/', body, options, CUPS_PPD_CONTENT_TYPE);
   }
 
   /** Remove a queue. Idempotent: a missing queue reports `notFound`. */
@@ -498,12 +541,27 @@ export class CupsAdminClient {
     attributes: IppAttribute[],
     options: IppRequestOptions,
   ): Promise<CupsAdminResult> {
-    const body = encodeIppRequest(operation, attributes);
+    return this.sendBody(label, path, encodeIppRequest(operation, attributes), options);
+  }
+
+  /**
+   * Send one prepared IPP body. Almost every administrative operation is a bare
+   * IPP message; a PPD upload appends the driver bytes and changes the
+   * Content-Type, so the body and its media type are decided by the caller.
+   */
+  private async sendBody(
+    label: string,
+    path: string,
+    body: Buffer,
+    options: IppRequestOptions,
+    contentType?: string,
+  ): Promise<CupsAdminResult> {
     try {
       const response = await this.post(targetOf(this.transport), path, body, {
         timeoutMs: options.timeoutMs ?? 10_000,
         credentials: options.credentials,
         timeoutError: `${label} timed out`,
+        ...(contentType ? { contentType } : {}),
       });
       // Check the HTTP status first: an unauthenticated CUPS answers 401 with
       // an HTML login page, which must not be parsed as IPP.

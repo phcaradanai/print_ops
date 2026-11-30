@@ -17,7 +17,7 @@ import {
 } from '../infra/cups-server-settings.js';
 import { replyCupsFailure } from '../infra/http/cups-failure.js';
 import { parseNetworkTargets } from '../services/network-printer-search.service.js';
-import type { CupsProvisioningService, CupsQueueInput } from '../services/cups-provisioning.service.js';
+import type { CupsPpdUpload, CupsProvisioningService, CupsQueueInput } from '../services/cups-provisioning.service.js';
 import { requirePermission } from './v1/permission-guard.js';
 
 /** Accept either explicit hosts or the CIDR/range input the scan form uses. */
@@ -33,6 +33,47 @@ function requestedHosts(body: { targets?: string; hosts?: string[] }): string[] 
     if (/^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(targets)) return [targets];
     throw error;
   }
+}
+
+/**
+ * The queue body carries an optional uploaded PPD. It travels as base64 because
+ * the request is JSON; the service receives the decoded bytes.
+ */
+type CupsQueueBody = Omit<CupsQueueInput, 'ppdFile'> & {
+  ppdFile?: { fileName?: string; contentBase64?: string };
+  adminUser?: string;
+  adminPassword?: string;
+};
+
+/**
+ * Decode a base64 PPD upload into the bytes CUPS must receive. Node's decoder
+ * silently ignores characters it does not recognise, so a damaged transfer is
+ * caught by requiring the canonical round trip instead of posting a corrupt
+ * driver that only fails later inside the scheduler.
+ */
+function decodePpdUpload(
+  upload: { fileName?: string; contentBase64?: string } | undefined,
+): CupsPpdUpload | undefined {
+  if (!upload) return undefined;
+  const fileName = String(upload.fileName ?? '').trim();
+  const contentBase64 = String(upload.contentBase64 ?? '').trim();
+  if (!fileName || !contentBase64) {
+    throw new AppError(
+      'CUPS_PPD_INVALID',
+      'The uploaded PPD file is empty. Choose the .ppd file from the printer driver package again.',
+      422,
+    );
+  }
+  const content = Buffer.from(contentBase64, 'base64');
+  const canonical = content.toString('base64').replace(/=+$/, '');
+  if (content.length === 0 || canonical !== contentBase64.replace(/=+$/, '')) {
+    throw new AppError(
+      'CUPS_PPD_INVALID',
+      'The uploaded PPD could not be decoded. Choose the .ppd file again.',
+      422,
+    );
+  }
+  return { fileName, content };
 }
 
 export async function printerRoutes(
@@ -255,14 +296,25 @@ export async function printerRoutes(
   };
 
   // Create the CUPS queue for a device and register it, in one call.
-  app.post<{ Body: CupsQueueInput & { adminUser?: string; adminPassword?: string } }>('/printers/cups-queues', {
+  app.post<{ Body: CupsQueueBody }>('/printers/cups-queues', {
     onRequest: [requirePermission('printer:create')],
+    // A 2 MiB PPD becomes ~2.8 MB of base64 JSON, above Fastify's 1 MiB default;
+    // the schema's 4,000,000-character ceiling keeps the payload bounded.
+    bodyLimit: 4 * 1024 * 1024,
     schema: { body: {
       type: 'object', properties: {
         queue: { type: 'string', maxLength: 127 },
         host: { type: 'string', maxLength: 260 },
         deviceUri: { type: 'string', maxLength: 512 },
         ppdName: { type: 'string', maxLength: 256 },
+        ppdFile: {
+          type: 'object',
+          required: ['fileName', 'contentBase64'],
+          properties: {
+            fileName: { type: 'string', maxLength: 128 },
+            contentBase64: { type: 'string', maxLength: 4000000 },
+          },
+        },
         info: { type: 'string', maxLength: 127 },
         location: { type: 'string', maxLength: 127 },
         adminUser: { type: 'string', maxLength: 64 },
@@ -273,11 +325,13 @@ export async function printerRoutes(
     if (!deps.cupsProvisioning) throw new NotFoundError('CUPS', 'local adapter');
     const credentials = await adminCredentials({ user: req.body.adminUser, password: req.body.adminPassword });
     try {
+      const ppdFile = decodePpdUpload(req.body.ppdFile);
       const result = await deps.cupsProvisioning.createQueue({
         queue: req.body.queue,
         host: req.body.host,
         deviceUri: req.body.deviceUri,
         ppdName: req.body.ppdName,
+        ...(ppdFile ? { ppdFile } : {}),
         info: req.body.info,
         location: req.body.location,
       }, (req.user as { sub: string }).sub, credentials);

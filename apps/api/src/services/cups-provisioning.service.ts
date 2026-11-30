@@ -52,9 +52,21 @@ export type CupsQueueInput = {
   deviceUri?: string;
   /** CUPS PPD to install: `raw`, `everywhere`, or an installed PPD name. */
   ppdName?: string;
+  /** Raw PPD uploaded by the operator; it wins over `ppdName`. */
+  ppdFile?: CupsPpdUpload;
   info?: string;
   location?: string;
 };
+
+/** A PPD file chosen in the UI, decoded to its original bytes. */
+export type CupsPpdUpload = { fileName: string; content: Buffer };
+
+/** Ceiling for a driver upload; a PPD is a text descriptor, usually < 200 KiB. */
+export const MAX_PPD_UPLOAD_BYTES = 2 * 1024 * 1024;
+/** A PPD declares its format with this line near the top of the file. */
+const PPD_SIGNATURE = Buffer.from('*PPD-Adobe:');
+/** How far into the file the signature may appear. */
+const PPD_SIGNATURE_WINDOW = 4096;
 
 /** CUPS backends PrintOps may hand to a queue as its device URI. */
 const DEVICE_URI_SCHEME = /^(ipps?|socket|lpd|usb|escposack):\/\//i;
@@ -79,6 +91,55 @@ function normalizePpdName(value: string | undefined, deviceUri: string): string 
     );
   }
   return requested;
+}
+
+/** CUPS queue creation refused an uploaded PPD; the message says how to fix it. */
+function invalidPpdUpload(message: string): AppError {
+  return new AppError('CUPS_PPD_INVALID', message, 422);
+}
+
+/**
+ * Accept only a plausible PPD upload, before CUPS is contacted at all.
+ *
+ * CUPS trusts whatever body it receives as the queue's driver, so a truncated
+ * download, a ZIP renamed to `.ppd`, or a 20 MiB file would either break the
+ * queue or waste the scheduler's memory. The checks below are cheap and local:
+ * size ceiling, the `*PPD-Adobe:` header in the first 4 KiB, and a plain
+ * basename that ends in `.ppd`.
+ */
+function normalizePpdUpload(upload: CupsPpdUpload): CupsPpdUpload {
+  const content = upload.content;
+  if (!Buffer.isBuffer(content) || content.length === 0) {
+    throw invalidPpdUpload(
+      'The uploaded PPD file is empty. Choose the .ppd file from the printer driver package again.',
+    );
+  }
+  if (content.length > MAX_PPD_UPLOAD_BYTES) {
+    const mebibytes = (content.length / (1024 * 1024)).toFixed(1);
+    throw invalidPpdUpload(
+      `The uploaded PPD is ${mebibytes} MiB. A queue accepts at most 2 MiB, so choose a smaller .ppd file.`,
+    );
+  }
+  if (!content.subarray(0, PPD_SIGNATURE_WINDOW).includes(PPD_SIGNATURE)) {
+    throw invalidPpdUpload(
+      'The uploaded file is not a PostScript printer description: no *PPD-Adobe: header was found in its first 4 KiB. Choose the .ppd file from the printer driver package.',
+    );
+  }
+  const supplied = String(upload.fileName ?? '').trim();
+  const basename = supplied.replace(/\\/g, '/').split('/').pop()?.trim() ?? '';
+  const cleaned = basename.replace(/[^A-Za-z0-9._+-]+/g, '_').replace(/^\.+/, '');
+  if (!cleaned) {
+    throw invalidPpdUpload(
+      'The uploaded PPD needs a file name, for example epson-tm-l100.ppd.',
+    );
+  }
+  const fileName = /\.ppd$/i.test(cleaned) ? cleaned : `${cleaned}.ppd`;
+  if (fileName.length > 128) {
+    throw invalidPpdUpload(
+      'The uploaded PPD file name is longer than 128 characters. Rename the file and choose it again.',
+    );
+  }
+  return { fileName, content };
 }
 
 export class CupsProvisioningService {
@@ -109,10 +170,13 @@ export class CupsProvisioningService {
     actorId: string,
     credentials?: CupsAdminCredentials,
   ): Promise<CupsQueueCreation> {
+    // Validate the upload first: an unusable PPD must fail before any probe or
+    // CUPS request, and when it is valid it replaces the PPD-name choice.
+    const uploadedPpd = input.ppdFile ? normalizePpdUpload(input.ppdFile) : undefined;
     const device = await this.resolveDevice(input, credentials);
     const queue = this.normalizeQueueName(input.queue, device);
     const connectionUri = `cups://${queue}`;
-    const ppdName = normalizePpdName(input.ppdName, device.uri);
+    const ppdName = uploadedPpd ? uploadedPpd.fileName : normalizePpdName(input.ppdName, device.uri);
 
     const existingQueues = await this.cups.listPrinters();
     let created = false;
@@ -122,6 +186,7 @@ export class CupsProvisioningService {
           name: queue,
           deviceUri: device.uri,
           ppdName,
+          ...(uploadedPpd ? { ppdFile: uploadedPpd } : {}),
           info: input.info ?? device.makeModel ?? device.info ?? queue,
           location: input.location,
           shared: true,

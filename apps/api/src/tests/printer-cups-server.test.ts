@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AdapterRegistry,
   CupsPrinterAdapter,
+  IPP_TAGS,
+  encodeIppAttribute,
   type CupsAdminCredentialProbe,
   type CupsCommandCapture,
   type CupsCommandResult,
@@ -18,7 +20,7 @@ import { InMemoryAuditRepository } from '../infra/repos/in-memory-audit.repo.js'
 import { CreatePrinterService } from '../services/create-printer.service.js';
 import { GetPrinterStatusService } from '../services/get-printer-status.service.js';
 import { cupsServerSettings } from '../infra/cups-server-settings.js';
-import type { CupsProvisioningService } from '../services/cups-provisioning.service.js';
+import { CupsProvisioningService } from '../services/cups-provisioning.service.js';
 import { AppError } from '@printerops/shared';
 
 const apps: ReturnType<typeof Fastify>[] = [];
@@ -77,6 +79,8 @@ async function buildHarness(options: {
   cups?: unknown;
   cupsSettings?: boolean;
   cupsProvisioning?: unknown;
+  /** Use the real provisioning service so the route runs the full upload path. */
+  realCupsProvisioning?: boolean;
   cupsAdmin?: unknown;
   runCapture?: CupsCommandCapture;
   adminPost?: ReturnType<typeof probeOk>;
@@ -105,21 +109,32 @@ async function buildHarness(options: {
         adminPost: options.adminPost ?? probeOk(),
       });
   if (options.cups === undefined) registry.registerAdapter(adapter as CupsPrinterAdapter);
+  const audit = new InMemoryAuditRepository();
+  const createPrinter = new CreatePrinterService(printers, new InMemoryEventBus(), audit);
+  const provisioning = new CupsProvisioningService(
+    adapter as CupsPrinterAdapter,
+    printers,
+    createPrinter,
+    audit,
+  );
   await printerRoutes(app, {
     printers,
     registry,
-    createPrinter: new CreatePrinterService(printers, new InMemoryEventBus(), new InMemoryAuditRepository()),
+    createPrinter,
     getPrinterStatus: new GetPrinterStatusService(printers, registry),
     cups: adapter as CupsPrinterAdapter,
     cupsSettings: options.cupsSettings === false ? undefined : cupsSettings,
     ...(options.cupsProvisioning
       ? { cupsProvisioning: options.cupsProvisioning as CupsProvisioningService }
-      : {}),
+      : options.realCupsProvisioning
+        ? { cupsProvisioning: provisioning }
+        : {}),
     ...(options.cupsAdmin ? { cupsAdmin: options.cupsAdmin as never } : {}),
   });
   return {
     app,
     adapter: adapter as CupsPrinterAdapter,
+    provisioning,
     token: app.jwt.sign({ sub: 'operator', role: 'ADMIN' }),
     dataDir,
     settingsFile: join(dataDir, 'cups-server.conf'),
@@ -557,5 +572,161 @@ describe('POST /printers/cups-queues with a chosen driver', () => {
     });
     expect(response.statusCode).toBe(403);
     expect(response.json()).toMatchObject({ code: 'CUPS_ADMIN_REQUIRED' });
+  });
+});
+
+/** IPP response carrying just enough queue state for the readiness read. */
+function ippQueueState(): Buffer {
+  const header = Buffer.alloc(9);
+  header[0] = 0x02;
+  header[1] = 0x00;
+  header.writeUInt16BE(0x0000, 2);
+  header.writeUInt32BE(1, 4);
+  header[8] = 0x01;
+  return Buffer.concat([
+    header,
+    Buffer.from([0x04]),
+    encodeIppAttribute(IPP_TAGS.enumeration, 'printer-state', 3),
+    Buffer.from([0x03]),
+  ]);
+}
+
+describe('POST /printers/cups-queues with an uploaded PPD', () => {
+  const PPD = Buffer.from([
+    '*PPD-Adobe: "4.3"',
+    '*FormatVersion: "4.3"',
+    '*NickName: "Epson TM-L100"',
+    '*End:',
+    '',
+  ].join('\n'));
+
+  function queueCreation(input: Record<string, unknown>) {
+    return {
+      queue: input['queue'] ?? 'epsonTM-L100',
+      deviceUri: input['deviceUri'],
+      ppdName: input['ppdName'] ?? 'Epson_TM-L100.ppd',
+      created: true,
+      registered: true,
+      printer: { id: 'printer-1', code: 'CUPS_x', name: 'x', protocol: 'cups', connectionUri: 'cups://x', isActive: true },
+      device: { host: '192.168.10.164', uri: input['deviceUri'], secure: false, formats: [], driverless: false },
+      readiness: { ready: true, reasons: [] },
+    };
+  }
+
+  function postQueue(h: Harness, payload: Record<string, unknown>) {
+    return h.app.inject({
+      method: 'POST',
+      url: '/printers/cups-queues',
+      headers: { authorization: `Bearer ${h.token}` },
+      payload,
+    });
+  }
+
+  it('decodes the base64 upload and hands the bytes to the provisioning service', async () => {
+    const createQueue = vi.fn(async (input: Record<string, unknown>) => queueCreation(input));
+    const h = await buildHarness({ cupsProvisioning: { createQueue } });
+
+    const response = await postQueue(h, {
+      queue: 'epsonTM-L100',
+      deviceUri: 'escposack://192.168.10.164:9100',
+      ppdFile: { fileName: 'Epson TM-L100.ppd', contentBase64: PPD.toString('base64') },
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(createQueue).toHaveBeenCalledTimes(1);
+    const passed = createQueue.mock.calls[0]![0] as {
+      ppdFile?: { fileName: string; content: Buffer };
+      ppdName?: string;
+    };
+    expect(passed.ppdFile?.fileName).toBe('Epson TM-L100.ppd');
+    expect(Buffer.isBuffer(passed.ppdFile?.content)).toBe(true);
+    expect(passed.ppdFile!.content.equals(PPD)).toBe(true);
+    // The upload is the only driver source.
+    expect(passed.ppdName).toBeUndefined();
+  });
+
+  it('rejects a corrupt base64 upload with CUPS_PPD_INVALID before calling the service', async () => {
+    const createQueue = vi.fn(async (input: Record<string, unknown>) => queueCreation(input));
+    const h = await buildHarness({ cupsProvisioning: { createQueue } });
+
+    const response = await postQueue(h, {
+      queue: 'epsonTM-L100',
+      deviceUri: 'escposack://192.168.10.164:9100',
+      ppdFile: { fileName: 'Epson TM-L100.ppd', contentBase64: '*** not base64 ***' },
+    });
+
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({ code: 'CUPS_PPD_INVALID' });
+    expect(createQueue).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-PPD upload through the route with 422 CUPS_PPD_INVALID', async () => {
+    const h = await buildHarness({ realCupsProvisioning: true });
+
+    const response = await postQueue(h, {
+      queue: 'NOT_A_PPD',
+      deviceUri: 'socket://192.168.10.30:9100',
+      ppdFile: {
+        fileName: 'notes.ppd',
+        contentBase64: Buffer.from('%PDF-1.4 this is not a printer description').toString('base64'),
+      },
+    });
+
+    expect(response.statusCode).toBe(422);
+    expect(response.json()).toMatchObject({ code: 'CUPS_PPD_INVALID' });
+  });
+
+  it('rejects an upload above 2 MiB instead of returning a body-limit failure', async () => {
+    const h = await buildHarness({ realCupsProvisioning: true });
+    const oversized = Buffer.concat([Buffer.from('*PPD-Adobe: "4.3"\n'), Buffer.alloc(2 * 1024 * 1024)]);
+
+    const response = await postQueue(h, {
+      queue: 'BIG_PPD',
+      deviceUri: 'socket://192.168.10.30:9100',
+      ppdFile: { fileName: 'big.ppd', contentBase64: oversized.toString('base64') },
+    });
+
+    expect(response.statusCode).toBe(422);
+    const body = response.json() as { code: string; message: string };
+    expect(body.code).toBe('CUPS_PPD_INVALID');
+    expect(body.message).toContain('2 MiB');
+  });
+
+  it('creates the queue through CUPS with the uploaded PPD bytes and the CUPS PPD media type', async () => {
+    const posts: Array<{ path: string; body: Buffer; contentType?: string }> = [];
+    const adminPost = vi.fn(async (
+      _target: unknown,
+      path: string,
+      body: Buffer,
+      options?: { contentType?: string },
+    ) => {
+      posts.push({ path, body, contentType: options?.contentType });
+      return body.readUInt16BE(2) === 0x4003
+        ? { httpStatus: 200, body: ippResponse(0x0000) }
+        : { httpStatus: 200, body: ippQueueState() };
+    });
+    const h = await buildHarness({ realCupsProvisioning: true, adminPost: adminPost as never });
+
+    const response = await postQueue(h, {
+      queue: 'epsonTM-L100',
+      deviceUri: 'escposack://192.168.10.164:9100',
+      ppdFile: { fileName: 'Epson TM-L100.ppd', contentBase64: PPD.toString('base64') },
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(response.json()).toMatchObject({
+      queue: 'epsonTM-L100',
+      ppdName: 'Epson_TM-L100.ppd',
+      created: true,
+    });
+    const add = posts.find((post) => post.body.readUInt16BE(2) === 0x4003);
+    expect(add?.path).toBe('/admin/');
+    expect(add?.contentType).toBe('application/vnd.cups-ppd');
+    const body = add!.body;
+    const start = body.indexOf(PPD);
+    expect(start).toBeGreaterThan(9);
+    expect(body[start - 1]).toBe(0x03);
+    expect(body.subarray(start).equals(PPD)).toBe(true);
+    expect(body.includes(Buffer.from('Epson_TM-L100.ppd'))).toBe(true);
   });
 });

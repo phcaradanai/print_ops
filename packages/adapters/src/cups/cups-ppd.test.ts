@@ -144,3 +144,77 @@ describe('CUPS admin channel error reporting', () => {
     expect(requestAttribute(posts[0]!, 'ppd-name')).toBe('raw');
   });
 });
+
+describe('CUPS PPD upload', () => {
+  const PPD = Buffer.from([
+    '*PPD-Adobe: "4.3"',
+    '*FormatVersion: "4.3"',
+    '*Manufacturer: "Epson"',
+    '*NickName: "Epson TM-L100"',
+    '*End:',
+    '',
+  ].join('\n'));
+
+  function recordingAdmin() {
+    const posts: Array<{ path: string; body: Buffer; contentType?: string }> = [];
+    const admin = new CupsAdminClient(
+      { kind: 'tcp', hostname: 'cups', port: 631, secure: false },
+      vi.fn(async (_target, path, body, options) => {
+        posts.push({ path, body, contentType: options?.contentType });
+        return { httpStatus: 200, body: ippOk() };
+      }),
+    );
+    return { admin, posts };
+  }
+
+  it('appends the PPD after the IPP end-of-attributes tag and sends the CUPS PPD media type', async () => {
+    const { admin, posts } = recordingAdmin();
+
+    const result = await admin.addPrinter({
+      name: 'epsonTM-L100',
+      deviceUri: 'escposack://192.168.10.164:9100',
+      ppdFile: { fileName: 'C:\\drivers\\Epson TM-L100.ppd', content: PPD },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]!.path).toBe('/admin/');
+    expect(posts[0]!.contentType).toBe('application/vnd.cups-ppd');
+    // The driver bytes start exactly where the IPP message ends.
+    const start = posts[0]!.body.indexOf(PPD);
+    expect(start).toBeGreaterThan(9);
+    expect(posts[0]!.body[start - 1]).toBe(0x03);
+    expect(posts[0]!.body.subarray(start).equals(PPD)).toBe(true);
+    // CUPS names the installed PPD after a sanitised basename of the upload.
+    expect(requestAttribute(posts[0]!.body, 'ppd-name')).toBe('Epson_TM-L100.ppd');
+    expect(requestAttribute(posts[0]!.body, 'device-uri')).toBe('escposack://192.168.10.164:9100');
+  });
+
+  it('keeps the plain IPP request when no PPD file is uploaded', async () => {
+    const { admin, posts } = recordingAdmin();
+
+    await admin.addPrinter({ name: 'Q1', deviceUri: 'socket://192.0.2.1:9100', ppdName: 'raw' });
+
+    expect(posts[0]!.contentType).toBeUndefined();
+    expect(posts[0]!.body.includes(Buffer.from('*PPD-Adobe:'))).toBe(false);
+    expect(requestAttribute(posts[0]!.body, 'ppd-name')).toBe('raw');
+  });
+
+  it('rejects an empty PPD upload without posting to CUPS', async () => {
+    const post = vi.fn(async () => ({ httpStatus: 200, body: ippOk() }));
+    const admin = new CupsAdminClient(
+      { kind: 'tcp', hostname: 'cups', port: 631, secure: false },
+      post,
+    );
+
+    const result = await admin.addPrinter({
+      name: 'Q1',
+      deviceUri: 'socket://192.0.2.1:9100',
+      ppdFile: { fileName: 'empty.ppd', content: Buffer.alloc(0) },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain('empty');
+    expect(post).not.toHaveBeenCalled();
+  });
+});

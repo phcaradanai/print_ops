@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ActionIcon } from '../components/ActionIcon.js';
-import { ApiError, apiFetch, getRuntimeArchitecture } from '../api/client.js';
+import { ApiError, apiFetch, getRuntimeArchitecture, readFileBase64 } from '../api/client.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
@@ -80,6 +80,15 @@ interface CupsPpd {
   makeModel: string;
 }
 
+/** A PPD chosen on this machine; PrintOps sends its bytes to CUPS with the queue. */
+interface CupsPpdUpload {
+  fileName: string;
+  contentBase64: string;
+}
+
+/** Mirror the server-side ceiling so an oversized driver fails before uploading. */
+const MAX_PPD_UPLOAD_BYTES = 2 * 1024 * 1024;
+
 interface CupsQueueCreation {
   queue: string;
   deviceUri: string;
@@ -132,6 +141,8 @@ export default function Printers() {
   const [manualQueue, setManualQueue] = useState('');
   const [manualPpd, setManualPpd] = useState('');
   const [ppdSearch, setPpdSearch] = useState('');
+  const [uploadedPpd, setUploadedPpd] = useState<CupsPpdUpload | null>(null);
+  const [ppdFileError, setPpdFileError] = useState<string | null>(null);
   const [cupsTab, setCupsTab] = useState<'add' | 'queues' | 'connection' | null>(null);
   const [cupsMode, setCupsMode] = useState<'scan' | 'address'>('scan');
   const cupsServer = useApiResource(fetchCupsServer, { enabled: cupsOpen });
@@ -194,13 +205,50 @@ export default function Printers() {
       body: JSON.stringify({
         deviceUri: manualUri.trim(),
         queue: manualQueue.trim() || undefined,
-        ppdName: manualPpd || undefined,
+        // One driver source only: an uploaded PPD replaces the server list.
+        ...(uploadedPpd ? { ppdFile: uploadedPpd } : { ppdName: manualPpd || undefined }),
       }),
     });
     printersResource.refresh();
     cupsQueues.refresh();
     return created;
   });
+  /**
+   * A queue can be created with a PPD that is not installed on the CUPS host:
+   * PrintOps sends the driver bytes and CUPS installs them for the queue. The
+   * file is read here so the dialog can show what will be sent and fail fast.
+   */
+  const choosePpdFile = useApiAction(async (file: File) => {
+    setPpdFileError(null);
+    createManualQueue.reset();
+    const name = file.name.trim();
+    if (!/\.ppd$/i.test(name)) {
+      setUploadedPpd(null);
+      setPpdFileError(t('page.printers.cupsPpdFileTypeError'));
+      return undefined;
+    }
+    if (file.size > MAX_PPD_UPLOAD_BYTES) {
+      setUploadedPpd(null);
+      setPpdFileError(t('page.printers.cupsPpdFileTooLarge'));
+      return undefined;
+    }
+    const contentBase64 = await readFileBase64(file);
+    if (!contentBase64) {
+      setUploadedPpd(null);
+      setPpdFileError(t('page.printers.cupsPpdFileEmpty'));
+      return undefined;
+    }
+    // Choosing a file clears the server-side driver choice.
+    setManualPpd('');
+    const selection = { fileName: name, contentBase64 };
+    setUploadedPpd(selection);
+    return selection;
+  });
+  const clearPpdUpload = () => {
+    setUploadedPpd(null);
+    setPpdFileError(null);
+    choosePpdFile.reset();
+  };
   const saveCupsAdmin = useApiAction(async () => {
     await apiFetch<CupsAdminStatus>('/printers/cups-admin', {
       method: 'PUT',
@@ -265,6 +313,8 @@ export default function Printers() {
               saveCupsAdmin.reset();
               setFoundDevices(null);
               setAdminPassword('');
+              setUploadedPpd(null);
+              setPpdFileError(null);
               setCupsTab(null);
               setCupsMode('scan');
               setCupsDialog('connect');
@@ -503,6 +553,7 @@ export default function Printers() {
                                 disabled={createManualQueue.pending}
                                 onChange={(event) => {
                                   createManualQueue.reset();
+                                  clearPpdUpload();
                                   setManualPpd(event.target.value);
                                 }}>
                             <option value="">{t('page.printers.cupsDriverAuto')}</option>
@@ -516,6 +567,31 @@ export default function Printers() {
                               </Select>
                             )}
                           </FormField>
+                          <FormField
+                            label={t('page.printers.cupsPpdUpload')}
+                            hint={t('page.printers.cupsPpdUploadHint')}
+                            error={ppdFileError ?? undefined}
+                          >
+                            {(control) => (
+                              <Input {...control} type="file" accept=".ppd,application/vnd.cups-ppd"
+                                disabled={createManualQueue.pending || choosePpdFile.pending}
+                                onChange={(event) => {
+                                  const file = event.target.files?.[0];
+                                  event.target.value = '';
+                                  if (file) void choosePpdFile.run(file);
+                                }} />
+                            )}
+                          </FormField>
+                          {uploadedPpd && (
+                            <Inline gap="sm" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+                              <Badge tone="info">{uploadedPpd.fileName}</Badge>
+                              <Button size="sm" variant="ghost" onClick={clearPpdUpload}
+                                disabled={createManualQueue.pending}>
+                                {t('page.printers.cupsPpdUploadClear')}
+                              </Button>
+                            </Inline>
+                          )}
+                          {choosePpdFile.error != null && <ErrorState error={choosePpdFile.error} />}
                           {loadPpds.error != null && <ErrorState error={loadPpds.error} />}
                           {loadPpds.result && loadPpds.result.length === 0 && (
                             <Text tone="muted" wrap>{t('page.printers.cupsDriverEmpty')}</Text>

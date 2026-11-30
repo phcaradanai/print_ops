@@ -72,6 +72,12 @@ export type IppRequestOptions = {
   socketPath?: string;
   /** Error text used when the request exceeds timeoutMs. */
   timeoutError?: string;
+  /**
+   * HTTP Content-Type of the request body. Defaults to `application/ipp`; a
+   * CUPS-Add-Modify-Printer request that carries a raw PPD appends the driver
+   * bytes to the IPP message and labels them `application/vnd.cups-ppd`.
+   */
+  contentType?: string;
 };
 
 const DEFAULT_IPP_PATH = '/ipp/print';
@@ -443,7 +449,7 @@ export function ippPostRequest(
   const timeoutMs = options.timeoutMs ?? 4_000;
   return new Promise((resolve, reject) => {
     const headers: Record<string, string | number> = {
-      'Content-Type': 'application/ipp',
+      'Content-Type': options.contentType ?? 'application/ipp',
       'Content-Length': body.length,
     };
     if (options.credentials) {

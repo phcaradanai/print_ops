@@ -246,4 +246,69 @@ describe('CUPS provisioning', () => {
       'operator-1',
     )).rejects.toBeInstanceOf(ValidationError);
   });
+
+  it('installs an uploaded PPD instead of a scheduler PPD name', async () => {
+    const ppd = Buffer.from([
+      '*PPD-Adobe: "4.3"',
+      '*FormatVersion: "4.3"',
+      '*Manufacturer: "Epson"',
+      '*NickName: "Epson TM-L100"',
+      '*End:',
+      '',
+    ].join('\n'));
+
+    const result = await h.service.createQueue({
+      queue: 'UPLOADED_PPD',
+      deviceUri: 'escposack://192.168.10.164:9100',
+      // A scheduler PPD name is still sent, but the upload must win.
+      ppdName: 'raw',
+      ppdFile: { fileName: 'C:\\drivers\\Epson TM-L100.ppd', content: ppd },
+    }, 'operator-1');
+
+    expect(result.created).toBe(true);
+    expect(result.ppdName).toBe('Epson_TM-L100.ppd');
+
+    const add = h.adminPosts.find((post) => post.body.readUInt16BE(2) === 0x4003)!;
+    expect(requestAttribute(add.body, 'ppd-name')).toBe('Epson_TM-L100.ppd');
+    // The decoded bytes reach the adapter verbatim, right after the IPP message.
+    const start = add.body.indexOf(ppd);
+    expect(start).toBeGreaterThan(9);
+    expect(add.body[start - 1]).toBe(0x03);
+    expect(add.body.subarray(start).equals(ppd)).toBe(true);
+  });
+
+  it('rejects an unusable PPD upload before contacting CUPS', async () => {
+    const header = Buffer.from('*PPD-Adobe: "4.3"\n*End:\n');
+    const cases: Array<{ label: string; fileName: string; content: Buffer }> = [
+      { label: 'a file that is not a PPD', fileName: 'driver.ppd', content: Buffer.from('%PDF-1.4\nnot a printer description') },
+      { label: 'an empty file', fileName: 'driver.ppd', content: Buffer.alloc(0) },
+      { label: 'a file without the PPD header', fileName: 'driver.ppd', content: Buffer.from('hello world') },
+      {
+        label: 'a file above the 2 MiB ceiling',
+        fileName: 'big.ppd',
+        content: Buffer.concat([header, Buffer.alloc(2 * 1024 * 1024)]),
+      },
+      {
+        label: 'a name above 128 characters',
+        fileName: `${'a'.repeat(130)}.ppd`,
+        content: header,
+      },
+    ];
+
+    for (const testCase of cases) {
+      await expect(h.service.createQueue({
+        queue: 'BAD_UPLOAD',
+        deviceUri: 'socket://192.168.10.30:9100',
+        ppdFile: { fileName: testCase.fileName, content: testCase.content },
+      }, 'operator-1'), testCase.label).rejects.toMatchObject({
+        code: 'CUPS_PPD_INVALID',
+        statusCode: 422,
+      });
+    }
+
+    // Nothing was installed and no CUPS command ran.
+    expect(h.adminPosts.filter((post) => post.body.readUInt16BE(2) === 0x4003)).toHaveLength(0);
+    expect(h.runs).toHaveLength(0);
+    expect(h.created).toHaveLength(0);
+  });
 });

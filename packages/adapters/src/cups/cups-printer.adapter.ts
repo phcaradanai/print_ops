@@ -481,7 +481,16 @@ export class CupsPrinterAdapter implements PrinterAdapterPort {
 
   /** Create the CUPS queue for a discovered device, without running lpadmin. */
   async addQueue(
-    input: { name: string; deviceUri: string; ppdName?: string; info?: string; location?: string; shared?: boolean },
+    input: {
+      name: string;
+      deviceUri: string;
+      ppdName?: string;
+      /** Raw PPD uploaded by an operator; it wins over `ppdName`. */
+      ppdFile?: { fileName: string; content: Buffer };
+      info?: string;
+      location?: string;
+      shared?: boolean;
+    },
     credentials?: CupsCredentials,
   ): Promise<CupsAdminResult> {
     return this.admin().addPrinter(input, this.adminOptions(credentials));
