@@ -4,6 +4,7 @@ import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App.js';
 import { ErrorBoundary } from './ErrorBoundary.js';
+import { UnsavedChangesProvider } from './features/unsaved/index.js';
 import { ActivityBar } from './components/ActivityBar.js';
 import './styles.css';
 import './paperProfilesClosure.css';
@@ -35,7 +36,12 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <ErrorBoundary>
       <ActivityBar />
       <BrowserRouter>
-        <App />
+        {/* Inside the router: the guard navigates to the confirmed destination.
+            One guard for every editor, so paper profiles and templates do not
+            each own a beforeunload listener and a prompt. */}
+        <UnsavedChangesProvider>
+          <App />
+        </UnsavedChangesProvider>
       </BrowserRouter>
     </ErrorBoundary>
   </React.StrictMode>,

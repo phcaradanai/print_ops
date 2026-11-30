@@ -35,6 +35,7 @@ import {
   Alert,
   Badge,
   Button,
+  CollapsibleSection,
   Dialog,
   StateBadge,
   Switch,
@@ -53,7 +54,6 @@ import {
   RecordHeader,
   RecordList,
   Select,
-  SectionHeading,
   Stack,
   StatusIndicator,
   Text,
@@ -173,6 +173,12 @@ export default function Settings() {
   const [enrollmentResult, setEnrollmentResult] = useState<ControlEnrollmentResult | null>(null);
   const [switchControlOpen, setSwitchControlOpen] = useState(false);
 
+  // The readiness disclosure opens itself while the check is failing; this
+  // remembers that the operator closed it again, so the toggle stays usable.
+  // The failure banner lives outside the disclosure, so closing it never hides
+  // the reason the check failed.
+  const [readinessFailureAcknowledged, setReadinessFailureAcknowledged] = useState(false);
+
   const readinessLabels: Record<string, string> = {
     desktopShell: t('settings.readiness.desktopShell'),
     localApi: t('settings.readiness.localApi'),
@@ -258,6 +264,12 @@ export default function Settings() {
     const timer = window.setInterval(() => { void refreshControlStatus(); }, 5000);
     return () => window.clearInterval(timer);
   }, [desktopShell, refreshControlStatus]);
+
+  // A cleared failure re-arms the next one: the following failure opens the
+  // disclosure again instead of inheriting the operator's earlier dismissal.
+  useEffect(() => {
+    if (readinessResource.error == null) setReadinessFailureAcknowledged(false);
+  }, [readinessResource.error]);
 
   const handleNatsTest = useCallback(async () => {
     setNatsTesting(true);
@@ -438,6 +450,29 @@ export default function Settings() {
 
   const localhostNats = /^(nats:\/\/)?(localhost|127\.0\.0\.1|0\.0\.0\.0)(:|$)/i.test(natsDraft.url.trim());
 
+  // Aggregate readiness for the collapsed header. Each component carries a
+  // sentence of explanation, and thirteen of them push the page's real controls
+  // off the first screen — but whether anything is wrong is one fact, and it
+  // must stay visible while the detail is folded away. Attention-first, same
+  // order the expanded list uses.
+  const readinessComponents = readinessResource.data
+    ? Object.values(readinessResource.data.components)
+    : [];
+  const worstReadinessState = readinessComponents.reduce<ReadinessState | null>(
+    (worst, component) => (
+      worst === null || (READINESS_ORDER[component.state] ?? 9) < (READINESS_ORDER[worst] ?? 9)
+        ? component.state
+        : worst
+    ),
+    null,
+  );
+  const readinessFailed = readinessResource.error != null;
+  const readinessLoading = readinessResource.data === undefined && !readinessFailed;
+  // Forced open while failing, but the operator can still close it: the toggle
+  // drives the same local flag, and the failure banner sits outside the
+  // disclosure so the reason never leaves the screen.
+  const readinessOpen = readinessFailed ? !readinessFailureAcknowledged : undefined;
+
   return (
     <PageLayout width="full" title={t('settings.title')} description={t('settings.subtitle')}>
 
@@ -533,49 +568,78 @@ export default function Settings() {
                   <Mono tone="muted">{runtimeResource.data.deferredProtocols.join(', ')}</Mono>
                 </Text>
 
-                <SectionHeading
-                  level={3}
+                {/* Readiness is thirteen components, each with a sentence of
+                    explanation and often an operator instruction — the longest
+                    block on the page and the one nobody re-reads once a station
+                    is healthy. Summary first, evidence collapsed: the aggregate
+                    state, the freshness line and a loading marker stay in the
+                    header, the records fold away.
+
+                    The failure banner sits above the disclosure, outside it, so
+                    the reason for a failed check can never be folded out of
+                    sight. The section still opens itself while failing, but the
+                    toggle closes it — a disclosure that refuses to close is the
+                    same noise problem in a different shape. */}
+                {readinessFailed && (
+                  <ErrorBanner error={readinessResource.error} onRetry={readinessResource.refresh} />
+                )}
+
+                <CollapsibleSection
                   title={t('settings.readiness.title')}
                   description={t('settings.readiness.description')}
                   actions={
-                    <Freshness
-                      lastSuccessAt={readinessResource.lastSuccessAt}
-                      stale={readinessResource.stale}
-                      refreshing={readinessResource.refreshing}
-                      paused={readinessResource.paused}
-                      onRefresh={readinessResource.refresh}
-                    />
+                    <>
+                      {readinessLoading && (
+                        <Text as="span" size="label" tone="muted" role="status" aria-live="polite">
+                          {t('common.loading')}
+                        </Text>
+                      )}
+                      {worstReadinessState && (
+                        <Badge tone={READINESS_BADGE[worstReadinessState]}>
+                          {readinessStateLabel(worstReadinessState)}
+                        </Badge>
+                      )}
+                      <Freshness
+                        lastSuccessAt={readinessResource.lastSuccessAt}
+                        stale={readinessResource.stale}
+                        refreshing={readinessResource.refreshing}
+                        paused={readinessResource.paused}
+                        onRefresh={readinessResource.refresh}
+                      />
+                    </>
                   }
-                />
-
-                {readinessResource.data === undefined && readinessResource.error == null && <LoadingState />}
-                {readinessResource.error != null && (
-                  <ErrorBanner error={readinessResource.error} onRetry={readinessResource.refresh} />
-                )}
-                {readinessResource.data && (
-                  <RecordList className="settings-readiness" aria-label={t('settings.readiness.title')}>
-                    {Object.entries(readinessResource.data.components)
-                      .sort(([, a], [, b]) => (READINESS_ORDER[a.state] ?? 9) - (READINESS_ORDER[b.state] ?? 9))
-                      .map(([key, item]) => (
-                      <RecordCard key={key}>
-                        <Stack gap="xs">
-                          <RecordHeader>
-                            <StatusIndicator condition={item.state} tone={READINESS_TONE[item.state]}>
-                              {readinessLabels[key] ?? key}
-                            </StatusIndicator>
-                            <Badge tone={READINESS_BADGE[item.state]}>{readinessStateLabel(item.state)}</Badge>
-                          </RecordHeader>
-                          <Text tone="muted">{localizeReadinessText(item.message, locale)}</Text>
-                          {item.action && (
-                            <Text size="label" tone="info">
-                              {t('settings.readiness.action')} {localizeReadinessText(item.action, locale)}
-                            </Text>
-                          )}
-                        </Stack>
-                      </RecordCard>
-                    ))}
-                  </RecordList>
-                )}
+                  defaultOpen={false}
+                  open={readinessOpen}
+                  onToggle={readinessFailed
+                    ? () => setReadinessFailureAcknowledged((acknowledged) => !acknowledged)
+                    : undefined}
+                >
+                  {readinessLoading && <LoadingState />}
+                  {readinessResource.data && (
+                    <RecordList className="settings-readiness" aria-label={t('settings.readiness.title')}>
+                      {Object.entries(readinessResource.data.components)
+                        .sort(([, a], [, b]) => (READINESS_ORDER[a.state] ?? 9) - (READINESS_ORDER[b.state] ?? 9))
+                        .map(([key, item]) => (
+                        <RecordCard key={key}>
+                          <Stack gap="xs">
+                            <RecordHeader>
+                              <StatusIndicator condition={item.state} tone={READINESS_TONE[item.state]}>
+                                {readinessLabels[key] ?? key}
+                              </StatusIndicator>
+                              <Badge tone={READINESS_BADGE[item.state]}>{readinessStateLabel(item.state)}</Badge>
+                            </RecordHeader>
+                            <Text tone="muted">{localizeReadinessText(item.message, locale)}</Text>
+                            {item.action && (
+                              <Text size="label" tone="info">
+                                {t('settings.readiness.action')} {localizeReadinessText(item.action, locale)}
+                              </Text>
+                            )}
+                          </Stack>
+                        </RecordCard>
+                      ))}
+                    </RecordList>
+                  )}
+                </CollapsibleSection>
 
                 <Stack gap="sm">
                   <Inline gap="sm">

@@ -10,13 +10,13 @@ import {
   Alert,
   Badge,
   Button,
+  CollapsibleSection,
   Inline,
   SearchField,
   DataCell,
   DataHead,
   DataTable,
   Dialog,
-  Divider,
   EmptyState,
   ErrorState,
   Fieldset,
@@ -920,104 +920,109 @@ export default function Printers() {
 
       {/* Direct printing needs no spooler, so this section stays available on a
           station without CUPS: it explains which device classes print natively
-          and checks one address against the device itself. */}
-      <Panel
+          and checks one address against the device itself.
+
+          The device-class guide is reference material — a screenful of bullets
+          nobody reads twice — so it lives behind the shared disclosure and is
+          collapsed by default. The address check is what an operator came for,
+          and it stays open in its own panel below. */}
+      <CollapsibleSection
         title={t('page.printers.directTitle')}
         description={t('page.printers.directSubtitle')}
+        defaultOpen={false}
+      >
+        <Stack gap="sm">
+          <Text weight="semibold">{t('page.printers.directGuideDirectTitle')}</Text>
+          <Stack as="ul" gap="xs">
+            <Text as="li" wrap>{t('page.printers.directGuideZpl')}</Text>
+            <Text as="li" wrap>{t('page.printers.directGuideTspl')}</Text>
+            <Text as="li" wrap>{t('page.printers.directGuideEscpos')}</Text>
+          </Stack>
+          <Text weight="semibold">{t('page.printers.directGuideCupsTitle')}</Text>
+          <Stack as="ul" gap="xs">
+            <Text as="li" wrap>{t('page.printers.directGuideCupsPpd')}</Text>
+            <Text as="li" wrap>{t('page.printers.directGuideCupsUsb')}</Text>
+            <Text as="li" wrap>{t('page.printers.directGuideCupsIpp')}</Text>
+            <Text as="li" wrap>{t('page.printers.directGuideCupsDocuments')}</Text>
+          </Stack>
+          <Text tone="muted" wrap>{t('page.printers.directGuideNote')}</Text>
+        </Stack>
+      </CollapsibleSection>
+
+      <Panel
+        title={t('page.printers.directCheckTitle')}
         tone="subtle"
         padding="lg"
       >
-        <Stack gap="lg">
-          <Stack gap="sm">
-            <Text weight="semibold">{t('page.printers.directGuideDirectTitle')}</Text>
-            <Stack as="ul" gap="xs">
-              <Text as="li" wrap>{t('page.printers.directGuideZpl')}</Text>
-              <Text as="li" wrap>{t('page.printers.directGuideTspl')}</Text>
-              <Text as="li" wrap>{t('page.printers.directGuideEscpos')}</Text>
-            </Stack>
-            <Text weight="semibold">{t('page.printers.directGuideCupsTitle')}</Text>
-            <Stack as="ul" gap="xs">
-              <Text as="li" wrap>{t('page.printers.directGuideCupsPpd')}</Text>
-              <Text as="li" wrap>{t('page.printers.directGuideCupsUsb')}</Text>
-              <Text as="li" wrap>{t('page.printers.directGuideCupsIpp')}</Text>
-              <Text as="li" wrap>{t('page.printers.directGuideCupsDocuments')}</Text>
-            </Stack>
-            <Text tone="muted" wrap>{t('page.printers.directGuideNote')}</Text>
-          </Stack>
-
-          <Divider />
-
-          <Stack gap="md">
-            <Text weight="semibold">{t('page.printers.directCheckTitle')}</Text>
-            <Inline gap="sm" align="end" style={{ flexWrap: 'wrap' }}>
-              <div style={{ flex: '1 1 14rem', minWidth: 0 }}>
-                <FormField label={t('page.printers.directCheckLabel')} hint={t('page.printers.directCheckHint')}>
-                  {(control) => (
-                    <Input {...control} value={directHost} placeholder="192.168.10.50"
-                      disabled={checkDirectPrinter.pending}
-                      onChange={(event) => {
-                        checkDirectPrinter.reset();
-                        setDirectHost(event.target.value);
-                      }} />
-                  )}
-                </FormField>
-              </div>
-              <Button busy={checkDirectPrinter.pending}
-                disabled={!directHost.trim()}
-                onClick={() => void checkDirectPrinter.run(directHost)}>
-                {t('page.printers.directCheckAction')}
-              </Button>
-            </Inline>
-            {checkDirectPrinter.error != null && <ErrorState error={checkDirectPrinter.error} />}
-            {directVerdict && (
-              <Stack gap="sm">
-                <Inline gap="sm" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
-                  <Mono weight="semibold">{`${directVerdict.host}:${directVerdict.port}`}</Mono>
-                  <Badge tone={directVerdict.recommendedPath === 'DIRECT'
-                    ? 'success'
-                    : directVerdict.recommendedPath === 'UNREACHABLE' ? 'warning' : 'info'}>
-                    {directVerdict.recommendedPath}
-                  </Badge>
-                  <Text tone="muted">
-                    {`${t('page.printers.directLanguage')}: ${directLanguageLabel(directVerdict.language)}`}
-                  </Text>
-                  {directVerdict.model && (
-                    <Text tone="muted" wrap>{`${t('page.printers.directModel')}: ${directVerdict.model}`}</Text>
-                  )}
-                </Inline>
-                <Alert
-                  tone={directVerdict.recommendedPath === 'DIRECT'
-                    ? 'success'
-                    : directVerdict.recommendedPath === 'UNREACHABLE' ? 'warning' : 'info'}
-                  title={directVerdictTitle(directVerdict)}
-                  footer={directVerdict.recommendedPath === 'DIRECT' && runtime.data?.runtimeMode === 'linux-server'
-                    ? (
-                      <Inline gap="sm" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
-                        <Button variant="secondary" size="sm" onClick={() => useDirectAddress(directVerdict)}>
-                          {t('page.printers.directUseAddress')}
-                        </Button>
-                        <Text size="label" tone="muted" wrap>{t('page.printers.directUseAddressHint')}</Text>
-                      </Inline>
-                    )
-                    : undefined}
-                />
-                {directVerdict.verificationAdvice && (
-                  // What the check can prove: the answered status channel and
-                  // the exact step the operator needs when none answered.
-                  <Stack gap="xs">
-                    <Text weight="semibold" wrap>{directStatusHeadline(directVerdict)}</Text>
-                    <Text size="label" tone="muted" wrap>{directAdviceText(directVerdict)}</Text>
-                  </Stack>
+        <Stack gap="md">
+          <Inline gap="sm" align="end" style={{ flexWrap: 'wrap' }}>
+            <div style={{ flex: '1 1 14rem', minWidth: 0 }}>
+              <FormField label={t('page.printers.directCheckLabel')} hint={t('page.printers.directCheckHint')}>
+                {(control) => (
+                  <Input {...control} value={directHost} placeholder="192.168.10.50"
+                    disabled={checkDirectPrinter.pending}
+                    onChange={(event) => {
+                      checkDirectPrinter.reset();
+                      setDirectHost(event.target.value);
+                    }} />
                 )}
+              </FormField>
+            </div>
+            <Button busy={checkDirectPrinter.pending}
+              disabled={!directHost.trim()}
+              onClick={() => void checkDirectPrinter.run(directHost)}>
+              {t('page.printers.directCheckAction')}
+            </Button>
+          </Inline>
+          {checkDirectPrinter.error != null && <ErrorState error={checkDirectPrinter.error} />}
+          {directVerdict && (
+            <Stack gap="sm">
+              <Inline gap="sm" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                <Mono weight="semibold">{`${directVerdict.host}:${directVerdict.port}`}</Mono>
+                <Badge tone={directVerdict.recommendedPath === 'DIRECT'
+                  ? 'success'
+                  : directVerdict.recommendedPath === 'UNREACHABLE' ? 'warning' : 'info'}>
+                  {directVerdict.recommendedPath}
+                </Badge>
+                <Text tone="muted">
+                  {`${t('page.printers.directLanguage')}: ${directLanguageLabel(directVerdict.language)}`}
+                </Text>
+                {directVerdict.model && (
+                  <Text tone="muted" wrap>{`${t('page.printers.directModel')}: ${directVerdict.model}`}</Text>
+                )}
+              </Inline>
+              <Alert
+                tone={directVerdict.recommendedPath === 'DIRECT'
+                  ? 'success'
+                  : directVerdict.recommendedPath === 'UNREACHABLE' ? 'warning' : 'info'}
+                title={directVerdictTitle(directVerdict)}
+                footer={directVerdict.recommendedPath === 'DIRECT' && runtime.data?.runtimeMode === 'linux-server'
+                  ? (
+                    <Inline gap="sm" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                      <Button variant="secondary" size="sm" onClick={() => useDirectAddress(directVerdict)}>
+                        {t('page.printers.directUseAddress')}
+                      </Button>
+                      <Text size="label" tone="muted" wrap>{t('page.printers.directUseAddressHint')}</Text>
+                    </Inline>
+                  )
+                  : undefined}
+              />
+              {directVerdict.verificationAdvice && (
+                // What the check can prove: the answered status channel and
+                // the exact step the operator needs when none answered.
                 <Stack gap="xs">
-                  <Text size="label" tone="muted">{t('page.printers.directEvidence')}</Text>
-                  {directVerdict.evidence.map((line, index) => (
-                    <Text key={`${index}-${line}`} size="label" tone="muted" wrap>{line}</Text>
-                  ))}
+                  <Text weight="semibold" wrap>{directStatusHeadline(directVerdict)}</Text>
+                  <Text size="label" tone="muted" wrap>{directAdviceText(directVerdict)}</Text>
                 </Stack>
+              )}
+              <Stack gap="xs">
+                <Text size="label" tone="muted">{t('page.printers.directEvidence')}</Text>
+                {directVerdict.evidence.map((line, index) => (
+                  <Text key={`${index}-${line}`} size="label" tone="muted" wrap>{line}</Text>
+                ))}
               </Stack>
-            )}
-          </Stack>
+            </Stack>
+          )}
         </Stack>
       </Panel>
 

@@ -35,7 +35,13 @@ export {
   RecordCard,
   RecordHeader,
   Badge,
+  resolveDataAlign,
   type BadgeTone,
+  type DataAlign,
+  type DataCellProps,
+  type DataHeadProps,
+  type DataTableProps,
+  type LegacyDataAlign,
 } from './data-display.js';
 export {
   Text,

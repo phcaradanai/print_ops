@@ -333,6 +333,26 @@
   display: none;
 }
 
+/* A header that carries trailing controls cannot hold them beside the title on
+   a narrow viewport: the toggle would collapse to a few pixels while the
+   controls kept their intrinsic width, and the header would overflow the card.
+   Same breakpoint and stacking as `.ui-section-heading`, so a titled section
+   and a titled disclosure behave the same way. Headers without actions — the
+   common case — are untouched: the toggle is their only child. */
+@media (max-width: 1024px) {
+  .ui-collapsible__header:has(.ui-collapsible__actions) {
+    flex-wrap: wrap;
+  }
+
+  .ui-collapsible__actions {
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    padding-inline-start: var(--spacing-md);
+    padding-block-end: var(--spacing-sm);
+  }
+}
+
 /* ── Token list ──────────────────────────────────────────────────────────── */
 
 .ui-token-list {

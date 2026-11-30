@@ -1258,8 +1258,16 @@ export default function JobQueue() {
     onNudge: nudgeColumn,
   };
 
+  /**
+   * The table is a table card, like every other list surface: a panel around a
+   * table frame drew two 1px borders one inside the other (the panel's and the
+   * frame's) and nested two 8px radii, so the header ruled against a double edge
+   * that the toolbars on every other page do not have. `.ui-table-card` is the
+   * shared card that owns a toolbar + table frame pair and drops the inner frame
+   * chrome; the frame keeps the horizontal scroll it needs for extra columns.
+   */
   const renderTable = (rows: readonly Job[], groupLabel: string) => (
-    <Panel padding="none">
+    <div className="ui-table-card">
       <DataTable label={groupLabel} className={tableClassName} responsive>
         <JobTable
           groupLabel={groupLabel}
@@ -1276,7 +1284,7 @@ export default function JobQueue() {
           resizer={resizer}
         />
       </DataTable>
-    </Panel>
+    </div>
   );
 
   return (

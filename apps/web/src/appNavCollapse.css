@@ -1,0 +1,143 @@
+/*
+ * Collapsible desktop navigation rail.
+ *
+ * Scope: the 861px-and-up rail only. Below that breakpoint navigation is the
+ * off-canvas drawer (styles.css), which keeps its full-width labels, close
+ * button and focus trap; the collapsed modifier is never applied to the shell
+ * there (`useDesktopNavViewport` in App.tsx gates it), and every rule below is
+ * inside the desktop media query anyway.
+ *
+ * The rules override the base `.app-nav` rail (styles.css / experienceSystem.css)
+ * by specificity, not by import order, so they do not depend on how the bundle
+ * concatenates sheets. No `!important`, no literal hex, no literal font sizes.
+ */
+
+/* ---- toggle control (desktop rail header; hidden in the drawer) ---- */
+
+.nav-collapse-toggle {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--nav-text) 24%, transparent);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-surface);
+  color: var(--nav-text);
+  cursor: pointer;
+}
+
+.nav-collapse-toggle:hover {
+  border-color: color-mix(in srgb, var(--nav-text) 45%, transparent);
+  background: color-mix(in srgb, var(--neutral-deep) 6%, transparent);
+  color: var(--neutral-deep);
+}
+
+.nav-collapse-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.nav-collapse-icon {
+  display: block;
+  transition: transform 0.18s ease;
+}
+
+/* Collapsed: the chevron turns to point at the edge it would expand towards. */
+.nav-collapse-icon--collapsed {
+  transform: rotate(180deg);
+}
+
+/* The drawer owns navigation below the rail breakpoint: no collapse control. */
+@media (max-width: 860px) {
+  .nav-collapse-toggle {
+    display: none;
+  }
+}
+
+/* ---- collapsed rail ---- */
+
+@media (min-width: 861px) {
+  /* 4.75rem = the ~76px icon rail. The base rail is 200px wide here. */
+  .app-shell--nav-collapsed .app-nav {
+    width: 4.75rem;
+    flex: 0 0 4.75rem;
+    padding-inline: var(--spacing-sm);
+    overflow-x: hidden;
+  }
+
+  /* Brand and version badge do not fit a 76px rail: the head becomes the
+     toggle's own row, ruled like the brand row it replaces. */
+  .app-shell--nav-collapsed .app-nav__head {
+    justify-content: center;
+    padding-bottom: var(--spacing-sm);
+    border-bottom: 1px solid color-mix(in srgb, var(--neutral-deep) 10%, transparent);
+  }
+
+  .app-shell--nav-collapsed .app-nav-brand {
+    display: none;
+  }
+
+  /* Group headings, link labels and the admin section label leave; icons stay. */
+  .app-shell--nav-collapsed .nav-group-label {
+    display: none;
+  }
+
+  .app-shell--nav-collapsed .nav-group {
+    align-items: stretch;
+  }
+
+  .app-shell--nav-collapsed .nav-admin-toggle {
+    justify-content: center;
+    margin-bottom: var(--spacing-xs);
+  }
+
+  .app-shell--nav-collapsed .nav-link {
+    justify-content: center;
+    gap: 0;
+    padding: 0.42rem 0;
+  }
+
+  .app-shell--nav-collapsed .nav-link-label {
+    display: none;
+  }
+
+  /* Active pill and focus ring are unchanged: the tinted background now spans
+     the icon cell, and the existing 2px primary outline still carries focus. */
+  .app-shell--nav-collapsed .nav-link--active {
+    background: color-mix(in srgb, var(--primary) 12%, var(--nav-bg));
+  }
+
+  /* Session card compacts to avatar + icon actions so the rail never scrolls
+     sideways. Logout and password recovery stay reachable, named by title and
+     aria-label (App.tsx adds both while collapsed). */
+  .app-shell--nav-collapsed .session-card {
+    align-items: stretch;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-sm) 0.25rem;
+  }
+
+  .app-shell--nav-collapsed .session-card__identity {
+    justify-content: center;
+  }
+
+  .app-shell--nav-collapsed .session-card__info {
+    display: none;
+  }
+
+  .app-shell--nav-collapsed .session-signout-btn {
+    gap: 0;
+    padding-inline: 0;
+  }
+
+  .app-shell--nav-collapsed .session-action-label {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-collapse-icon {
+    transition: none;
+  }
+}

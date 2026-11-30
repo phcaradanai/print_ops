@@ -11,6 +11,7 @@ import { TemplateLibrary } from './components/TemplateLibrary.js';
 import { TemplateEditor } from './components/TemplateEditor.js';
 import { TemplatePreview } from './components/TemplatePreview.js';
 import { sanitizePreviewHtml } from '../../lib/previewHtml.js';
+import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 
 export function TemplateWorkspaceInner() {
   const { t } = useLocale();
@@ -18,9 +19,17 @@ export function TemplateWorkspaceInner() {
     permissions,
     workspaceOpen, busy, message, setMessage, templatesResource, profilesResource,
     search, setSearch, exportTemplates, importTemplates, newTemplate, requestCloseWorkspace,
-    editingId, form, confirmDiscard, setConfirmDiscard, closeWorkspace, pendingDelete, setPendingDelete,
+    editingId, form, formDirty, confirmDiscard, setConfirmDiscard, closeWorkspace, pendingDelete, setPendingDelete,
     confirmDelete, fullPage, setFullPage, previewHtml
   } = useTemplateWorkspace();
+
+  // Same predicate as the page's own back-to-library prompt: the editor form
+  // differs from the loaded template (or from the blank new-template baseline),
+  // and no save is in flight — `busy` is progress, not a loss, matching the
+  // paper editor's "saving is not dirty" rule. The shell guard turns it into the
+  // shared navigation dialog; the page's Dialog below still owns leaving the
+  // editor without leaving the page.
+  useUnsavedChangesGuard(workspaceOpen && formDirty && !busy);
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
 

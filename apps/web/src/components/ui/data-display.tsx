@@ -1,5 +1,58 @@
 import type { HTMLAttributes, ReactNode, TableHTMLAttributes, TdHTMLAttributes, ThHTMLAttributes } from 'react';
 
+/**
+ * Table alignment contract.
+ *
+ * A column is a promise that the header and every body cell below it share one
+ * pair of edges. The DOM already guarantees that for a single table, but two
+ * things still drifted per page: how a column says "I am numeric" and how the
+ * responsive card view reads the same cell. Both are settled here — one
+ * `align` vocabulary on the cells, and the card label carried by the cell that
+ * owns it — so a page only has to state the meaning, never re-derive the
+ * geometry.
+ */
+
+/** Which edge of its column a cell's content sits on. */
+export type DataAlign = 'start' | 'end' | 'center';
+
+/**
+ * The deprecated HTML `align` attribute still arrives from pages written before
+ * this contract, and it is the attribute the table primitives used to pass
+ * straight through. It is mapped onto the three semantics above rather than
+ * being allowed to become a fourth spelling of the same thing.
+ */
+export type LegacyDataAlign = 'left' | 'right' | 'justify' | 'char';
+
+const NATIVE_ALIGN: Record<DataAlign, 'left' | 'center' | 'right'> = {
+  start: 'left',
+  end: 'right',
+  center: 'center',
+};
+
+/**
+ * Resolve every accepted spelling onto `start | end | center`.
+ *
+ * `undefined` means "no explicit alignment": the cell keeps the table default
+ * (start edge) and emits no attribute, so a default cell does not pretend to
+ * have an opinion and cannot disagree with its header.
+ */
+export function resolveDataAlign(align?: DataAlign | LegacyDataAlign): DataAlign | undefined {
+  switch (align) {
+    case 'end':
+    case 'right':
+      return 'end';
+    case 'center':
+      return 'center';
+    case 'start':
+    case 'left':
+    case 'justify':
+    case 'char':
+      return 'start';
+    default:
+      return undefined;
+  }
+}
+
 export interface DataTableProps extends TableHTMLAttributes<HTMLTableElement> {
   label?: string;
   responsive?: boolean;
@@ -21,17 +74,49 @@ export function DataTable({ label, responsive = false, className = '', children,
   );
 }
 
-export function DataHead({ className = '', ...props }: ThHTMLAttributes<HTMLTableCellElement>) {
-  return <th {...props} className={`ui-data-head${className ? ` ${className}` : ''}`} scope={props.scope ?? 'col'} />;
+export interface DataHeadProps extends Omit<ThHTMLAttributes<HTMLTableCellElement>, 'align'> {
+  /**
+   * The edge this column's header text sits on. Pass the same value to the
+   * body cells below it: a numeric column says `end` in both places so the
+   * header label and its figures end on the same line.
+   */
+  align?: DataAlign | LegacyDataAlign;
 }
 
-export interface DataCellProps extends TdHTMLAttributes<HTMLTableCellElement> {
+export function DataHead({ align, className = '', ...props }: DataHeadProps) {
+  const resolved = resolveDataAlign(align);
+  return (
+    <th
+      {...props}
+      align={resolved ? NATIVE_ALIGN[resolved] : undefined}
+      data-align={resolved}
+      className={`ui-data-head${className ? ` ${className}` : ''}`}
+      scope={props.scope ?? 'col'}
+    />
+  );
+}
+
+export interface DataCellProps extends Omit<TdHTMLAttributes<HTMLTableCellElement>, 'align'> {
+  /** Column name used as the label on the responsive record card. */
   label?: string;
+  /** Marks the row-command cell so it can be pinned and kept on one line. */
   actions?: boolean;
+  /** Same edge as the column's `DataHead` above it. */
+  align?: DataAlign | LegacyDataAlign;
 }
 
-export function DataCell({ label, actions, className = '', ...props }: DataCellProps) {
-  return <td {...props} data-label={label} data-actions={actions || undefined} className={`ui-data-cell${className ? ` ${className}` : ''}`} />;
+export function DataCell({ label, actions, align, className = '', ...props }: DataCellProps) {
+  const resolved = resolveDataAlign(align);
+  return (
+    <td
+      {...props}
+      align={resolved ? NATIVE_ALIGN[resolved] : undefined}
+      data-align={resolved}
+      data-label={label}
+      data-actions={actions || undefined}
+      className={`ui-data-cell${className ? ` ${className}` : ''}`}
+    />
+  );
 }
 
 export interface TableEmptyProps {

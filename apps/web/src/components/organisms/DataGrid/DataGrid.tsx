@@ -121,7 +121,7 @@ export function DataGrid<Row>({
             return (
               <DataHead
                 key={header.id}
-                {...(column?.align === 'end' ? { align: 'right' as const } : {})}
+                align={column?.align}
                 {...(sortable
                   ? { 'aria-sort': direction === 'asc' ? 'ascending' : direction === 'desc' ? 'descending' : 'none' }
                   : {})}
@@ -157,7 +157,7 @@ export function DataGrid<Row>({
                 <DataCell
                   key={cell.id}
                   label={column?.header ?? ''}
-                  {...(column?.align === 'end' ? { align: 'right' as const } : {})}
+                  align={column?.align}
                 >
                   {flexRender(cell.column.columnDef.cell, cell.getContext())}
                 </DataCell>

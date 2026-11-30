@@ -24,6 +24,8 @@ import { ActionIcon } from './components/ActionIcon.js';
 import { errorMessage } from './api/errors.js';
 import { EmptyState, Input, Button, FormField } from './components/ui/index.js';
 import webPackage from '../package.json';
+// Collapsed-rail rules live in their own scoped sheet; see appNavCollapse.css.
+import './appNavCollapse.css';
 
 export const APP_VERSION = webPackage.version;
 export const CONTROL_PLANE_VERSION = import.meta.env.VITE_CONTROL_PLANE_VERSION || '1.0.0';
@@ -113,6 +115,85 @@ function isMobileNavViewport() {
   return typeof window !== 'undefined'
     && typeof window.matchMedia === 'function'
     && window.matchMedia(MOBILE_NAV_QUERY).matches;
+}
+
+// ----- desktop rail collapse -----
+
+/**
+ * The desktop rail exists at `min-width: 861px` (the drawer owns everything
+ * below it, see MOBILE_NAV_QUERY). Collapse is desktop-only, so this query is
+ * the one gate that decides whether the collapsed class may reach the shell.
+ */
+const DESKTOP_NAV_QUERY = '(min-width: 861px)';
+
+/** Storage key for the operator's rail preference. */
+export const NAV_COLLAPSED_STORAGE_KEY = 'printops-nav-collapsed';
+
+type NavStorageReader = Pick<Storage, 'getItem'>;
+type NavStorageWriter = Pick<Storage, 'setItem'>;
+
+/** The browser store, or `null` before hydration and in a blocked sandbox. */
+function navCollapseStorage(): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read the persisted rail preference. Only the literal `'true'` collapses: a
+ * missing key, an unknown value or an unreadable store all mean "expanded",
+ * which is the layout operators already know.
+ */
+export function readNavCollapsed(storage: NavStorageReader | null = navCollapseStorage()): boolean {
+  try {
+    return storage?.getItem(NAV_COLLAPSED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** Persist the preference. A rejected write is not an error — the rail still
+ *  collapses for this session, the choice just is not remembered. */
+export function writeNavCollapsed(
+  collapsed: boolean,
+  storage: NavStorageWriter | null = navCollapseStorage(),
+): void {
+  try {
+    storage?.setItem(NAV_COLLAPSED_STORAGE_KEY, collapsed ? 'true' : 'false');
+  } catch {
+    // Private mode or a full quota: keep the in-memory state, drop the memory on disk.
+  }
+}
+
+/** `.app-shell` class list. The collapsed modifier only ever reaches desktop. */
+export function appShellClassName(collapsed: boolean): string {
+  return collapsed ? 'app-shell app-shell--nav-collapsed' : 'app-shell';
+}
+
+function isDesktopNavViewport() {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia(DESKTOP_NAV_QUERY).matches;
+}
+
+/**
+ * Tracks the rail breakpoint so a persisted collapse preference can never land
+ * on the mobile drawer. A server render (no matchMedia) answers "not desktop"
+ * and therefore renders the expanded shell, which is also the visible default.
+ */
+function useDesktopNavViewport() {
+  const [isDesktop, setIsDesktop] = useState(isDesktopNavViewport);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mediaQuery = window.matchMedia(DESKTOP_NAV_QUERY);
+    const updateViewport = ({ matches }: { matches: boolean }) => setIsDesktop(matches);
+    updateViewport(mediaQuery);
+    mediaQuery.addEventListener('change', updateViewport);
+    return () => mediaQuery.removeEventListener('change', updateViewport);
+  }, []);
+  return isDesktop;
 }
 export function AppVersionBadge({ label, version }: { label: string; version?: string }) {
   const displayVersion = version ?? (CONTROL_APP ? CONTROL_PLANE_VERSION : APP_VERSION);
@@ -925,9 +1006,15 @@ function OwnerSetupView({
 function AppNav({
   user,
   onLogout,
+  collapsed,
+  onToggleNav,
 }: {
   user: SessionUser;
   onLogout: () => void;
+  /** Desktop rail is icon-only. Never true while the drawer owns navigation. */
+  collapsed: boolean;
+  /** Collapse / expand the desktop rail. */
+  onToggleNav: () => void;
 }) {
   const { t } = useLocale();
   const location = useLocation();
@@ -1064,6 +1151,32 @@ function AppNav({
           <span className="app-brand-name">{CONTROL_APP ? 'Web Control' : 'PrintOps'}</span>
           <AppVersionBadge label={CONTROL_APP ? 'Web Control' : t('app.version')} />
         </h2>
+        {/* Desktop-only collapse control. Below the rail breakpoint the drawer
+            keeps its own close button and this control is hidden. */}
+        <button
+          type="button"
+          className="nav-collapse-toggle"
+          aria-expanded={!collapsed}
+          aria-controls="app-nav"
+          aria-label={collapsed ? t('nav.menu.expand') : t('nav.menu.collapse')}
+          title={collapsed ? t('nav.menu.expand') : t('nav.menu.collapse')}
+          onClick={onToggleNav}
+        >
+          <svg
+            className={'nav-collapse-icon' + (collapsed ? ' nav-collapse-icon--collapsed' : '')}
+            viewBox="0 0 16 16"
+            width="14"
+            height="14"
+            aria-hidden="true"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.75"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="M9.75 3.5 5.25 8l4.5 4.5" />
+          </svg>
+        </button>
         {!CONTROL_APP && (
           <div className="app-nav__gateway">
             <ClientControlStatusBadge iconOnly />
@@ -1084,6 +1197,10 @@ function AppNav({
       {/* Settings & Admin group — collapsible */}
       {hasAdmin && (
         <div className="nav-group">
+          {/* In the icon rail the group label is display:none, so without an
+              aria-label the accessible name would fall back to the title and
+              lose which group this control expands. The expanded rail keeps
+              its visible "Settings & Admin" name. */}
           <button
             type="button"
             className="nav-admin-toggle"
@@ -1091,6 +1208,9 @@ function AppNav({
             aria-controls="nav-admin-list"
             onClick={toggleAdmin}
             title={adminExpanded ? t('nav.admin.collapse') : t('nav.admin.expand')}
+            aria-label={collapsed
+              ? `${t('nav.group.admin')} — ${adminExpanded ? t('nav.admin.collapse') : t('nav.admin.expand')}`
+              : undefined}
           >
             <svg
               className={'nav-admin-chevron' + (adminExpanded ? ' nav-admin-chevron--open' : '')}
@@ -1134,12 +1254,23 @@ function AppNav({
           type="button"
           className="session-signout-btn"
           onClick={onLogout}
+          aria-label={collapsed ? t('common.signOut') : undefined}
+          title={collapsed ? t('common.signOut') : undefined}
         >
           <ActionIcon name="logout" />
-          {t('common.signOut')}
+          <span className="session-action-label">{t('common.signOut')}</span>
         </button>
-        <NavLink to="/account/security" className="session-signout-btn" onClick={() => closeDrawer('navigate')}>
-          {t('recovery.manageNav')}
+        <NavLink
+          to="/account/security"
+          className="session-signout-btn"
+          onClick={() => closeDrawer('navigate')}
+          aria-label={collapsed ? t('recovery.manageNav') : undefined}
+          title={collapsed ? t('recovery.manageNav') : undefined}
+        >
+          {/* The rail is icon-only, so the link needs a glyph of its own there;
+              the expanded card keeps its previous text-only row. */}
+          {collapsed && <ActionIcon name="link" />}
+          <span className="session-action-label">{t('recovery.manageNav')}</span>
         </NavLink>
       </article>
     </>
@@ -1353,12 +1484,29 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
   // `<main>`, which is what happened before that route existed.
   const pageAllowed = roleAllowed && isPagePathAllowed(user, pagePath);
   const controlHomeRoute = firstAllowedNavPath(user);
+  // The rail preference is read once per session and written back on toggle, so
+  // it survives a reload. It only takes visual effect on the desktop rail: the
+  // mobile drawer has no collapsed mode, and `useDesktopNavViewport` keeps the
+  // modifier off the shell below the breakpoint.
+  const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed);
+  const desktopNavViewport = useDesktopNavViewport();
+  const navCollapsedDesktop = navCollapsed && desktopNavViewport;
+  const toggleNav = useCallback(() => {
+    const next = !navCollapsed;
+    writeNavCollapsed(next);
+    setNavCollapsed(next);
+  }, [navCollapsed]);
   return (
     <SessionProvider user={user}>
     <ClientControlStatusProvider>
-    <div className="app-shell">
+    <div className={appShellClassName(navCollapsedDesktop)}>
       <a className="skip-link" href="#main-content">{t('nav.skipToContent')}</a>
-      <AppNav user={user} onLogout={onLogout} />
+      <AppNav
+        user={user}
+        onLogout={onLogout}
+        collapsed={navCollapsedDesktop}
+        onToggleNav={toggleNav}
+      />
       <div className="app-content">
         <AppTopbar user={user} />
         <main id="main-content" className="app-main" tabIndex={-1}>

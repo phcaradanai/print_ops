@@ -119,22 +119,62 @@
 
 .ui-data-table-frame { min-width: 0; overflow: auto; border: 1px solid var(--neutral-border); border-radius: var(--rounded-lg); background: var(--neutral-surface); box-shadow: 0 1px 2px rgba(0,0,0,0.03); }
 .ui-data-table-frame:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.ui-data-table { width: 100%; table-layout: auto; border-collapse: collapse; background: var(--neutral-surface); }
+/* The frame (or the table card above it) owns the one card edge. The legacy
+   `.data-table` rules in the global sheet also drew a border, a radius and a
+   shadow on the <table> itself, so every table rendered a 2px edge — measured
+   at 2 device pixels on /audit-logs and /runners — and two 8px radii whose
+   corners did not nest. The frame's own border is removed under `.ui-table-card`,
+   so this is the only rule that decides the edge. */
+.ui-data-table {
+  width: 100%;
+  table-layout: auto;
+  border: 0;
+  border-collapse: collapse;
+  border-radius: 0;
+  background: var(--neutral-surface);
+  box-shadow: none;
+}
 .ui-data-table thead { position: sticky; top: 0; z-index: 10; background: var(--neutral-subtle); }
 .ui-data-head { height: 42px; padding: 0.625rem 1rem; background: var(--neutral-subtle); color: var(--neutral-text); font-size: var(--font-label-size); font-weight: 600; line-height: 1.2; text-align: start; white-space: nowrap; vertical-align: middle; border-bottom: 1px solid var(--neutral-border); }
-.ui-data-head[align="right"], .ui-data-cell[align="right"] { text-align: right; }
+/* Numeric columns share one right edge. `data-align` is what DataHead/DataCell
+   emit; `[align]` is the deprecated attribute a page that predates the contract
+   still passes. Both land on the same rule so a column cannot be right-aligned
+   in the header and left-aligned in the body. Tabular figures keep 7 / 42 /
+   1,204 on the same digit grid inside their column. */
+.ui-data-head[data-align="end"], .ui-data-cell[data-align="end"],
+.ui-data-head[align="right"], .ui-data-cell[align="right"] { text-align: right; font-variant-numeric: tabular-nums; }
+.ui-data-head[data-align="center"], .ui-data-cell[data-align="center"],
 .ui-data-head[align="center"], .ui-data-cell[align="center"] { text-align: center; }
 .ui-data-head:first-child, .ui-data-cell:first-child { padding-left: 1rem; }
 .ui-data-head:last-child, .ui-data-cell:last-child { padding-right: 1rem; }
 .ui-data-cell { height: 48px; padding: 0.625rem 1rem; border-top: 1px solid var(--neutral-subtle); color: var(--neutral-text); font-size: var(--font-body-size); vertical-align: middle; transition: background-color 120ms ease; }
+/* The Wrapping Rule (DESIGN.md): `anywhere`, not `break-word`, is what lets the
+   auto table layout shrink a column that holds a long identifier — break-word
+   only wraps after the column has already been widened. Owner sheet wins over
+   the older `break-word` declaration in experienceSystem.css. */
+.ui-data-table .ui-data-cell { overflow-wrap: anywhere; }
 /* Row commands stay on one line and stay in view: when a table is wider than
    its frame (e.g. the 1024px desktop window), the actions column is pinned to
    the frame's right edge while the other columns scroll beneath it. */
 .ui-data-cell[data-actions] .ui-inline { flex-wrap: nowrap; }
 .ui-data-table tr > .ui-data-cell[data-actions]:last-child,
 .ui-data-table:has(tbody td[data-actions]:last-child) thead th:last-child { position: sticky; right: 0; z-index: 1; }
+/* The pinned column needs an opaque fill while it covers the scrolling cells
+   beneath it, but it must be the SAME fill the rest of its row has: a white
+   command cell on a washed row is a column that visibly detaches from the row
+   it belongs to. The header's pinned cell keeps the header fill and draws the
+   column's leading rule too, so the column edge is one continuous line from the
+   header to the last row instead of stopping at the header rule. */
 .ui-data-table tr > .ui-data-cell[data-actions]:last-child { background: var(--neutral-surface); box-shadow: -1px 0 0 var(--neutral-border); }
+.ui-data-table:has(tbody td[data-actions]:last-child) thead th:last-child { box-shadow: -1px 0 0 var(--neutral-border); }
 .ui-data-table tbody tr:hover .ui-data-cell { background: color-mix(in srgb, var(--primary) 3%, var(--neutral-surface)); }
+.ui-data-table tbody tr:hover > .ui-data-cell[data-actions]:last-child { background: color-mix(in srgb, var(--primary) 3%, var(--neutral-surface)); }
+/* Keyboard users get the same row wash as pointer users (experienceSystem tints
+   `tr:focus-within`), so the pinned cell has to follow that state too or the
+   action column detaches from the row exactly when focus is inside it. */
+.ui-data-table tbody tr:focus-within > .ui-data-cell[data-actions]:last-child { background: color-mix(in srgb, var(--primary) 3%, var(--neutral-surface)); }
+.ui-data-table tbody tr.is-selected > .ui-data-cell[data-actions]:last-child,
+.ui-data-table tbody tr[aria-selected='true'] > .ui-data-cell[data-actions]:last-child { background: var(--state-info-surface); }
 
 .ui-record-list { display: grid; gap: var(--spacing-md); margin: 0; padding: 0; list-style: none; }
 .ui-record-card { min-width: 0; padding: var(--spacing-lg); border: 1px solid var(--neutral-border); border-radius: var(--rounded-lg); background: var(--neutral-surface); }
@@ -359,9 +399,21 @@
   .ui-data-table[data-responsive] tbody { display: grid; gap: var(--spacing-md); }
   .ui-data-table[data-responsive] tbody tr { overflow: hidden; border: 1px solid var(--neutral-border); border-radius: var(--rounded-lg); background: var(--neutral-surface); }
   /* height: auto — the desktop 48px row height acts as a minimum only in table layout; on a card it would clip. */
-  .ui-data-table[data-responsive] .ui-data-cell { display: grid; height: auto; justify-items: start; grid-template-columns: minmax(6.5rem, 35%) minmax(0, 1fr); gap: var(--spacing-md); padding: var(--spacing-md) var(--spacing-lg); border-top: 1px solid var(--neutral-border); overflow-wrap: anywhere; }
+  .ui-data-table[data-responsive] .ui-data-cell { display: grid; height: auto; width: 100%; max-width: none; justify-items: start; grid-template-columns: minmax(6.5rem, 35%) minmax(0, 1fr); gap: var(--spacing-md); padding: var(--spacing-md) var(--spacing-lg); border-top: 1px solid var(--neutral-border); overflow-wrap: anywhere; }
   .ui-data-table[data-responsive] .ui-data-cell:first-child { border-top: 0; }
   .ui-data-table[data-responsive] .ui-data-cell::before { content: attr(data-label); color: color-mix(in srgb, var(--primary) 70%, var(--neutral-inverse)); font-size: var(--font-label-size); font-weight: 600; line-height: 1; display: flex; align-items: center; }
+  /* A cell that carries no label has nothing to put in the label track. Without
+     this it would still reserve the track and indent its value one column to the
+     right of every other card value — the exact "labelled cell" misalignment the
+     card view is supposed to remove. */
+  .ui-data-table[data-responsive] .ui-data-cell:not([data-label]),
+  .ui-data-table[data-responsive] .ui-data-cell[data-label=''] { grid-template-columns: minmax(0, 1fr); }
+  .ui-data-table[data-responsive] .ui-data-cell:not([data-label])::before,
+  .ui-data-table[data-responsive] .ui-data-cell[data-label='']::before { content: none; }
+  /* A card is label/value pairs, not a right-aligned numeric column: every value
+     starts on the same left edge. */
+  .ui-data-table[data-responsive] .ui-data-cell[data-align],
+  .ui-data-table[data-responsive] .ui-data-cell[align] { text-align: start; font-variant-numeric: normal; }
   .ui-data-table[data-responsive] .ui-data-cell[data-actions] { display: block; position: static; box-shadow: none; }
   .ui-data-table[data-responsive] .ui-data-cell[data-actions]::before { display: block; margin-bottom: var(--spacing-sm); }
   .ui-data-table[data-responsive] .ui-data-cell[colspan] { display: block; justify-items: stretch; text-align: center; }

@@ -109,8 +109,11 @@ export function CallbackDeliveryLog({ controller }: { controller: WebhookWorkspa
                 <DataHead>{t('page.webhooks.colChannel')}</DataHead>
                 <DataHead>{t('page.webhooks.colTrigger')}</DataHead>
                 <DataHead>{t('page.webhooks.colOutcome')}</DataHead>
-                <DataHead>{t('page.webhooks.colHttpStatus')}</DataHead>
-                <DataHead>{t('page.webhooks.colDuration')}</DataHead>
+                {/* HTTP status and duration are numbers read down a column: they
+                    end on the same right edge as their headers instead of
+                    floating at the left edge of mixed-width values. */}
+                <DataHead align="right">{t('page.webhooks.colHttpStatus')}</DataHead>
+                <DataHead align="right">{t('page.webhooks.colDuration')}</DataHead>
                 <DataHead>{t('page.webhooks.target')}</DataHead>
                 <DataHead>{t('page.webhooks.actions')}</DataHead>
               </tr>
@@ -129,8 +132,8 @@ export function CallbackDeliveryLog({ controller }: { controller: WebhookWorkspa
                   <DataCell><Badge>{attempt.transport}</Badge></DataCell>
                   <DataCell>{attempt.trigger === 'test' ? t('page.webhooks.triggerTest') : t('page.webhooks.triggerLive')}</DataCell>
                   <DataCell><Badge tone={outcomeTone(attempt.outcome)}>{outcomeLabel(attempt)}</Badge></DataCell>
-                  <DataCell><Mono>{attempt.httpStatus ?? '—'}</Mono></DataCell>
-                  <DataCell><Mono>{attempt.durationMs} ms</Mono></DataCell>
+                  <DataCell align="right"><Mono>{attempt.httpStatus ?? '—'}</Mono></DataCell>
+                  <DataCell align="right"><Mono>{attempt.durationMs} ms</Mono></DataCell>
                   <DataCell><Mono className="webhook-technical-summary">{attempt.target || '—'}</Mono></DataCell>
                   <DataCell actions>
                     <Button size="sm" variant="secondary" onClick={() => setSelectedAttempt(attempt)}>

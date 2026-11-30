@@ -153,7 +153,13 @@ export function TemplateLibrary() {
           <tbody>
             {pageRows.map((tpl: Template) => (
               <tr key={tpl.id} className={tpl.id === selectedId ? 'is-selected' : undefined}>
-                <DataCell label={t('page.templates.code')}><Mono nowrap>{tpl.templateCode}</Mono></DataCell>
+                <DataCell label={t('page.templates.code')}>
+                  {/* Codes are operator-defined, so this cell must be allowed to
+                      wrap: `nowrap` makes the full code the column's minimum
+                      width, and one long code then pushes the Actions column off
+                      the frame at 1024px. */}
+                  <Mono>{tpl.templateCode}</Mono>
+                </DataCell>
                 <DataCell label={t('page.templates.name')}>
                   <Text truncate title={tpl.name}>{tpl.name}</Text>
                 </DataCell>

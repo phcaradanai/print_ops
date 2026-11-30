@@ -18,6 +18,7 @@ import { PaperProfileIcon } from './components/PaperProfileIcon.js';
 import { UnsavedChangesDialog } from './components/UnsavedChangesDialog.js';
 import type { PaperProfile } from './model/types.js';
 import { PageLayout } from '../../components/PageLayout.js';
+import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { Button, Inline } from '../../components/ui/index.js';
 import { TransferIcon } from '../../components/TransferIcon.js';
 
@@ -88,16 +89,11 @@ export default function PaperProfileWorkspace() {
   );
   const mainSheetRef = useRef<HTMLDivElement>(null);
   const hasUnsavedChanges = editor.state.saveStatus === 'dirty' || editor.state.saveStatus === 'error';
-
-  useEffect(() => {
-    if (!hasUnsavedChanges) return;
-    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    window.addEventListener('beforeunload', warnBeforeUnload);
-    return () => window.removeEventListener('beforeunload', warnBeforeUnload);
-  }, [hasUnsavedChanges]);
+  // The shell owns the prompt (native beforeunload + the shared navigation
+  // dialog); this page only states its dirty predicate. `saving` is progress,
+  // not a loss, so it is not dirty. The page keeps its own discard dialog for
+  // Close / back-to-library below.
+  useUnsavedChangesGuard(hasUnsavedChanges);
 
   // Figma shortcuts. Text inputs keep their own native undo.
   useEffect(() => {

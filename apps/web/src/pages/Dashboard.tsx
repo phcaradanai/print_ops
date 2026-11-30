@@ -357,7 +357,10 @@ export default function Dashboard() {
           </Stack>
             <Stack gap="md" className="dashboard-grid__printers">
               <SectionHeading title={t('page.dashboard.printerHealth')} />
-            <DataTable label={t('page.dashboard.printerHealth')}>
+            {/* `responsive`: this table lists the devices an operator is triaging,
+                so its identity column must become the labelled card row on a
+                phone instead of the first thing a sideways-scrolling table hides. */}
+            <DataTable label={t('page.dashboard.printerHealth')} responsive>
               <thead>
                 <tr>
                   <DataHead>{t('page.printers.name')}</DataHead>
