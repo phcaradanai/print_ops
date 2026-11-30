@@ -147,15 +147,14 @@ services:
       printops_net:
         aliases:
           - printops-runner
-    # Compose-only convenience (Swarm ignores depends_on): start the runner once
-    # the API is actually ready, not merely created. The runner also retries its
-    # initial login for up to two minutes, which covers Swarm, where this block
-    # has no effect and both tasks start at the same moment.
+    # List form on purpose: Portainer's stack parser and the legacy v3 schema
+    # reject the mapping form (`depends_on must be a list`). This only orders
+    # container start; the runner's own startup retry (2 min, exponential
+    # backoff) is what waits for the API to become ready — Swarm ignores this
+    # key entirely and starts both tasks at the same moment.
     depends_on:
-      app:
-        condition: service_healthy
-      cups:
-        condition: service_started
+      - app
+      - cups
     logging:
       driver: "json-file"
       options:

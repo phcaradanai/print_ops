@@ -43,6 +43,13 @@ docker compose -p printops-app -f infra/docker/docker-compose.app.stack.yml conf
 docker stack config -c infra/docker/docker-compose.app.stack.yml
 ```
 
+`depends_on` is written in the **list** form in every stack file. Portainer's
+stack parser (and the legacy v3 schema) reject the mapping form with
+`services.<name>.depends_on must be a list`. The mapping form's
+`condition: service_healthy` is therefore not used: Compose still orders container
+start, and the runner's own startup retry is what actually waits for the API to
+be ready (Swarm ignores `depends_on` entirely).
+
 `docker stack config` prints two warnings and they are expected: Swarm has no
 per-port `host_ip` (the `127.0.0.1:` prefix is ignored and the port is published
 on `0.0.0.0`), and `depends_on`/`init`/`container_name`/`restart` are ignored in

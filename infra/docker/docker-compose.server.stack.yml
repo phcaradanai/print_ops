@@ -83,8 +83,7 @@ services:
     networks:
       - nginx_net
     depends_on:
-      control-stream:
-        condition: service_completed_successfully
+      - control-stream
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
@@ -124,8 +123,7 @@ services:
     networks:
       - nginx_net
     depends_on:
-      api:
-        condition: service_healthy
+      - api
     stop_grace_period: 10s
     deploy:
       replicas: 1
@@ -214,8 +212,7 @@ services:
         # Unique alias on the shared network; the runner targets this name.
         aliases:
           - printops-app
-    # The app had no healthcheck while the runner declared
-    # `depends_on: app: condition: service_healthy`, which Compose rejects.
+    # The app had no healthcheck while the runner depended on it being healthy.
     # Readiness (not /health) is the probe that actually proves SQLite works.
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/ready').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
@@ -224,10 +221,8 @@ services:
       retries: 5
       start_period: 20s
     depends_on:
-      cups:
-        condition: service_started
-      api:
-        condition: service_healthy
+      - cups
+      - api
     deploy:
       replicas: 1
       placement:
@@ -276,10 +271,8 @@ services:
         aliases:
           - printops-runner
     depends_on:
-      app:
-        condition: service_healthy
-      cups:
-        condition: service_started
+      - app
+      - cups
     deploy:
       replicas: 1
       placement:

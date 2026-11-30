@@ -97,8 +97,7 @@ services:
       PRINTOPS_DEV_PASSWORD: Dev-password1!
     restart: on-failure
     depends_on:
-      api:
-        condition: service_healthy
+      - api
   web:
     build:
       context: ../../
@@ -107,8 +106,7 @@ services:
       - '3000:80'
     restart: unless-stopped
     depends_on:
-      api:
-        condition: service_healthy
+      - api
 volumes:
   postgres_data:
   redis_data:

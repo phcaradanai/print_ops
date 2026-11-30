@@ -30,8 +30,7 @@ services:
       PRINTOPS_CONTROL_NATS_URL: nats://nats:4222
       PRINTOPS_CONTROL_NATS_STREAM: PRINTOPS_CONTROL
     depends_on:
-      nats:
-        condition: service_started
+      - nats
     restart: "no"
 
   api:
@@ -79,8 +78,7 @@ services:
     volumes:
       - control_api_data:/data
     depends_on:
-      control-stream:
-        condition: service_completed_successfully
+      - control-stream
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 10s
@@ -105,8 +103,7 @@ services:
         host_ip: "${PRINTOPS_WEB_BIND_ADDRESS:-127.0.0.1}"
         protocol: tcp
     depends_on:
-      api:
-        condition: service_healthy
+      - api
     restart: unless-stopped
 
 volumes:
