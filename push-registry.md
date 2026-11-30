@@ -1,3 +1,43 @@
+# PrintOps App 0.1.74
+
+Published for `linux/amd64` from `b067d40` on 2026-11-30. App-only release
+(Web Control stays on 1.0.30). Includes the operator-safety and UX-2 work:
+
+- **Operator cancel end-to-end** — `POST /jobs/:id/cancel` (200 CANCELLED /
+  202 CANCEL_REQUESTED), Job Detail dialog, 202 shown as an informational state.
+- **Web Control reprint safety** — per-job outcomes on partial failure, original
+  copies kept per job (>20 displayed truthfully), explicit copy-deviation
+  confirmation, reprint reason starts empty and is required.
+- **Paper-profile validation** — field-level errors, focus/scroll to the first
+  invalid control, blocking reason rendered on the offending dynamic-field card,
+  ASCII code slugging (pure-Thai names are refused rather than stored).
+- **Permission-aware Templates/Webhooks** — mutating controls disabled with a
+  localized reason when the role lacks the exact route permission.
+- **First-print guide + error explanations** — Dashboard setup checklist and
+  cause/next-step copy on every shared error surface.
+- **UX-2** — collapsible persisted sidebar, unsaved-changes navigation guard,
+  foldable Printers guidance and Settings readiness, and a table row/column
+  alignment contract with responsive card cells.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.74` | `sha256:8f1d02dcbddff35b8cf5ed3fda38853a7098e372dc7d5cf8e06dd70fb6b424a4` | `sha256:9010a6579b94802cd0ee20bbc50e5df953eba3494eef79e7770b90182988d7b4` |
+
+Verified for this publish:
+
+- Build from `b067d40`; labels report `0.1.74`.
+- `docker push` reported `0.1.74: digest: sha256:9010a657...` (856 B index).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.74` ->
+  **PASS**: health/version, SPA/assets/deep links, owner/login, SQLite
+  persistence, runner binary, single API worker.
+
+Deploy (app stack):
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.74
+docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+```
+
 # PrintOps App 0.1.73
 
 Published for `linux/amd64` from `1da074e` on 2026-11-30. App-only release
