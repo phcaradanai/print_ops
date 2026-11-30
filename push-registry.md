@@ -1,3 +1,66 @@
+# PrintOps App 0.1.71
+
+Published for `linux/amd64` from `4a662c8` on 2026-11-30. App-only release
+(Web Control stays on 1.0.30). Makes device verification real, and makes the
+remaining gaps explicit in the product:
+
+- **Real status channels** — a raw TCP printer is no longer reported online from
+  a TCP connect alone. `getStatus()` queries the device's own channel with
+  non-printing commands: ZPL `~HS` (paper out, paused, head/ribbon, buffer,
+  temperature), ESC/POS `DLE EOT 1-4` (online bit, cover, paper end/near-end,
+  cutter/unrecoverable), and SNMP v2c when the printer metadata opts in
+  (`snmpHost`/`snmpCommunity`). `rawStatus` carries which channel answered, and a
+  silent device says `none` instead of inventing a state.
+- **Job verification** — `raw.verification` records `device-confirmed` when the
+  device reported its state, `socket-only` when no channel answered, and
+  `device-fault` on paper out / cover open / offline right after the write. The
+  last one returns `PRINT_NOT_VERIFIABLE`, which the executor maps to UNVERIFIED
+  so the job is not silently treated as printed paper and is never auto-reprinted.
+- **Advice instead of a dead end** — the direct-print check and the "Print without
+  CUPS" panel now show the status channel plus what to do when there is none:
+  enable SNMP v2c on the printer and set `snmpHost`/`snmpCommunity` in PrintOps,
+  or add the device through CUPS to read the spooler state. `VERIFIED`,
+  `ENABLE_SNMP`, `USE_CUPS` and `NOT_APPLICABLE` are rendered in EN/TH, so a
+  missing channel reads as "a step is missing", not as a product bug.
+- Domain port `getStatus(connectionUri, metadata?)` gained optional printer
+  metadata (additive; all adapters stay compatible) so SNMP hints and the
+  declared language reach the adapter.
+- `docs/operations/direct-printing-without-cups.md` documents what each channel
+  proves and the exact operator steps when none exists.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.71` | `sha256:1910656ddb172ef2802b910c4d0f9b2c8fc4083e9c47d8dbb132581105a98c5d` | `sha256:ed109ba6a4a2688b7e4a82f858a3f7ee0075f9b588b2ec2daf491fb5626a78f0` |
+
+Verified for this publish:
+
+- Build from `4a662c8`; labels report `0.1.71`; `HEALTHCHECK` → `/health/ready`.
+- `docker push` reported `0.1.71: digest: sha256:ed109ba6…` (856 B index).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.71` →
+  **PASS**: health/version, SPA/assets/deep links, owner/login, SQLite
+  persistence, runner binary, single API worker.
+- Test suites: `packages/adapters` 237 passed (13 status-channel cases against
+  fake `~HS` / `DLE EOT` servers incl. paper-out, head-open, cover-open, silent,
+  closed port and an SNMP mock; 8 adapter verification cases), `apps/api`
+  targeted 41 passed (direct-check channel/advice, `GET /printers/:id/status`
+  carrying `rawStatus`, plus the previously flaky
+  `local-worker-rehydration` passing in isolation), `apps/web` 875 passed.
+
+Not re-run for this publish (no change in those areas): full `apps/api` suite,
+CUPS 20/20 E2E, Playwright, the Go suites and the Windows installers.
+
+Deploy:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.71
+docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+```
+
+Then: Printers → **Print without CUPS** → check `192.168.10.192`; the verdict now
+states whether status verification is available and, if not, the exact setting to
+add.
+
+---
 # PrintOps App 0.1.70
 
 Published for `linux/amd64` from `23e4ce7` on 2026-11-30. App-only release
