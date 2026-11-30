@@ -19,6 +19,8 @@ incident this implements the fixes for).
 | Readiness reported `database: READY` unconditionally and threw a 500 when the store was closed | readiness probes the store, degrades instead of throwing, and returns **503** only when the database is unusable |
 | Nothing constrained a task to the node that owns `app_data`, and two tasks could overlap during a rolling update | every stack file carries a `deploy:` block: `replicas: 1`, `placement` on a node label, `update_config.order: stop-first`, `stop_grace_period: 30s` |
 | Runner used `http://app:3001`, but `app` is a generic name on a shared external network | stable network aliases (`printops-app`, `printops-cups`, `printops-runner`) and the runner targets the alias |
+| A runner task that started before its API exited with `dev login: ... connection refused` / `HTTP 500` and relied on the supervisor to restart it (crash loop; a dead task whenever `restart_policy.max_attempts > 0`) | the runner retries its initial login + registration for up to 2 minutes with exponential backoff (1 s → 5 s); transient failures (connection refused, timeout, 5xx/408/429) are retried, a rejected credential (401/403) is not |
+| `driver: overlay` on the stack network made the file unusable outside Swarm ("This node is not a swarm manager") | the network declares no driver (Swarm → overlay, Compose → bridge), and fixed `container_name`s were dropped so a second project cannot collide with an existing deployment |
 
 `stop_grace_period` is a **service-level** key on purpose: Swarm's compose schema
 rejects `deploy.stop_grace_period` ("additional property not allowed"), while the
@@ -32,7 +34,7 @@ service-level value is converted into the Swarm service's `StopGracePeriod`.
 |---|---|---|
 | `infra/docker/docker-compose.app.stack.yml` | Compose **and** Swarm | App only, host CUPS socket |
 | `infra/docker/docker-compose.server.stack.yml` | Compose **and** Swarm | Control plane + Web + CUPS + App + Runner |
-| `infra/docker/docker-compose.swarm.yml` | Swarm | App + Runner + CUPS on one node, `nginx_net` + overlay `printops_net` |
+| `infra/docker/docker-compose.swarm.yml` | Swarm **and** Compose | App + Runner + CUPS on one node, `nginx_net` + `printops_net` (overlay in Swarm, bridge in Compose) |
 
 All three validate in both modes:
 
@@ -160,8 +162,26 @@ curl -s -o /dev/null -w '%{http_code}\n' http://<host>:8081/health   # 200 (live
 docker service logs --tail 50 printops_runner | grep -i "dev login"  # must not be 500
 ```
 
-If `dev login` still returns HTTP 500 with a database message, the runner is
-talking to a task that is *not* ready: check `printops_app` task state, the
-`/data` volume (`docker exec` into the task, `ls -ln /data`, write test), and
-that `PRINTOPS_API_BASE_URL` points at the `printops-app` alias rather than the
-bare `app` name.
+What a healthy cold start looks like on the runner (Swarm starts both tasks at
+the same time, so a short wait is normal):
+
+```text
+startup: API is not ready yet; retrying  attempt=1 error="dev login: ... connection refused" retry_in_ms=1000
+auth: dev login succeeded
+registered with API  runner_id=... status=online
+runner ready
+```
+
+- `retrying` for a few seconds: expected.
+- `Restarting` in `docker service ps printops_runner`: **not** expected — that was
+  the pre-0.1.67 behaviour and means the retry loop is missing or the deadline
+  expired. Check `PRINTOPS_API_BASE_URL` and that the app task is healthy.
+- If `dev login` fails with `401`: the dev credentials are wrong (or the seeded
+  owner is missing); the runner deliberately does **not** retry that.
+- If `dev login` fails with `HTTP 500`/`503` for longer than two minutes, the API
+  task itself is broken: check its `/health/ready` and the `/data` volume
+  (`docker exec` into the task, `ls -ln /data`, write test).
+
+`container_name` is not set in the stack files: Swarm ignores it, and in Compose
+a fixed name collides with a previous deployment. Use `docker compose -p <project>
+logs app` / `docker service logs <stack>_app` instead of `docker logs printops-app`.

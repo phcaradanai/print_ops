@@ -1,10 +1,13 @@
 # PrintOps edge station stack — App + Runner + CUPS on one Swarm node.
 #
-#   docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+#   Swarm:      docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+#   standalone: docker compose -p printops -f infra/docker/docker-compose.swarm.yml up -d
 #
-# This file targets Swarm (it declares an overlay network). For a single host
-# without Swarm use infra/docker/docker-compose.app.stack.yml, which carries the
-# same deploy/shutdown/health hardening against a bridge network.
+# The same file works in both modes: `printops_net` deliberately declares no
+# driver (Swarm defaults it to overlay, Compose to bridge), and the services carry
+# both the Compose keys (`restart`, `init`, `depends_on`) and the Swarm `deploy`
+# block. `container_name` is intentionally absent: Swarm ignores it, and in
+# Compose a fixed name collides with a previous deployment of the same stack.
 #
 # Topology: all three services are pinned to ONE node because the app's SQLite
 # store is a node-local volume and sql.js allows exactly one writer. The runner
@@ -20,14 +23,13 @@
 #   - update_config.order=stop-first: never let two app tasks write the same DB
 #   - stop_grace_period: let the API drain, close SQLite and exit on SIGTERM
 #     instead of being SIGKILLed mid-write (the old failure mode)
-version: "3.9"
-
 services:
   cups:
     image: registry.pg.xenex.io/cups:epson-thermal-3.1.0
-    # Swarm ignores container_name; the DNS name inside the stack comes from the
-    # alias below. Compose users keep the familiar container name.
-    container_name: printops-cups
+    # No container_name on purpose: Swarm ignores it, and in Compose mode a fixed
+    # name makes a second project (or a previous stack) fail with
+    # "container name is already in use". The alias below gives the stable DNS
+    # name instead. Logs: docker compose -p <project> logs cups
     ports:
       - "${PRINTOPS_CUPS_BIND_ADDRESS:-127.0.0.1}:${PRINTOPS_CUPS_PORT:-631}:631"
     volumes:
@@ -58,7 +60,6 @@ services:
 
   app:
     image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.67}
-    container_name: printops-app
     init: true
     environment:
       PRINTOPS_DEV_SEED: "${PRINTOPS_DEV_SEED:-true}"
@@ -125,7 +126,6 @@ services:
 
   runner:
     image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.67}
-    container_name: printops-runner
     command: ["/usr/local/bin/printops-runner", "run"]
     healthcheck:
       disable: true
@@ -147,9 +147,15 @@ services:
       printops_net:
         aliases:
           - printops-runner
+    # Compose-only convenience (Swarm ignores depends_on): start the runner once
+    # the API is actually ready, not merely created. The runner also retries its
+    # initial login for up to two minutes, which covers Swarm, where this block
+    # has no effect and both tasks start at the same moment.
     depends_on:
-      - app
-      - cups
+      app:
+        condition: service_healthy
+      cups:
+        condition: service_started
     logging:
       driver: "json-file"
       options:
@@ -173,9 +179,14 @@ services:
 
 networks:
   nginx_net:
+    # Created by whichever stack terminates ingress (nginx/NPM). On Swarm it must
+    # already exist as an overlay network, otherwise a service cannot attach to it.
     external: true
   printops_net:
-    driver: overlay
+    # No explicit driver on purpose: `docker stack deploy` defaults this to
+    # `overlay`, while `docker compose` defaults it to `bridge`. Declaring
+    # `driver: overlay` here made the whole file fail outside Swarm
+    # ("This node is not a swarm manager"), which is why it is omitted.
     attachable: true
 
 volumes:
