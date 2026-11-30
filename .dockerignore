@@ -19,3 +19,10 @@ artifacts
 **/printops.db
 **/printops.db-*
 **/*.sqlite
+.agents
+.worktrees
+.hermes
+.trail
+.deja
+**/target
+audit-reports
