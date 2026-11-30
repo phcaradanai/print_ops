@@ -13,6 +13,8 @@ const THAI: Array<[RegExp, string]> = [
   [/^Use the Windows installer for pilot acceptance\.$/, 'ใช้ตัวติดตั้ง Windows สำหรับการทดสอบรับมอบงาน'],
   [/^The local API is responding\.$/, 'API ภายในเครื่องตอบสนองปกติ'],
   [/^SQLite opened and passed its startup integrity check\.$/, 'เปิด SQLite และผ่านการตรวจความสมบูรณ์ตอนเริ่มระบบแล้ว'],
+  [/^SQLite opened, passed its startup integrity check, and answered a probe\.$/, 'เปิด SQLite ผ่านการตรวจความสมบูรณ์ตอนเริ่มระบบ และตอบสนองการทดสอบแล้ว'],
+  [/^Confirm \/data is writable by the printops user, then restart the API; \/health\/ready returns 503 so a supervisor replaces the task\.$/, 'ตรวจสอบว่า /data เขียนได้โดยผู้ใช้ printops แล้วรีสตาร์ท API เพราะ /health/ready จะคืนค่า 503 เพื่อให้ตัวควบคุมแทนที่งานนี้'],
   [/^In-memory persistence is active\.$/, 'กำลังเก็บข้อมูลไว้ในหน่วยความจำเท่านั้น'],
   [/^Use DB_MODE=sqlite for production\.$/, 'ใช้ DB_MODE=sqlite สำหรับการใช้งานจริง'],
   [/^The single configured print executor is active\.$/, 'ตัวดำเนินการพิมพ์ที่ตั้งค่าไว้กำลังทำงาน'],
