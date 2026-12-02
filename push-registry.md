@@ -1,3 +1,52 @@
+# PrintOps App 0.1.75
+
+Published for `linux/amd64` from `a8ea135` on 2026-12-02. App-only release
+(Web Control stays on 1.0.30). Fixes direct raw-TCP printing of non-native
+templates:
+
+- **Direct printing now rasterises HTML/text/PDF instead of printing markup.**
+  A `raw_tcp_9100` job whose payload is HTML, plain text or PDF is rendered by
+  Chromium to a PDF, rasterised with `pdftoppm` at the paper profile's DPI, and
+  encoded as ZPL `^GFA` (`^PQ` copies) or ESC/POS `GS v 0`. Native ZPL/TSPL/EPL/
+  PCL/DPL/ESC-POS payloads are still written verbatim.
+- **Language is explicit and safe.** The printer's `metadata.language` (`zpl` /
+  `escpos`) is required for the raster path; an opt-in `metadata.languageProbe`
+  runs the non-printing identification probe. Unreachable printers fail as
+  `PRINT_TRANSPORT_FAILED`; reachable-but-unknown fail as
+  `NATIVE_LANGUAGE_UNKNOWN`. TSPL raster is deliberately unsupported.
+- **Hard limits:** copies must be 1–100; multi-page PDFs are refused; Chromium
+  runs with a script-blocking CSP, no JavaScript, and a dead proxy (no SSRF);
+  payload/HTML bytes are never written to the printer socket on failure.
+- **Go runner:** rejects non-native MIME before dialling, with
+  `NATIVE_PAYLOAD_REQUIRED` (`bytes_written: 0`) and a message to use the app
+  local executor, a native template, CUPS, or the Windows spooler.
+- Also fixes a stale CUPS PPD API test (the production media type is
+  `application/ipp` since 0.1.73) and clock-dependent DatePicker unit tests.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.75` | `sha256:bfbea751d560a80889fc03abacfc3b0ab2f868b74323e70643e5aab84b11886a` | `sha256:3a9d65f69e8444db666c892e8b9f34895ebaea25e7bcc0aaeb9840e02987bb66` |
+
+Verified for this publish:
+
+- Build from `a8ea135`; labels report `0.1.75`.
+- `docker push` reported `0.1.75: digest: sha256:3a9d65f6...` (856 B index).
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.75` ->
+  **PASS**: health/version, SPA/assets/deep links, owner/login, SQLite
+  persistence, runner binary, single API worker.
+- Real-image raster check in this image: HTML script page and static page
+  produce identical PBM hashes (CSP blocks scripts); text/plain renders; a
+  sample 100x50 mm HTML label encoded to a 798x401 ZPL `^GFA`.
+- Tests: adapters 20 files / 307 tests, API 849 passed / 1 skipped, web 1029,
+  full `npm test` PASS.
+
+Deploy (app stack):
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.75
+docker stack deploy -c infra/docker/docker-compose.swarm.yml printops
+```
+
 # PrintOps App 0.1.74
 
 Published for `linux/amd64` from `b067d40` on 2026-11-30. App-only release
