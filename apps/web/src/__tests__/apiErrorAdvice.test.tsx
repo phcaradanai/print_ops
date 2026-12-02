@@ -117,6 +117,37 @@ describe('explainApiError', () => {
     );
   });
 
+  it('explains a native-payload refusal as a job-delivery problem, not a device fault', () => {
+    // A raw-TCP job whose document could not be turned into native printer
+    // commands never reached the printer: the advice must not send the
+    // operator to the printer hardware.
+    const refused = explainApiError(
+      new ApiError({
+        status: 500,
+        path: '/jobs/x',
+        message: 'Direct printing requires a native printer language',
+        code: 'NATIVE_PAYLOAD_REQUIRED',
+      }),
+    );
+    expect(refused.causeKey).toBe('errorAdvice.spooler.advice');
+    expect(refused.actionKey).toBe('errorAdvice.spooler.action');
+    expectTranslated(refused.causeKey);
+    expectTranslated(refused.actionKey);
+
+    // Document-render failures keep the rendering explanation (the RENDER
+    // preference wins over the job-advice mapping).
+    const renderFailed = explainApiError(
+      new ApiError({
+        status: 500,
+        path: '/jobs/x',
+        message: 'HTML rasterisation failed',
+        code: 'NATIVE_RENDER_FAILED',
+      }),
+    );
+    expect(renderFailed.causeKey).toBe('apiErrorAdvice.render.cause');
+    expect(renderFailed.actionKey).toBe('apiErrorAdvice.render.action');
+  });
+
   it('falls back to an honest unknown explanation', () => {
     expectExplanation(new Error('render crash'), 'apiErrorAdvice.unknown.cause', 'apiErrorAdvice.unknown.action');
   });

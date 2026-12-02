@@ -704,7 +704,7 @@ describe('POST /printers/cups-queues with an uploaded PPD', () => {
     expect(body.message).toContain('2 MiB');
   });
 
-  it('creates the queue through CUPS with the uploaded PPD bytes and the CUPS PPD media type', async () => {
+  it('creates the queue through CUPS with the uploaded PPD bytes and the IPP media type', async () => {
     const posts: Array<{ path: string; body: Buffer; contentType?: string }> = [];
     const adminPost = vi.fn(async (
       _target: unknown,
@@ -733,7 +733,10 @@ describe('POST /printers/cups-queues with an uploaded PPD', () => {
     });
     const add = posts.find((post) => post.body.readUInt16BE(2) === 0x4003);
     expect(add?.path).toBe('/admin/');
-    expect(add?.contentType).toBe('application/vnd.cups-ppd');
+    // CUPS routes by Content-Type: only application/ipp reaches the IPP handler.
+    // The driver bytes are appended to the IPP message; labelling the body
+    // application/vnd.cups-ppd reached the web UI and never installed the PPD.
+    expect(add?.contentType).toBeUndefined();
     const body = add!.body;
     const start = body.indexOf(PPD);
     expect(start).toBeGreaterThan(9);

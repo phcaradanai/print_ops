@@ -6,6 +6,13 @@ process. Only byte-stream devices qualify. Anything that has to be described as 
 page (PDF, HTML, PCL through a vendor PPD) still needs CUPS on a Linux station, or
 the Windows spooler on a Windows station.
 
+There is one exception, and it is narrow: since **0.1.75** the app's local
+executor on a Linux app image rasterises an HTML/text/PDF job into native printer
+commands before writing it to the socket (§5). A raw 9100 path with no rasteriser
+in front of it — the Go runner, or a raw queue on a Windows station — cannot do
+that, so it **rejects** a non-native payload with `NATIVE_PAYLOAD_REQUIRED`
+instead of printing an unreadable page or reporting a false success.
+
 The Printers page now answers both questions itself: a **Print without CUPS**
 card lists the device classes with a short "why", and a check inspects one
 printer address and states the verdict.
@@ -24,7 +31,7 @@ ZPL), which is exactly why the in-app check exists.
 | Office laser / MFP | HP, Canon, Brother, Ricoh, … | PCL/PDF through a PPD | **Yes** | `cups` queue with a PPD |
 | IPP-only or IPP Everywhere office device | any driverless IPP device | IPP / PWG raster | **Yes** | `cups` queue (`everywhere` PPD) |
 | USB-attached printer | any | varies | **Yes** | `cups` (`usb://`) or `windows_spooler` |
-| Anything printing PDF or HTML | — | PDF/HTML | **Yes** | `cups` (Chromium → PDF) or `windows_spooler` |
+| Anything printing PDF or HTML | — | PDF/HTML | **Yes, unless the app rasterises it** | `cups` (Chromium → PDF), `windows_spooler`, or `raw_tcp_9100` through the app image's raster fallback (§5) |
 
 ### Transports PrintOps implements today
 
@@ -144,6 +151,9 @@ The route needs `printer:read` and no CUPS configuration; it does not depend on
   ```
 
   The rendered ZPL/TSPL payload, or ESC/POS bytes, is written to the socket.
+  A document payload (HTML/text/PDF) only prints here when the app's local
+  executor rasterises it first (§5); the Go runner and a Windows raw queue
+  refuse it with `NATIVE_PAYLOAD_REQUIRED`.
   Devices found by the runner's network scan can also be registered from the
   Discovered printers page.
 
@@ -206,7 +216,85 @@ says so instead of reporting nothing:
 5. Alternative: add the device through CUPS. The `cups` adapter reports the
    spooler job state, and an `escposack://` queue adds a per-job device ack.
 
-## 5. Troubleshooting
+## 5. HTML/text templates on a direct printer
+
+A raw 9100 socket prints whatever bytes it is given. It has no page layout
+engine and no idea what an HTML page, a PDF or a plain-text string is, so a job
+only belongs on that path when its payload is **already native printer
+commands**: ZPL (`application/zpl`), TSPL, EPL, PCL, DPL, or ESC/POS.
+
+HTML, plain text and PDF are *documents*, not printer commands. Getting one to a
+direct printer takes a rasteriser in front of the socket.
+
+### The app-side raster fallback (0.1.75)
+
+Since **0.1.75** the app's local executor on a **Linux app image** can rasterise a
+document into native commands before it writes to port 9100:
+
+1. HTML/text → PDF, using the Chromium that ships in the Linux app image (plain
+   text is promoted to a simple print page first).
+2. PDF → a 1-bit raster at the paper profile's DPI, using poppler's `pdftoppm`.
+3. Raster → the target language: ZPL image commands (`^GFA`, copies in `^PQ`) for
+   a ZPL label printer, ESC/POS raster graphics (`GS v 0`) for a receipt printer.
+   The whole bitmap stream is written once, not one write per copy.
+
+The renderer is deliberately constrained: the document is printed with
+JavaScript blocked by a `Content-Security-Policy` meta (the Chromium CLI switch
+is not dependable across builds), Chromium runs with background networking
+disabled and all HTTP requests proxied to a dead local port, so a template
+cannot execute scripts or make remote requests from the print station (`data:`
+images still render). A document that renders to more than one page is refused
+instead of silently printing page one.
+
+The fallback is deliberately conditional — it fails with a named error code
+instead of guessing when one of its inputs is missing:
+
+| Requirement | Source | Error code when absent |
+| --- | --- | --- |
+| A printer language to encode into | `metadata.language` (`zpl` / `escpos`) on the printer. Automatic identification is **off by default** because its ZPL `~HI` query can print stray text on an undeclared ESC/POS device; set `metadata.languageProbe: true` on the printer to opt in (result cached per host for 10 minutes) | `NATIVE_LANGUAGE_UNKNOWN` |
+| A language the raster encoder implements | ZPL and ESC/POS today; TSPL bitmaps are not implemented yet | `NATIVE_LANGUAGE_UNSUPPORTED` |
+| A paper profile for size, margins and DPI | The template's bound paper profile (DPI must be within 72–600) | `NATIVE_PROFILE_MISSING` |
+| A renderer in the running app image | `chromium` + `pdftoppm` (poppler), present in the Linux app image only | `NATIVE_RENDER_UNAVAILABLE` |
+| A conversion that produced output | The runtime's own Chromium/poppler run | `NATIVE_RENDER_FAILED` |
+
+These codes reach Job Detail as the job's `errorCode`, next to the underlying
+message. They mean **nothing was sent to the printer** — they are render/refusal
+failures, not paper or device faults — so a fix and a retry is safe. A job that
+uses them did not print, which is why they are `FAILED`, not `UNVERIFIED`.
+
+### The Go runner and Windows raw queues reject non-native payloads
+
+The standalone Go runner has no Chromium and no poppler, and neither does a raw
+queue on a Windows station. Rather than writing an unreadable document to the
+socket (or reporting a success for bytes the printer ignored), the Go runner's
+raw TCP executor checks the payload's media type **before it connects** and
+returns a `FAILED` result with error code `NATIVE_PAYLOAD_REQUIRED` and this
+message:
+
+> Direct printing requires a native printer language (ZPL, TSPL, EPL, PCL, DPL or
+> ESC/POS). This job's payload is HTML (text/html), which a raw TCP printer cannot
+> interpret. Use the app local executor (which can rasterise it), a native
+> template, or a CUPS/Windows spooler queue.
+
+The payload is never dialled, never written, and never closed over a socket. The
+evidence carried back to the API states `bytes_written: 0`, the rejected
+`mime_type`, and the list of accepted media types, so the operator can tell a
+refused document from a transport failure.
+
+### What to do instead
+
+| Situation | Use |
+| --- | --- |
+| The job is a label or receipt that can be produced by a native template | A ZPL / TSPL / DPL / EPL template (see the Templates page). No rasteriser needed; prints from any executor. |
+| The job is an HTML or text template and must print on a direct printer | The app's local executor on the Linux app image (it rasterises), with `metadata.language` set on the printer and a paper profile bound to the template. |
+| The job is an HTML, text or PDF document and the station is Windows | A `windows_spooler` queue (HTML through the WebView2 helper), not `raw_tcp_9100`. |
+| The job must print a document without any app-side rendering | A `cups` queue on a Linux station (Chromium → PDF via the queue), not `raw_tcp_9100`. |
+
+A printer registered as `raw_tcp_9100` is still the right choice for labels and
+receipts; it is the wrong transport for a document that has not been rendered
+yet.
+
+## 6. Troubleshooting
 
 | Verdict | What to do |
 | --- | --- |
@@ -217,3 +305,9 @@ says so instead of reporting nothing:
 | `statusChannel: none`, `verificationAdvice: ENABLE_SNMP` | The printer takes jobs but answers no status query. Enable SNMP v2c on it and set `snmpHost` / `snmpCommunity` in the printer metadata, or add it through CUPS (see §4). |
 | `verificationAdvice: USE_CUPS` | Only IPP answered. A CUPS queue is the only way to read this device's state. |
 | Job becomes `UNVERIFIED` with `verification: device-fault` | The printer reported paper out / head open / cover open / offline immediately after the job was sent. Fix the printer first, then reprint deliberately (PrintOps never auto-reprints an unverified job). |
+| `NATIVE_PAYLOAD_REQUIRED` | The job never reached the printer: its payload was HTML/text/PDF/JSON rather than ZPL/TSPL/EPL/PCL/DPL/ESC-POS, and it ran on an executor with no rasteriser (the Go runner, or a Windows raw queue). Use a native template, route the job to a CUPS/Windows spooler queue, or run it on the app's local executor on the Linux app image (§5). |
+| `NATIVE_LANGUAGE_UNKNOWN` | The document could be rasterised, but nothing said which language the printer speaks. Set `metadata.language` (`zpl` / `escpos`) on the printer, or opt in to the identification probe with `metadata.languageProbe: true` (§5). |
+| `NATIVE_LANGUAGE_UNSUPPORTED` | The printer speaks TSPL, and the raster fallback does not implement TSPL bitmaps yet. Use a native TSPL template, a CUPS queue or a Windows spooler for this job. |
+| `NATIVE_PROFILE_MISSING` | The template has no paper profile (or its DPI is outside 72–600), so a raster has no target size or resolution. Assign a usable paper profile to the template, then send the job again. |
+| `NATIVE_RENDER_UNAVAILABLE` | The running app image has no rasteriser for this document type: `chromium` or `pdftoppm` is missing (the Windows app image ships neither). Print through a native template, a Windows spooler queue or a CUPS queue instead (§5). |
+| `NATIVE_RENDER_FAILED` | The conversion ran but produced no usable output. A multi-page document is refused (`multi-page-unsupported`: raw 9100 printing is single-page). Test the template with the job's payload in the Sandbox, correct it, then retry; if it repeats, collect the app logs with the job id. |

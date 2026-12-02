@@ -175,8 +175,10 @@ describe('RawTcp9100Adapter: executeCommand verification evidence', () => {
     const device = await startDevice();
     const adapter = new RawTcp9100Adapter({ statusTimeoutMs: 350 });
 
+    // A native command format with no in-band status channel: the payload is
+    // written verbatim and the language stays unknown, so nothing is polled.
     const result = await adapter.executeCommand(command(device.port, {
-      mimeType: 'text/plain',
+      mimeType: 'application/pcl',
       metadata: {},
     }));
 
@@ -199,7 +201,7 @@ describe('RawTcp9100Adapter: executeCommand verification evidence', () => {
     const adapter = new RawTcp9100Adapter({ statusTimeoutMs: 350 });
 
     const result = await adapter.executeCommand(command(device.port, {
-      mimeType: 'text/plain',
+      mimeType: 'application/pcl',
       metadata: { snmpHost: '127.0.0.1', snmpCommunity: 'public' },
     }));
 

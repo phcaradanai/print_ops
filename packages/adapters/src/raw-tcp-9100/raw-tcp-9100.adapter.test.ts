@@ -99,7 +99,9 @@ describe('RawTcp9100Adapter', () => {
     }
   });
 
-  it('refuses a document that is not a native printer language instead of printing a PDF blob', async () => {
+  it('refuses a PDF blob it cannot encode, instead of printing it raw', async () => {
+    // No declared language and no probe opt-in: nothing identifies the device,
+    // so the job fails before any socket is opened.
     const adapter = new RawTcp9100Adapter();
     const result = await adapter.executeCommand({
       jobId: 'job-2',
@@ -111,12 +113,15 @@ describe('RawTcp9100Adapter', () => {
       copies: 1,
       duplex: false,
       colorMode: 'monochrome',
-      metadata: {},
+      metadata: { paperProfile: { widthMm: 100, heightMm: 50, dpi: 203 } },
     });
 
     expect(result.success).toBe(false);
-    expect(result.errorCode).toBe('PAYLOAD_MISSING');
-    expect(result.message).toMatch(/rendered payload/i);
+    expect(result.errorCode).toBe('NATIVE_LANGUAGE_UNKNOWN');
+    expect(result.message).toMatch(/cannot be encoded|native language/i);
+    expect(result.raw).toMatchObject({
+      nativeFallback: { sourceMime: 'application/pdf', reason: 'language-unknown', socketWriteAttempted: false },
+    });
   });
 
   it('reports an unreachable printer as a transport failure, not a registry error', async () => {

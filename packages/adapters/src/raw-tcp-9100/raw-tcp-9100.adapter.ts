@@ -10,6 +10,16 @@ import type {
 } from '@printerops/domain';
 import { buildTestLabel } from '../zpl/zpl.helper.js';
 import { buildTsplTestLabel } from '../tspl/tspl.helper.js';
+import { probeDirectPrinter } from './direct-printer-probe.js';
+import {
+  encodeNativeRaster,
+  validateNativeCopies,
+  resolveNativePageGeometry,
+  createNativeFallbackRenderer,
+  canRasterizeLanguage,
+  type NativeFallbackErrorCode,
+  type NativeFallbackRenderer,
+} from './native-fallback.js';
 import {
   queryRawPrinterStatus,
   type RawPrinterLanguage,
@@ -22,6 +32,29 @@ const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 const DEFAULT_WRITE_TIMEOUT_MS = 15_000;
 /** Budget for one status query (connect + reply window). */
 const DEFAULT_STATUS_TIMEOUT_MS = 1_500;
+/** Budget for one explicitly opted-in identification probe. */
+const DEFAULT_LANGUAGE_PROBE_TIMEOUT_MS = 1_500;
+/** How long a probed native language is trusted for one host. */
+const DEFAULT_LANGUAGE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Printer metadata flag that explicitly allows the identification probe.
+ *
+ * The probe is off by default: `probeDirectPrinter` sends ZPL `~HI` first, and
+ * a device that is really ESC/POS may print those ASCII bytes as stray text.
+ * Language discovery therefore relies on declared printer metadata; an operator
+ * who accepts the probe can set `metadata.languageProbe: true` on the printer.
+ */
+export const LANGUAGE_PROBE_METADATA_KEY = 'languageProbe';
+
+/** What an identification probe found, including whether the device answered at all. */
+export interface NativeLanguageProbe {
+  language: RawPrinterLanguage;
+  /** False when nothing accepted a connection on the print port (address, power, cable). */
+  reachable: boolean;
+}
+
+export type NativeLanguageProbeFn = (target: RawTcpTarget) => Promise<NativeLanguageProbe>;
 
 export interface RawTcp9100AdapterOptions {
   connectTimeoutMs?: number;
@@ -30,6 +63,22 @@ export interface RawTcp9100AdapterOptions {
   statusTimeoutMs?: number;
   /** Injectable socket factory; defaults to `node:net`.connect. */
   openSocket?: (host: string, port: number) => Socket;
+  /**
+   * Renders HTML/text/PDF to a printer raster (Chromium + pdfinfo + pdftoppm).
+   * Tests inject a fake so no binary is needed.
+   */
+  nativeFallbackRenderer?: NativeFallbackRenderer;
+  /**
+   * Identification probe, injected by tests or by a deployment that explicitly
+   * opts in. It is **not** called unless it is supplied or the job carries
+   * `metadata.languageProbe: true`, because a ZPL `~HI` query can print stray
+   * text on an ESC/POS device it was not meant for.
+   */
+  probeLanguage?: NativeLanguageProbeFn;
+  /** Budget for one language probe. */
+  languageProbeTimeoutMs?: number;
+  /** How long a probed language is trusted per host; defaults to 10 minutes. */
+  languageCacheTtlMs?: number;
 }
 
 /** How one delivered job is verified against the device's status channel. */
@@ -52,6 +101,18 @@ export interface RawTcpTarget {
  * re-sent here: the native renderer encodes them (`^PQ` in ZPL, `PRINT n,1` in
  * TSPL), and repeating the buffer would print duplicate labels.
  *
+ * A job whose payload is **not** native (HTML, plain text, PDF, JSON/unknown)
+ * is never written to the socket as-is: port 9100 would print the markup
+ * verbatim. Such a job goes through the native raster fallback
+ * (`native-fallback.ts`): Chromium renders it to a PDF, `pdfinfo` proves it is a
+ * single page, `pdftoppm` rasterizes it to PBM at the paper profile's DPI, and
+ * the result is encoded as ZPL `^GFA` or ESC/POS `GS v 0`. The native language
+ * comes from the printer metadata (`language`/model/name/code). Automatic
+ * identification is **off by default** - the probe's ZPL `~HI` can print stray
+ * text on an undeclared ESC/POS device - so without a declared language the job
+ * fails with a typed `NATIVE_LANGUAGE_UNKNOWN`; an operator who accepts the
+ * probe can opt in with `metadata.languageProbe: true`.
+ *
  * Delivery evidence: the socket proves "the printer accepted the connection and
  * every byte was flushed before FIN" (`deviceConfirmation:
  * raw-tcp-socket-delivery`). That proves delivery, not paper. After a flushed
@@ -71,13 +132,24 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
   private readonly connectTimeoutMs: number;
   private readonly writeTimeoutMs: number;
   private readonly statusTimeoutMs: number;
+  private readonly languageProbeTimeoutMs: number;
+  private readonly languageCacheTtlMs: number;
   private readonly openSocket: (host: string, port: number) => Socket;
+  private readonly nativeFallbackRenderer: NativeFallbackRenderer;
+  /** Only set when a probe was explicitly injected; never a default. */
+  private readonly probeLanguage?: NativeLanguageProbeFn;
+  /** Probed languages, keyed by `host:port`, so a silent device is not re-probed per job. */
+  private readonly languageCache = new Map<string, { language: RawPrinterLanguage; expiresAt: number }>();
 
   constructor(options: RawTcp9100AdapterOptions = {}) {
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.writeTimeoutMs = options.writeTimeoutMs ?? DEFAULT_WRITE_TIMEOUT_MS;
     this.statusTimeoutMs = options.statusTimeoutMs ?? DEFAULT_STATUS_TIMEOUT_MS;
+    this.languageProbeTimeoutMs = options.languageProbeTimeoutMs ?? DEFAULT_LANGUAGE_PROBE_TIMEOUT_MS;
+    this.languageCacheTtlMs = options.languageCacheTtlMs ?? DEFAULT_LANGUAGE_CACHE_TTL_MS;
     this.openSocket = options.openSocket ?? ((host, port) => connect({ host, port }));
+    this.nativeFallbackRenderer = options.nativeFallbackRenderer ?? createNativeFallbackRenderer();
+    this.probeLanguage = options.probeLanguage;
   }
 
   /**
@@ -192,22 +264,33 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
   }
 
   async executeCommand(cmd: PrintCommand): Promise<PrinterAdapterResult> {
-    const payload = this.payloadFor(cmd);
-    if (!payload) {
-      return {
-        success: false,
-        jobId: cmd.jobId,
-        errorCode: 'PAYLOAD_MISSING',
-        message: 'Nothing to send: the job has no rendered payload and no document bytes',
-      };
-    }
     const connectionUri = cmd.connectionUri ?? stringField(cmd.metadata, 'connectionUri');
     const target = this.targetOrUndefined(connectionUri);
     const snmp = target ? this.snmpHint(cmd.metadata, target) : undefined;
-    return this.deliver(connectionUri, payload, cmd.jobId, {
-      language: this.commandLanguage(cmd),
-      ...(snmp ? { snmp } : {}),
-    });
+    const mimeType = normalizeMimeType(cmd.mimeType);
+
+    // Native payloads (ZPL/TSPL/EPL/PCL/DPL/ESC-POS bytes) are written as they
+    // arrived: a 9100 device consumes them directly and nothing here may
+    // re-encode them.
+    if (isNativePrinterLanguage(mimeType)) {
+      const payload = this.nativePayload(cmd);
+      if (!payload) {
+        return {
+          success: false,
+          jobId: cmd.jobId,
+          errorCode: 'PAYLOAD_MISSING',
+          message: 'Nothing to send: the job has no rendered payload and no document bytes',
+        };
+      }
+      return this.deliver(connectionUri, payload, cmd.jobId, {
+        language: this.commandLanguage(cmd),
+        ...(snmp ? { snmp } : {}),
+      });
+    }
+
+    // Everything else (HTML, text, PDF, JSON/unknown) has to become a bitmap
+    // stream first; the raw bytes must never reach the socket.
+    return this.executeNativeFallback(cmd, mimeType, connectionUri, target, snmp);
   }
 
   async printTestPage(
@@ -235,17 +318,269 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
     };
   }
 
-  private payloadFor(cmd: PrintCommand): Buffer | undefined {
+  /**
+   * Bytes of an already-native job. The caller has checked the MIME type, so
+   * either carrier is written verbatim: re-encoding native commands would
+   * corrupt them.
+   */
+  private nativePayload(cmd: PrintCommand): Buffer | undefined {
     if (typeof cmd.renderedPrintPayload === 'string' && cmd.renderedPrintPayload.length > 0) {
       return Buffer.from(cmd.renderedPrintPayload, 'utf8');
     }
-    // Without a rendered payload the only thing left may be a PDF/HTML blob,
-    // which a 9100 socket cannot interpret. Saying so beats printing garbage.
     if (typeof cmd.documentBase64 === 'string' && cmd.documentBase64.length > 0) {
-      if (!isNativePrinterLanguage(cmd.mimeType)) return undefined;
       return Buffer.from(cmd.documentBase64, 'base64');
     }
     return undefined;
+  }
+
+  /**
+   * Deliver a non-native job as a printer bitmap stream.
+   *
+   * Order matters: the cheapest, most actionable failures come first (copy
+   * count, unknown language, missing paper profile) so a broken job never spends
+   * a Chromium + poppler run. The delivery socket is opened only after the
+   * native stream has been built; the sole connection that can happen earlier is
+   * an **explicitly opted-in** identification probe.
+   */
+  private async executeNativeFallback(
+    cmd: PrintCommand,
+    mimeType: string,
+    connectionUri: string | undefined,
+    target: RawTcpTarget | undefined,
+    snmp: { host: string; community: string } | undefined,
+  ): Promise<PrinterAdapterResult> {
+    const source = this.fallbackSource(cmd, mimeType);
+    if (!source) {
+      return {
+        success: false,
+        jobId: cmd.jobId,
+        errorCode: 'PAYLOAD_MISSING',
+        message: 'Nothing to send: the job has no rendered payload and no document bytes',
+      };
+    }
+    if (!target) {
+      return {
+        success: false,
+        jobId: cmd.jobId,
+        errorCode: 'PRINTER_URI_INVALID',
+        message: 'The printer has no parseable TCP 9100 address, so a bitmap job cannot be delivered',
+      };
+    }
+    const sourceMime = source.mimeType;
+
+    // 1. Copy count first: it is free to check and bounds every later buffer.
+    const copyCheck = validateNativeCopies(cmd.copies);
+    if (!copyCheck.ok) {
+      return this.nativeFallbackFailure(cmd.jobId, sourceMime, {
+        errorCode: copyCheck.errorCode,
+        reason: copyCheck.reason,
+        message: copyCheck.message,
+        ...(copyCheck.detail ? { detail: copyCheck.detail } : {}),
+      });
+    }
+    const copies = copyCheck.copies;
+
+    // 2. Which native language can carry the bitmap?
+    //    Declared metadata only by default; the identification probe runs only
+    //    when it was explicitly injected or the job opts in, because the ZPL
+    //    `~HI` query can print stray text on an undeclared ESC/POS device.
+    const declared = declaredLanguage(cmd.metadata);
+    let language = declared;
+    let languageProbeUsed = false;
+    if (!language && this.languageProbeAllowed(cmd.metadata)) {
+      languageProbeUsed = true;
+      const probe = await this.detectLanguage(target);
+      if (!probe.reachable) {
+        return {
+          success: false,
+          jobId: cmd.jobId,
+          errorCode: 'PRINT_TRANSPORT_FAILED',
+          message:
+            `The printer at ${target.host}:${target.port} did not answer on TCP 9100, so its native language ` +
+            'could not be identified and this text/HTML/PDF job cannot be encoded. Check the printer address, ' +
+            'power and network cable, or route the job through CUPS / the Windows spooler.',
+          raw: {
+            host: target.host,
+            port: target.port,
+            nativeFallback: { sourceMime, reason: 'printer-unreachable', languageProbeUsed: true },
+          },
+        };
+      }
+      language = probe.language;
+    }
+    if (language === undefined) {
+      return this.nativeFallbackFailure(cmd.jobId, sourceMime, {
+        errorCode: 'NATIVE_LANGUAGE_UNKNOWN',
+        reason: 'language-unknown',
+        message:
+          'The printer native language is unknown, so a text/HTML/PDF job cannot be encoded. Set ' +
+          'metadata.language on this printer to "zpl" or "escpos" (or send a native-template job), or route ' +
+          'the job through CUPS / the Windows spooler. Automatic identification is off by default because its ' +
+          'ZPL ~HI query can print stray text on an ESC/POS device; set metadata.languageProbe=true to opt in.',
+      });
+    }
+    if (language === 'tspl') {
+      return this.nativeFallbackFailure(cmd.jobId, sourceMime, {
+        errorCode: 'NATIVE_LANGUAGE_UNSUPPORTED',
+        reason: 'language-unsupported',
+        language,
+        languageProbeUsed,
+        message:
+          'This printer speaks TSPL and the HTML/text/PDF raster fallback does not implement TSPL bitmaps yet. ' +
+          'Use a native TSPL template, a CUPS queue, or the Windows spooler for this job.',
+      });
+    }
+    if (!canRasterizeLanguage(language)) {
+      return this.nativeFallbackFailure(cmd.jobId, sourceMime, {
+        errorCode: 'NATIVE_LANGUAGE_UNKNOWN',
+        reason: 'language-unknown',
+        languageProbeUsed,
+        message:
+          'The printer answered on TCP 9100 but did not identify its native language, so a text/HTML/PDF job ' +
+          'cannot be encoded. Set metadata.language on this printer to "zpl" or "escpos", or route the job ' +
+          'through CUPS / the Windows spooler.',
+      });
+    }
+
+    // 3. Physical page: size, margins, orientation and head resolution.
+    const geometry = resolveNativePageGeometry(cmd.metadata);
+    if (!geometry.ok) {
+      return this.nativeFallbackFailure(cmd.jobId, sourceMime, {
+        errorCode: geometry.errorCode,
+        reason: 'profile-missing',
+        language,
+        languageProbeUsed,
+        message: `${geometry.message} Re-accept the job with a paper profile, or send a native-template job.`,
+      });
+    }
+
+    // 4. Chromium -> PDF -> page check -> PBM at the profile DPI.
+    const rendered = await this.nativeFallbackRenderer.render({
+      sourceMime,
+      bytes: source.bytes,
+      page: geometry.page,
+    });
+    if (!rendered.ok) {
+      return this.nativeFallbackFailure(cmd.jobId, sourceMime, {
+        errorCode: rendered.errorCode,
+        reason: rendered.reason,
+        language,
+        languageProbeUsed,
+        message: rendered.message,
+        ...(rendered.detail ? { detail: rendered.detail } : {}),
+      });
+    }
+
+    // 5. Encode copies inside the native stream, then write the buffer once.
+    const payload = encodeNativeRaster(rendered.image, language, copies);
+    const evidence = {
+      sourceMime,
+      language,
+      widthDots: rendered.image.widthDots,
+      heightDots: rendered.image.heightDots,
+      copies,
+    };
+    return this.deliver(
+      connectionUri,
+      payload,
+      cmd.jobId,
+      { language, ...(snmp ? { snmp } : {}) },
+      { nativeFallback: evidence, ...(languageProbeUsed ? { languageProbeUsed: true } : {}) },
+    );
+  }
+
+  /**
+   * True when the identification probe may run for this job: an explicitly
+   * injected probe, or the printer/job metadata opt-in. Never automatic.
+   */
+  private languageProbeAllowed(metadata: Record<string, unknown> | undefined): boolean {
+    if (this.probeLanguage) return true;
+    return metadata?.[LANGUAGE_PROBE_METADATA_KEY] === true;
+  }
+
+  /** Native bytes of a non-native job, or `undefined` when there is nothing to render. */
+  private fallbackSource(
+    cmd: PrintCommand,
+    mimeType: string,
+  ): { bytes: Buffer; mimeType: string } | undefined {
+    if (typeof cmd.renderedPrintPayload === 'string' && cmd.renderedPrintPayload.length > 0) {
+      return { bytes: Buffer.from(cmd.renderedPrintPayload, 'utf8'), mimeType };
+    }
+    if (typeof cmd.documentBase64 === 'string' && cmd.documentBase64.length > 0) {
+      const declaredMime = mimeType || 'application/octet-stream';
+      return { bytes: Buffer.from(cmd.documentBase64, 'base64'), mimeType: declaredMime };
+    }
+    return undefined;
+  }
+
+  /**
+   * Typed fallback failure: the job was never written to the print socket.
+   *
+   * When an opted-in probe ran, its identification queries did reach the device,
+   * so the evidence says `languageProbeUsed: true` instead of claiming that no
+   * socket write happened.
+   */
+  private nativeFallbackFailure(
+    jobId: string,
+    sourceMime: string,
+    failure: {
+      errorCode: NativeFallbackErrorCode;
+      reason: string;
+      message: string;
+      language?: RawPrinterLanguage;
+      languageProbeUsed?: boolean;
+      detail?: Record<string, unknown>;
+    },
+  ): PrinterAdapterResult {
+    return {
+      success: false,
+      jobId,
+      errorCode: failure.errorCode,
+      message: failure.message,
+      raw: {
+        nativeFallback: {
+          sourceMime,
+          reason: failure.reason,
+          ...(failure.language ? { language: failure.language } : {}),
+          ...(failure.languageProbeUsed ? { languageProbeUsed: true } : { socketWriteAttempted: false }),
+          ...(failure.detail ? { detail: failure.detail } : {}),
+        },
+      },
+    };
+  }
+
+  /**
+   * Native language from the opted-in identification probe, cached per host so a
+   * busy printer is not re-identified for every HTML job. Only a reachable
+   * answer is cached: an address that did not answer may be back after a power
+   * cycle and must be re-checked on the next job.
+   */
+  private async detectLanguage(target: RawTcpTarget): Promise<NativeLanguageProbe> {
+    const key = `${target.host}:${target.port}`;
+    const now = Date.now();
+    const cached = this.languageCache.get(key);
+    if (cached && cached.expiresAt > now) return { language: cached.language, reachable: true };
+
+    let probe: NativeLanguageProbe;
+    try {
+      probe = await (this.probeLanguage ?? ((candidate) => this.probePrinterLanguage(candidate)))(target);
+    } catch {
+      probe = { language: 'unknown', reachable: true };
+    }
+    if (probe.reachable) {
+      this.languageCache.set(key, { language: probe.language, expiresAt: now + this.languageCacheTtlMs });
+    }
+    return probe;
+  }
+
+  /** Default probe body: identifier queries only, never a page. */
+  private async probePrinterLanguage(target: RawTcpTarget): Promise<NativeLanguageProbe> {
+    const probe = await probeDirectPrinter({
+      host: target.host,
+      port: target.port,
+      timeoutMs: this.languageProbeTimeoutMs,
+    });
+    return { language: probe.language, reachable: probe.reachable };
   }
 
   /**
@@ -295,6 +630,8 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
     payload: Buffer,
     jobId: string | undefined,
     verify?: DeliveryVerification,
+    /** Extra job evidence merged into `raw` (e.g. how a bitmap was produced). */
+    extraEvidence?: Record<string, unknown>,
   ): Promise<PrinterAdapterResult> {
     let target: RawTcpTarget;
     try {
@@ -318,7 +655,7 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
         jobId,
         errorCode: 'PRINT_TRANSPORT_FAILED',
         message: `Cannot reach ${target.host}:${target.port} — ${safeMessage(error)}`,
-        raw: { host: target.host, port: target.port },
+        raw: { host: target.host, port: target.port, ...extraEvidence },
       };
     }
 
@@ -330,7 +667,7 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
         jobId,
         errorCode: 'PRINT_NOT_VERIFIABLE',
         message: `The connection to ${target.host}:${target.port} dropped while sending; the job may have printed partially`,
-        raw: { host: target.host, port: target.port, bytesWritten: 0 },
+        raw: { host: target.host, port: target.port, bytesWritten: 0, ...extraEvidence },
       };
     }
 
@@ -339,6 +676,7 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
       port: target.port,
       bytesWritten,
       deviceConfirmation: 'raw-tcp-socket-delivery',
+      ...extraEvidence,
     };
     const sentMessage = `Sent ${bytesWritten} bytes to ${target.host}:${target.port}`;
     if (!verify) return { success: true, jobId, message: sentMessage, raw };
@@ -518,7 +856,11 @@ type RawTcpLanguage = 'zpl' | 'tspl' | 'escpos';
 
 /**
  * MIME types that already contain native printer commands. Anything else
- * (application/pdf, text/html, images) must be rendered first.
+ * (application/pdf, text/html, text/plain, images, JSON) must be rendered to a
+ * bitmap first — a 9100 socket prints whatever bytes it receives.
+ *
+ * `text/plain` is deliberately absent: it used to be treated as native, which
+ * is exactly how RAW_TEXT jobs reached a printer as plain text.
  */
 function isNativePrinterLanguage(mimeType: string | undefined): boolean {
   if (typeof mimeType !== 'string') return false;
@@ -532,8 +874,13 @@ function isNativePrinterLanguage(mimeType: string | undefined): boolean {
     'application/vnd.datamax-dpl',
     'text/x-dpl',
     'application/escpos',
-    'text/plain',
-  ]).has(mimeType.trim().toLowerCase());
+  ]).has(normalizeMimeType(mimeType));
+}
+
+/** Lowercase MIME essence: no parameters, no whitespace. */
+function normalizeMimeType(mimeType: string | undefined): string {
+  if (typeof mimeType !== 'string') return '';
+  return mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
 }
 
 function stringField(metadata: Record<string, unknown> | undefined, key: string): string | undefined {
@@ -561,8 +908,7 @@ function declaredLanguage(metadata: Record<string, unknown> | undefined): RawPri
 
 /** Native language carried by the rendered payload's MIME type. */
 function languageFromMime(mimeType: string | undefined): RawPrinterLanguage | undefined {
-  if (typeof mimeType !== 'string') return undefined;
-  switch (mimeType.trim().toLowerCase()) {
+  switch (normalizeMimeType(mimeType)) {
     case 'application/zpl':
     case 'application/vnd.zebra-zpl':
       return 'zpl';

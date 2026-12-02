@@ -2,6 +2,9 @@
 // network printer over a raw TCP socket (port 9100 by default).
 //
 // STATUS: skeleton / not the default executor. It is intentionally conservative:
+//   - refuses any payload that is not already native printer commands
+//     (NATIVE_PAYLOAD_REQUIRED) before it dials, because a raw socket cannot
+//     rasterise HTML/text/PDF
 //   - explicit connect and write timeouts (no infinite hangs)
 //   - NO automatic retry (a retry policy must be added before production use)
 //   - never logs payload bytes (only sizes and addresses)
@@ -16,6 +19,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +32,85 @@ const (
 	defaultConnectTimeout = 5 * time.Second
 	defaultWriteTimeout   = 10 * time.Second
 )
+
+// errCodeNativePayloadRequired is the evidence error code reported when a job
+// reaches the raw TCP executor with a payload that is not native printer
+// commands. It reaches the API through the runner's result evidence
+// (`error_code`), so Job Detail can explain the failure instead of falling back
+// to RUNNER_FAILED.
+const errCodeNativePayloadRequired = "NATIVE_PAYLOAD_REQUIRED"
+
+// nativePayloadMIMETypes lists the media types that are already native printer
+// commands. A port 9100 socket has no page-description engine: it prints the
+// bytes it is handed in whatever language the device understands, so HTML,
+// plain text, PDF, images or JSON sent to it print as noise (or nothing) while
+// the job is reported successful.
+//
+// The app-side raw-TCP path can rasterise documents to ZPL/ESC-POS before it
+// sends them (release 0.1.75); this runner cannot, so it must refuse the job
+// rather than hand the printer a document it cannot interpret. Deliberately
+// exact-match only — no prefix matching, so a future `application/zpl+json`
+// cannot slip through.
+var nativePayloadMIMETypes = []string{
+	"application/zpl",
+	"application/vnd.zebra-zpl",
+	"application/tspl",
+	"application/epl",
+	"application/pcl",
+	"application/dpl",
+	"application/vnd.datamax-dpl",
+	"text/x-dpl",
+	"application/escpos",
+}
+
+// nativePayloadMIMESet is the lookup form of nativePayloadMIMETypes.
+var nativePayloadMIMESet = func() map[string]struct{} {
+	set := make(map[string]struct{}, len(nativePayloadMIMETypes))
+	for _, mimeType := range nativePayloadMIMETypes {
+		set[mimeType] = struct{}{}
+	}
+	return set
+}()
+
+// normalizeMimeType lower-cases a media type and drops any parameters, so
+// `Application/ZPL; charset=utf-8` still counts as `application/zpl`.
+func normalizeMimeType(mimeType string) string {
+	normalized := strings.ToLower(strings.TrimSpace(mimeType))
+	if index := strings.IndexByte(normalized, ';'); index >= 0 {
+		normalized = strings.TrimSpace(normalized[:index])
+	}
+	return normalized
+}
+
+// isNativePayloadMIME reports whether the payload is already native printer
+// commands. Empty/unknown types are not native: guessing would print garbage.
+func isNativePayloadMIME(mimeType string) bool {
+	_, ok := nativePayloadMIMESet[normalizeMimeType(mimeType)]
+	return ok
+}
+
+// describeNonNativeMIME names the document type in operator language. Only the
+// media type is described — never payload bytes.
+func describeNonNativeMIME(mimeType string) string {
+	normalized := normalizeMimeType(mimeType)
+	if normalized == "" {
+		return "an unrecognised document type (the job reported no media type)"
+	}
+	switch {
+	case normalized == "text/html":
+		return "HTML (text/html)"
+	case normalized == "text/plain":
+		return "plain text (text/plain)"
+	case normalized == "application/pdf":
+		return "a PDF (application/pdf)"
+	case normalized == "application/json" || strings.HasSuffix(normalized, "+json"):
+		return fmt.Sprintf("JSON data (%s)", normalized)
+	case strings.HasPrefix(normalized, "image/"):
+		return fmt.Sprintf("an image (%s)", normalized)
+	default:
+		return fmt.Sprintf("not a native printer language (%s)", normalized)
+	}
+}
 
 // Executor sends a rendered payload to a printer over a raw TCP connection.
 type Executor struct {
@@ -87,8 +170,17 @@ func (e *Executor) Name() string { return "rawtcp" }
 // Execute writes the payload through a per-printer session. It performs exactly
 // ONE attempt (no retry). The address/port are resolved from the
 // executor config first, then job.Options["rawtcp_address"] / ["rawtcp_port"].
+//
+// Before any network activity it refuses a job whose payload is not native
+// printer commands (see guardNativePayload): a raw socket cannot lay out an
+// HTML page, plain text or a PDF, and writing those bytes would print garbage
+// (or nothing) while reporting success.
 func (e *Executor) Execute(ctx context.Context, job printer.PrintJob) (*printer.PrintResult, error) {
 	start := time.Now()
+
+	if rejected := e.guardNativePayload(start, job); rejected != nil {
+		return rejected, nil
+	}
 
 	addr, port, err := e.resolveAddress(job)
 	if err != nil {
@@ -239,6 +331,48 @@ func (e *Executor) Close() error {
 	}
 	e.sessions = nil
 	return firstErr
+}
+
+// guardNativePayload returns a FAILED result when the job's payload is not a
+// native printer language, and nil when the executor may write it. It runs
+// before the address is resolved and before any dial, so a rejected payload can
+// never reach a socket — not even one byte, not even on a printer that happens
+// to be reachable.
+func (e *Executor) guardNativePayload(start time.Time, job printer.PrintJob) *printer.PrintResult {
+	mimeType := normalizeMimeType(job.MimeType)
+	if isNativePayloadMIME(mimeType) {
+		return nil
+	}
+
+	finished := time.Now()
+	safeMessage := fmt.Sprintf(
+		"Direct printing requires a native printer language (ZPL, TSPL, EPL, PCL, DPL or ESC/POS). "+
+			"This job's payload is %s, which a raw TCP printer cannot interpret. "+
+			"Use the app local executor (which can rasterise it), a native template, or a CUPS/Windows spooler queue.",
+		describeNonNativeMIME(mimeType),
+	)
+	return &printer.PrintResult{
+		Status:      printer.StatusFailed,
+		Executor:    e.Name(),
+		SafeMessage: safeMessage,
+		DurationMs:  finished.Sub(start).Milliseconds(),
+		StartedAt:   start,
+		FinishedAt:  finished,
+		Evidence: map[string]any{
+			"payload_size":            len(job.RenderedPayload),
+			"mime_type":               mimeType,
+			"error_code":              errCodeNativePayloadRequired,
+			"native_payload_required": true,
+			"accepted_mime_types":     append([]string(nil), nativePayloadMIMETypes...),
+			"bytes_written":           0,
+			"retried":                 false,
+		},
+		Err: fmt.Errorf(
+			"%s: direct printing cannot send %s",
+			errCodeNativePayloadRequired,
+			describeNonNativeMIME(mimeType),
+		),
+	}
 }
 
 // resolveAddress picks address/port from executor config, then job options.

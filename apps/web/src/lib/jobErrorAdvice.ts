@@ -15,6 +15,23 @@ export function getErrorAdvice(errorCode?: string): ErrorAdvice | null {
   if (!errorCode) return null;
   const code = errorCode.toUpperCase();
 
+  // Native-payload refusals and raster failures (NATIVE_PAYLOAD_REQUIRED,
+  // NATIVE_LANGUAGE_UNKNOWN, NATIVE_PROFILE_MISSING, NATIVE_RENDER_UNAVAILABLE,
+  // NATIVE_RENDER_FAILED). The job never reached the printer, so the physical
+  // groups (jam/paper/timeout) would send the operator to the device for a
+  // problem the device never had. No existing group describes "the app/runner
+  // could not hand this document to the printer" exactly; `spooler` is the only
+  // one whose cause is that delivery path (runner service, payload transfer)
+  // rather than printer hardware, so it is the closest honest fit. The specific
+  // instruction stays in the server's message, shown above this advice.
+  if (code.startsWith('NATIVE_')) {
+    return {
+      titleKey: 'errorAdvice.spooler.title',
+      adviceKey: 'errorAdvice.spooler.advice',
+      actionStepKey: 'errorAdvice.spooler.action',
+    };
+  }
+
   if (code.includes('TIMEOUT') || code.includes('ACK')) {
     return {
       titleKey: 'errorAdvice.timeout.title',

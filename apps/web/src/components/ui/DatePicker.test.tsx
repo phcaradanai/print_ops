@@ -102,7 +102,7 @@ describe('DatePicker', () => {
 
   it('commits an ISO day, closes, and returns focus to the trigger', async () => {
     const onChange = vi.fn();
-    render(<DatePicker value="" onChange={onChange} locale="en" labels={LABELS} />);
+    render(<DatePicker value="2026-11-24" onChange={onChange} locale="en" labels={LABELS} />);
     await openPicker();
 
     const target = day('2026-11-10');
@@ -173,7 +173,7 @@ describe('DatePicker', () => {
   it('disables days outside the allowed range instead of validating afterwards', async () => {
     render(
       <DatePicker
-        value=""
+        value="2026-11-15"
         onChange={vi.fn()}
         locale="en"
         labels={LABELS}
