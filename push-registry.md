@@ -1,3 +1,42 @@
+# PrintOps App 0.1.77 & Control Plane 1.0.32
+
+Published for `linux/amd64` from `e5171fa` on 2026-12-03. Follow-up to 0.1.76 /
+1.0.31: the DELETE journal mode was only applied on the migration path, so a
+database already at the current schema version — exactly the case of a running
+control plane — kept its WAL-flagged header, and other SQLite clients on the NFS
+mount kept failing with `disk I/O error`.
+
+- The journal mode is now normalised on **every** open, before the
+  "already current schema" early return.
+- A regression test builds a WAL-flagged database, reopens it through that path
+  and asserts the exported header is not WAL (`bytes 18/19 = 1,1`).
+
+**Upgrade is version-only:** both stacks already read their image tags from
+environment variables, so no stack edit is required.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.77` | `sha256:168c60b57a957602aba9e458a33d0e25927aea7cce650cc80eff72cecf3aeab5` | `sha256:70eb9683e1960c58bdb29ba437dc4e48e48fccea016a59cfb3e2997b06a19dad` |
+| `registry.pg.xenex.io/printops-control-plane-api:1.0.32` | `sha256:18b2807a9d1bd39bcff6856c670044974e6f762c76a06ef44aca4cc98620894c` | `sha256:63e1544b686ffae4199f3d2678a0216f6ac71467e729e5ee35bf7555aef03775` |
+| `registry.pg.xenex.io/printops-control-plane-web:1.0.32` | `sha256:d8a12e447a6dc5de279d9f8c6d951c83fb97f5cb3a968ef6ad0cb7d3269fa134` | `sha256:aa12bca5ffaaa0aa07e5217586aab1ca97de3028e5f6083367cdcf1c03489888` |
+
+Verified for this publish:
+
+- App built from `e5171fa`; `docker push` reported `0.1.77: digest: sha256:70eb9683…`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.77` → **PASS**.
+- Control plane pushed with `PRINTOPS_CONTROL_PLANE_VERSION=1.0.32`.
+- Tests: schema/lifecycle/migration suites pass, including the new
+  WAL-normalisation regression.
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.77                    # station stack
+export PRINTOPS_CONTROL_PLANE_VERSION=1.0.32         # control-plane stack
+docker stack deploy -c <stack file> <stack name>     # no other change needed
+```
+
+---
 # PrintOps App 0.1.76 & Control Plane 1.0.31
 
 Published for `linux/amd64` from `bf8c345` on 2026-12-03. The control plane stores
