@@ -51,7 +51,14 @@ export function runSchemaMigration(db: Database): void {
     return;
   }
 
-  db.run('PRAGMA journal_mode=WAL');
+  // Deliberately NOT WAL. sql.js keeps the whole database in WASM memory and
+  // persists by exporting the file, so WAL buys nothing here — but it does mark
+  // the persisted header as WAL, which makes every other client (sqlite3 CLI,
+  // backup scripts on NFS, monitoring agents) need -wal/-shm files. Those clients
+  // then fail with `disk I/O error`, which is what a control-plane deployment
+  // storing /data on NFS reported. DELETE mode keeps the file readable by any
+  // SQLite client, on any filesystem.
+  db.run('PRAGMA journal_mode=DELETE');
   db.run('PRAGMA foreign_keys=ON');
   db.run('BEGIN IMMEDIATE TRANSACTION');
   try {

@@ -7,7 +7,7 @@
 import initSqlJs, { type Database } from 'sql.js';
 import { AppError } from '@printerops/shared';
 import { createHash } from 'node:crypto';
-import { copyFileSync, readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
+import { copyFileSync, readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
@@ -95,6 +95,41 @@ function queueSave(): void {
       console.error(`[sqlite] background save failed: ${_lastSaveError}`);
     }
   });
+}
+
+/**
+ * Prove the data directory can be written before the store is opened.
+ *
+ * A control plane commonly mounts /data from NFS or SMB. When that mount is
+ * read-only, full, or stale, the failure otherwise surfaces later as a SQLite
+ * "disk I/O error" in the middle of a normal request. One probe file turns it
+ * into a single startup error that names the directory, the errno and the mount
+ * checks to perform.
+ */
+function assertStorageWritable(target: string): void {
+  const directory = dirname(target);
+  // A missing or non-directory parent is left to saveDb(), which already reports
+  // PRINTOPS_DB_WRITE_FAILED for it.
+  if (!existsSync(directory) || !statSync(directory).isDirectory()) return;
+  const probe = join(directory, `.printops-write-probe-${process.pid}`);
+  const renamed = `${probe}.renamed`;
+  try {
+    writeFileSync(probe, 'ok');
+    renameSync(probe, renamed);
+    unlinkSync(renamed);
+  } catch (error) {
+    try {
+      if (existsSync(probe)) unlinkSync(probe);
+      if (existsSync(renamed)) unlinkSync(renamed);
+    } catch { /* best effort */ }
+    const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
+    throw new Error(
+      `PRINTOPS_DB_STORAGE_UNAVAILABLE: cannot write to ${directory} (${code}). `
+      + 'The SQLite store needs a writable directory that allows rename. Check: mount is rw, free space, '
+      + 'and for NFS/SMB that the export is healthy (ESTALE/EIO/EROFS are network-filesystem faults). '
+      + `A local volume is the safest place for this file. ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 /** DB file path — override via PRINTOPS_DB_PATH env var. */
@@ -246,6 +281,7 @@ export function saveDb(): void {
   // the previous or the complete new snapshot at the canonical path.
   const temporary = `${target}.${process.pid}.tmp`;
   let byteLength = 0;
+  let attempt = 0;
   try {
     // export() is inside the try: a failure there is still a persistence
     // failure and must not escape the PRINTOPS_DB_WRITE_FAILED contract as a
@@ -254,13 +290,31 @@ export function saveDb(): void {
     const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     byteLength = buffer.length;
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(temporary, buffer);
-    renameSync(temporary, target);
+    // Network filesystems (NFS/SMB/GlusterFS, the usual `/data` backing for a
+    // control plane) return transient EIO/ESTALE/EBUSY on rename and write. A
+    // single hiccup used to surface as "disk I/O error" everywhere, so retry a
+    // few times before giving up.
+    for (attempt = 1; ; attempt++) {
+      try {
+        writeFileSync(temporary, buffer);
+        renameSync(temporary, target);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? '';
+        const transient = new Set(['EIO', 'EAGAIN', 'ESTALE', 'EBUSY', 'ETIMEDOUT', 'ENOTSUP', 'EINTR']);
+        if (attempt >= 3 || !transient.has(code)) throw error;
+        // eslint-disable-next-line no-console
+        console.warn(`[sqlite] transient ${code} while writing ${target}; retry ${attempt}/3`);
+        const until = Date.now() + attempt * 150;
+        while (Date.now() < until) { /* short, bounded backoff before the retry */ }
+      }
+    }
   } catch (error) {
     _lastSaveError = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `PRINTOPS_DB_WRITE_FAILED: cannot persist ${target}. Check disk space, folder permissions, and file locks. `
-      + `${_lastSaveError}`,
+      `PRINTOPS_DB_WRITE_FAILED: cannot persist ${target} after ${attempt} attempt(s). `
+      + 'Check free space, that the directory is writable by the printops user, and — when /data is on '
+      + `NFS/SMB — that the mount is healthy and allows rename (ESTALE/EIO are network-filesystem faults). ${_lastSaveError}`,
     );
   } finally {
     if (existsSync(temporary)) {
@@ -325,6 +379,7 @@ async function initialiseDatabase(generation: number): Promise<void> {
 
   try {
     assertCurrentGeneration(generation);
+    assertStorageWritable(target);
     _activeDbPath = target;
 
     const SQL = await initSqlJs({

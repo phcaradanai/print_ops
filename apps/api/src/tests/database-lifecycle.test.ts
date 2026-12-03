@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -78,6 +78,17 @@ describe.sequential('database lifecycle under a supervisor', () => {
 
     expect(probeDatabase().ok).toBe(true);
     expect(databaseStatus().state).toBe('ready');
+  });
+
+  it('persists in DELETE journal mode so other SQLite clients can read the file', () => {
+    // WAL marks the persisted header, so the sqlite3 CLI / backup scripts on a
+    // network filesystem need -wal and -shm and fail with `disk I/O error`.
+    // sql.js is in-memory, so WAL bought nothing in the first place.
+    const mode = getDb().exec('PRAGMA journal_mode')[0]?.values[0]?.[0];
+    expect(String(mode).toLowerCase()).toBe('delete');
+
+    const header = readFileSync(databaseStatus().dbPath);
+    expect([header[18], header[19]]).toEqual([1, 1]);
   });
 
   it('answers /health/ready with 200 while the store is usable', async () => {
