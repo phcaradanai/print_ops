@@ -39,6 +39,13 @@ export function runSchemaMigration(db: Database): void {
       `PRINTOPS_DB_NEWER_SCHEMA: database schema ${fromVersion} is newer than this application supports (${CURRENT_SCHEMA_VERSION}).`,
     );
   }
+  // Normalise the journal mode on EVERY open, not only when a migration runs:
+  // a database written by an earlier build is already WAL-flagged, and the
+  // early-return below would otherwise leave it that way forever, so other
+  // SQLite clients (backup scripts on NFS, sqlite3 CLI, monitoring) keep failing
+  // with `disk I/O error`. DELETE mode is what sql.js should always have used.
+  db.run('PRAGMA journal_mode=DELETE');
+
   if (fromVersion === CURRENT_SCHEMA_VERSION) {
     db.run('BEGIN TRANSACTION');
     try {
