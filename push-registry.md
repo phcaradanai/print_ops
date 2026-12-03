@@ -1,3 +1,60 @@
+# PrintOps App 0.1.76 & Control Plane 1.0.31
+
+Published for `linux/amd64` from `bf8c345` on 2026-12-03. The control plane stores
+`/data` on NFS and reported `disk I/O error`; these changes make that failure
+explainable and usually survivable, in both the app image and the control-plane
+`-api` image:
+
+- **The database is no longer WAL-flagged.** sql.js keeps everything in WASM
+  memory and persists by exporting the file, so WAL bought nothing — but it wrote
+  a WAL flag into the persisted header, so any other client (sqlite3 CLI, a backup
+  script, a monitoring agent, or a second tool on the NFS mount) needed `-wal` /
+  `-shm` and failed with `disk I/O error`. The schema now uses
+  `journal_mode=DELETE`, so the file stays readable by any SQLite client on any
+  filesystem.
+- **Transient network-filesystem faults are retried.** A snapshot write retries
+  `EIO`/`ESTALE`/`EBUSY`/`EAGAIN`/`ETIMEDOUT`/`ENOTSUP`/`EINTR` up to three times
+  with a short backoff, and `PRINTOPS_DB_WRITE_FAILED` now names the attempt count
+  and the NFS/SMB checks to perform.
+- **A writable-mount preflight runs at startup.** Before the store is opened the
+  data directory is probed (write + rename + unlink). A read-only, full or stale
+  mount now fails once with `PRINTOPS_DB_STORAGE_UNAVAILABLE`, naming the
+  directory and errno, instead of turning into a mid-request 500.
+
+Both release lines ship together so a station and its control plane stay on the
+same storage behaviour.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.76` | `sha256:0a567db1dec3f9432a8b7d4523c6850304dc487809842dbc90cedb34b19ca192` | `sha256:2e5caf7c78cd26535b9ef9c2c2d7cd9d4b504e3cb0fd2190106cd106e8f3eb19` |
+| `registry.pg.xenex.io/printops-control-plane-api:1.0.31` | `sha256:fd585494415c36fe912bdf061ffa00367588a2b1c77c8bb887ff0f885a23e114` | `sha256:0702ea598de6671d3ec6f8fa98d9bb312e32d68c158f3637de0930ab0d111920` |
+| `registry.pg.xenex.io/printops-control-plane-web:1.0.31` | `sha256:ada94c6622376fa7d324d73381557b04cf790e530cc4fb2db4e643ddeed26e18` | `sha256:322da79371e560b482260609b1aadc163e833ff8da3830c8e2921a2cb9490f69` |
+
+Verified for this publish:
+
+- App built from `bf8c345`; `docker push` reported `0.1.76: digest: sha256:2e5caf7c…`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.76` →
+  **PASS**.
+- Control plane built and pushed with
+  `node scripts/publish-control-plane-images.mjs` (`PRINTOPS_CONTROL_PLANE_VERSION=1.0.31`).
+- Tests: `apps/api` typecheck plus the storage suites (18 + 7 passed, including a
+  new assertion that a fresh database is DELETE-mode with header bytes 18/19 =
+  1,1).
+
+Upgrade the control plane by bumping the version it deploys:
+
+```bash
+export PRINTOPS_CONTROL_PLANE_VERSION=1.0.31
+docker stack deploy -c <control-plane stack>.yml printops-control
+```
+
+**Operational advice:** SQLite on NFS is the root risk, not the message. The
+scheduler rewrites the whole file and renames it; replicated mounts add stale
+handles (`ESTALE`), lock semantics and latency. If the mount is only there for
+durability, a node-local Docker volume (the `app_data` pattern) is both faster and
+safer, and the control plane runs `replicas: 1` on a pinned node anyway.
+
+---
 # PrintOps App 0.1.75
 
 Published for `linux/amd64` from `a8ea135` on 2026-12-02. App-only release
