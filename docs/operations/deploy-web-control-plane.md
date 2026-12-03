@@ -270,3 +270,44 @@ Use `docker-compose.control-plane.yml` for local source builds. `docker-compose.
 
 - For a registry update, set `PRINTOPS_CONTROL_PLANE_VERSION` to the new Control Plane release version, then run `pull` and `up -d` with `docker-compose.control-plane.stack.yml` and the same environment file. For a source build, pull the desired source revision and run `up -d --build` with `docker-compose.control-plane.yml`.
 - `control_api_data` stores SQLite, device identity, and local release files; `control_minio_data` stores MinIO release objects; `control_nats_data` stores JetStream data. Back up all three volumes. `docker compose down` preserves them; **do not use `down -v` unless intentionally deleting all control-plane data**.
+
+## `control-stream` on Docker Swarm (one-shot bootstrap)
+
+`control-stream` is a **one-shot** container: it creates the JetStream stream that
+carries control commands/events/heartbeats, then exits 0. The Control Plane API
+only *looks the stream up* (`control-plane-transport.ts`: "Stream ownership
+belongs to deployment/workflow. Lookup only; never add, update, or delete it"), so
+this service is the deployment's owner of that stream.
+
+Under `docker stack deploy` the Compose key `restart: "no"` is ignored. If the
+`deploy.restart_policy` block is removed or commented out, Swarm falls back to its
+default `condition: any` — the task completes and is restarted immediately, which
+looks like "the init service loops forever" and fills `docker service ps` with
+repeated Complete/Shutdown entries. Keep the policy explicit:
+
+```yaml
+  control-stream:
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: none        # one-shot init: never restart after a clean exit
+```
+
+With that policy the service settles with its task in the **Complete** state and
+`docker service ls` reporting `0/1`. That is expected for an init task, not a
+failure — the stream already exists.
+
+If the stream must be (re)created later — a new NATS node, a wiped JetStream
+volume, or a changed subject set — run the bootstrap once instead of forcing the
+service:
+
+```bash
+docker run --rm --network hapy_data_internal \
+  -e PRINTOPS_CONTROL_NATS_URL=nats://infra-nats_nats:4222 \
+  -e PRINTOPS_CONTROL_NATS_STREAM=PRINTOPS_CONTROL \
+  <registry>/printops-control-plane-api:<version> node ensure-control-stream.mjs
+```
+
+The script is idempotent: it verifies the existing stream contains the required
+subjects (`printops.control.command.*`, `…event.*`, `…heartbeat.*`) and fails with a
+clear message when the stream exists but was created for different subjects.
