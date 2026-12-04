@@ -1,3 +1,54 @@
+# PrintOps App 0.1.78 & Control Plane 1.0.33
+
+Published for `linux/amd64` from `35079f3` on 2026-12-04. Follow-up to 0.1.77 /
+1.0.32: a rendered text/HTML/PDF job to a raw TCP 9100 printer registered from
+network discovery failed with `NATIVE_LANGUAGE_UNKNOWN`, and every remediation
+the error message suggested (`metadata.language`, `metadata.languageProbe`)
+required direct database surgery — the app had no printer-metadata route and
+Printer Detail was read-only.
+
+- **New `PUT /printers/:id/metadata`** (`printer:update`): accepts only
+  `language` (`zpl` / `tspl` / `escpos`, or `null` to clear) and
+  `languageProbe` (boolean). Merged server-side against the stored metadata, so
+  discovery-owned keys (`runnerId`, `discoveryAttributes`, …) survive; audited
+  as `printer.updated` with the changed metadata keys. Fastify's schema strips
+  any other field the caller sends.
+- **Printer Detail gained a "native language" panel** (EN/TH): language select,
+  probe opt-in switch with the `~HI` stray-text warning, dirty-gated save,
+  disabled for callers without `printer:update`.
+- Behaviour is otherwise unchanged: the job-time identification probe stays
+  off by default and must still be opted in per printer.
+
+**Operators unblocking a failing printer now**: open the printer in the
+dashboard → Native language → pick ZPL / TSPL / ESC-POS → Save → reprint the
+`FAILED` job.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.78` | `sha256:b627a9655b0dd9ac648dcb172de7cd3cf45ce3aae213d4bcb3d4546c5ec4a52c` | `sha256:47f16ecb1a6a3602667ea5156e88c7f5f003b3a1bc3b0bcd7a8eac71dca384e3` |
+| `registry.pg.xenex.io/printops-control-plane-api:1.0.33` | `sha256:777f384aef2299ee045cf51d68529a21574b10f819c46e884892be771b171a7a` | `sha256:cd96f17f86f7a2393bc657da388d5c7f6257c401d380fadffd1951779797efd7` |
+| `registry.pg.xenex.io/printops-control-plane-web:1.0.33` | `sha256:8c8e71c4c1ec71483c5cbaed1f350080f0bfc87e493e92a0f800b0eb1607e868` | `sha256:fdee1ef0a16fc6c7e4e9d170fe82e7bc019b887c4c5013ec97ca8a6cf0976a11` |
+
+Verified for this publish:
+
+- App built from `35079f3`; `docker push` reported `0.1.78: digest: sha256:47f16ecb…`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.78` → **PASS**
+  (health/version, SPA deep links, owner/login, SQLite persistence, single worker).
+- Control plane pushed with `PRINTOPS_CONTROL_PLANE_VERSION=1.0.33`
+  (`scripts/publish-control-plane-images.mjs`).
+- Tests: API/web unit suites, web production build, typecheck and the full
+  Playwright suite pass, including the new printer-metadata and
+  printerDetailLanguage suites.
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.78                    # station stack
+export PRINTOPS_CONTROL_PLANE_VERSION=1.0.33         # control-plane stack
+docker stack deploy -c <stack file> <stack name>     # no other change needed
+```
+
+---
 # PrintOps App 0.1.77 & Control Plane 1.0.32
 
 Published for `linux/amd64` from `e5171fa` on 2026-12-03. Follow-up to 0.1.76 /
