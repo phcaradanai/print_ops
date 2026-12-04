@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { evaluatePrinterReadiness } from '@printerops/domain';
 import { apiFetch, apiFetchVoid } from '../api/client.js';
 import { errorMessage } from '../api/errors.js';
+import { useHasPermission } from '../api/session.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
@@ -13,6 +14,7 @@ import {
   ErrorState,
   CardDetailItem,
   CardDetail,
+  FormField,
   Freshness,
   Grid,
   Inline,
@@ -20,8 +22,10 @@ import {
   Mono,
   PageLayout,
   Panel,
+  Select,
   Stack,
   StatusIndicator,
+  Switch,
   Text,
 } from '../components/ui/index.js';
 
@@ -45,13 +49,22 @@ interface Printer {
   location?: string;
   department?: string;
   status: PrinterStatus;
+  metadata?: Record<string, unknown>;
 }
+
+/** Languages the direct TCP path can encode, matching the API route's enum. */
+type PrinterLanguageDraft = '' | 'zpl' | 'tspl' | 'escpos';
+
+const LANGUAGE_VALUES: readonly string[] = ['zpl', 'tspl', 'escpos'];
 
 export default function PrinterDetail() {
   const { t } = useLocale();
   const { id } = useParams<{ id: string }>();
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [refreshedStatus, setRefreshedStatus] = useState<PrinterStatus | null>(null);
+  const [draftLanguage, setDraftLanguage] = useState<PrinterLanguageDraft>('');
+  const [draftProbe, setDraftProbe] = useState(false);
+  const canEdit = useHasPermission('printer:update');
 
   const fetchPrinter = useCallback(() => apiFetch<Printer>(`/printers/${id}`), [id]);
   const printerResource = useApiResource(fetchPrinter, { enabled: Boolean(id) });
@@ -79,9 +92,48 @@ export default function PrinterDetail() {
     return status;
   });
 
+  // The language draft follows the server's copy whenever the printer refreshes,
+  // so a save or a concurrent edit elsewhere never leaves stale values behind.
+  const rawLanguage = typeof printer?.metadata?.['language'] === 'string'
+    ? printer.metadata['language'] as string : '';
+  const serverLanguage: PrinterLanguageDraft = LANGUAGE_VALUES.includes(rawLanguage)
+    ? rawLanguage as PrinterLanguageDraft
+    : '';
+  const serverProbe = printer?.metadata?.['languageProbe'] === true;
+
   useEffect(() => {
     setRefreshedStatus(null);
   }, [id]);
+
+  useEffect(() => {
+    if (!printer) return;
+    setDraftLanguage(serverLanguage);
+    setDraftProbe(serverProbe);
+  }, [printer, serverLanguage, serverProbe]);
+
+  const languageDirty = draftLanguage !== serverLanguage || draftProbe !== serverProbe;
+
+  const saveLanguage = useApiAction(async () => {
+    const updated = await apiFetch<Printer>(`/printers/${id}/metadata`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        // An empty draft is an explicit "unset" on the wire: null clears the key.
+        language: draftLanguage === '' ? null : draftLanguage,
+        languageProbe: draftProbe,
+      }),
+    });
+    printerResource.refresh();
+    return updated;
+  });
+
+  const runSaveLanguage = async () => {
+    const ok = await saveLanguage.run();
+    setMessage(
+      ok
+        ? { tone: 'ok', text: t('page.printerDetail.language.saved') }
+        : { tone: 'error', text: `${t('page.printerDetail.language.saveFailed')} ${errorMessage(saveLanguage.getError())}` },
+    );
+  };
 
   const runTestPrint = async () => {
     const ok = await testPrint.run();
@@ -232,6 +284,50 @@ export default function PrinterDetail() {
             <Text as="p">
               {printer.status?.text ?? t('page.printerDetail.noExtendedStatus')}
             </Text>
+          </Stack>
+        </Panel>
+
+        <Panel title={t('page.printerDetail.language.title')}>
+          <Stack gap="md">
+            <Text tone="muted">
+              {t('page.printerDetail.language.description')}
+            </Text>
+            <FormField label={t('page.printerDetail.language.label')}>
+              {(control) => (
+                <Select
+                  {...control}
+                  value={draftLanguage}
+                  disabled={!canEdit || saveLanguage.pending}
+                  onChange={(e) => setDraftLanguage(e.target.value as PrinterLanguageDraft)}
+                >
+                  <option value="">{t('page.printerDetail.language.unset')}</option>
+                  <option value="zpl">{t('page.printerDetail.language.zpl')}</option>
+                  <option value="tspl">{t('page.printerDetail.language.tspl')}</option>
+                  <option value="escpos">{t('page.printerDetail.language.escpos')}</option>
+                </Select>
+              )}
+            </FormField>
+            <Switch
+              label={t('page.printerDetail.language.probe')}
+              onLabel={t('status.enabled')}
+              offLabel={t('status.disabled')}
+              description={t('page.printerDetail.language.probeHint')}
+              checked={draftProbe}
+              disabled={!canEdit || saveLanguage.pending}
+              onChange={(e) => setDraftProbe(e.target.checked)}
+            />
+            {canEdit && (
+              <Inline>
+                <Button
+                  onClick={() => runSaveLanguage()}
+                  busy={saveLanguage.pending}
+                  busyLabel={t('page.printerDetail.language.saving')}
+                  disabled={!languageDirty}
+                >
+                  {t('page.printerDetail.language.save')}
+                </Button>
+              </Inline>
+            )}
           </Stack>
         </Panel>
       </Grid>

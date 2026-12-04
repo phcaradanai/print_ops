@@ -21,6 +21,7 @@ import { InMemoryPrinterRepository } from '../infra/repos/in-memory-printer.repo
 import { InMemoryEventBus } from '../infra/eventbus/in-memory-eventbus.js';
 import { InMemoryAuditRepository } from '../infra/repos/in-memory-audit.repo.js';
 import { CreatePrinterService } from '../services/create-printer.service.js';
+import { UpdatePrinterMetadataService } from '../services/update-printer-metadata.service.js';
 import { GetPrinterStatusService } from '../services/get-printer-status.service.js';
 import { cupsServerSettings } from '../infra/cups-server-settings.js';
 import { CupsProvisioningService } from '../services/cups-provisioning.service.js';
@@ -131,6 +132,7 @@ async function buildHarness(options: {
     printers,
     registry,
     createPrinter,
+    updatePrinterMetadata: new UpdatePrinterMetadataService(printers, audit),
     getPrinterStatus: new GetPrinterStatusService(printers, registry),
     ...(options.noCups ? {} : { cups: adapter as CupsPrinterAdapter }),
     cupsSettings: options.cupsSettings === false ? undefined : cupsSettings,

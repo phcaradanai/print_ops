@@ -68,6 +68,7 @@ import type { ControlCommandEnvelope, ControlOtaTransitionEvent, DeviceHeartbeat
 import { generateId, ValidationError } from '@printerops/shared';
 
 import { CreatePrinterService } from './services/create-printer.service.js';
+import { UpdatePrinterMetadataService } from './services/update-printer-metadata.service.js';
 import { CupsProvisioningService } from './services/cups-provisioning.service.js';
 import { GetPrinterStatusService } from './services/get-printer-status.service.js';
 import { CreatePrintJobService } from './services/create-print-job.service.js';
@@ -1491,7 +1492,7 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
       users: userRepo,
       runnerBootstrapSecret: process.env['PRINTOPS_RUNNER_BOOTSTRAP_SECRET'],
     });
-    await printerRoutes(api, { printers: printerRepo, createPrinter, getPrinterStatus, registry, cups, cupsSettings, cupsAdmin, cupsProvisioning });
+    await printerRoutes(api, { printers: printerRepo, createPrinter, updatePrinterMetadata: new UpdatePrinterMetadataService(printerRepo, auditRepo), getPrinterStatus, registry, cups, cupsSettings, cupsAdmin, cupsProvisioning });
     await jobRoutes(api, { jobs: jobRepo, traces: traceRepo, createJob, executeJob, reprintJob, cancelJob, jobPreview });
     await runnerRoutes(api, { runners: runnerRepo, jobs: jobRepo, registerRunner, runnerHeartbeat, runnerLifecycle });
     await auditRoutes(api, { audit: auditRepo });

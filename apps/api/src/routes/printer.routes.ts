@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { isIP } from 'node:net';
 import type { CreatePrinterService } from '../services/create-printer.service.js';
+import type { UpdatePrinterMetadataService } from '../services/update-printer-metadata.service.js';
 import type { GetPrinterStatusService } from '../services/get-printer-status.service.js';
 import { evaluatePrinterReadiness, type PrinterRepositoryPort } from '@printerops/domain';
 import {
@@ -117,6 +118,7 @@ export async function printerRoutes(
   deps: {
     printers: PrinterRepositoryPort;
     createPrinter: CreatePrinterService;
+    updatePrinterMetadata: UpdatePrinterMetadataService;
     getPrinterStatus: GetPrinterStatusService;
     registry: AdapterRegistry;
     cups?: CupsPrinterAdapter;
@@ -174,6 +176,28 @@ export async function printerRoutes(
     const printer = await deps.createPrinter.execute(req.body as Parameters<typeof deps.createPrinter.execute>[0], actor);
     return reply.status(201).send(printer);
   });
+
+  // Edit the metadata fields the print path depends on (native language and the
+  // identification-probe opt-in). Discovery-owned keys are merged server-side,
+  // so the body carries only what the operator is allowed to change.
+  app.put<{ Body: { language?: 'zpl' | 'tspl' | 'escpos' | null; languageProbe?: boolean } }>(
+    '/printers/:id/metadata',
+    {
+      onRequest: update.onRequest,
+      schema: { body: {
+        type: 'object', minProperties: 1, additionalProperties: false,
+        properties: {
+          language: { type: ['string', 'null'], enum: ['zpl', 'tspl', 'escpos', null] },
+          languageProbe: { type: 'boolean' },
+        },
+      } },
+    },
+    async (req) => {
+      const actorId = (req.user as { sub?: string }).sub ?? 'unknown';
+      const { id } = req.params as { id: string };
+      return deps.updatePrinterMetadata.execute(id, req.body, actorId);
+    },
+  );
 
   app.get('/printers/cups-server', read, async (req) => {
     return { server: requireCups(['getServer'], req).getServer() };

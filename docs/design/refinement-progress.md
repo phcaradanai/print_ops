@@ -1091,3 +1091,10 @@ test, the bulk test now covers undo), typecheck, Control build.
 - Verification: web unit 104 files / 1028 tests; Playwright 221 passed / 75 skipped; typecheck and production web build pass; independent review PASS after seven P3 fixes were verified.
 - Remaining: browser back/forward + programmatic navigation guard, CollapsibleSection heading semantics, `data-display.tsx` EOL normalization, and extending the unsaved guard to any future dirty-state pages.
 
+## 2026-12-04 - Native language editor on Printer Detail
+
+- A rendered text/HTML/PDF job to a `raw_tcp_9100` printer failed with `NATIVE_LANGUAGE_UNKNOWN` whenever the printer (typical case: registered from network discovery) carried no `metadata.language`, and the app gave the operator no supported way to follow the error's instruction — there was no metadata update route and Printer Detail was read-only. PrintOps now has `PUT /printers/:id/metadata` (`printer:update`, whitelisted to `language` zpl/tspl/escpos-or-null and `languageProbe` boolean, discovery-owned keys merged server-side, audited as `printer.updated`) and a third panel on Printer Detail with a language select, the probe opt-in switch (with the ~HI stray-text warning) and a dirty-gated Save button, disabled for callers without `printer:update` (`useHasPermission`).
+- EN/TH keys added at parity (`page.printerDetail.language.*`). Layout uses existing primitives (`Panel`/`FormField`/`Select`/`Switch`/`Button`); no new stylesheet, tokens only.
+- Verification: API suite green; web unit suite green (new `printerDetailLanguage.test.tsx` covers save, clear-to-unset and the VIEWER read-only treatment); typecheck + production web build + Playwright pass.
+- Remaining: registration-time language capture (the language a Printers-page direct check detects is still not persisted into the registered printer's metadata) is deliberate follow-up debt.
+

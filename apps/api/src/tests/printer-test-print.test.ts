@@ -8,6 +8,7 @@ import { InMemoryPrinterRepository } from '../infra/repos/in-memory-printer.repo
 import { InMemoryEventBus } from '../infra/eventbus/in-memory-eventbus.js';
 import { InMemoryAuditRepository } from '../infra/repos/in-memory-audit.repo.js';
 import { CreatePrinterService } from '../services/create-printer.service.js';
+import { UpdatePrinterMetadataService } from '../services/update-printer-metadata.service.js';
 import { GetPrinterStatusService } from '../services/get-printer-status.service.js';
 
 const apps: ReturnType<typeof Fastify>[] = [];
@@ -28,6 +29,7 @@ async function requestTestPrint(adapter: CupsPrinterAdapter | FakePrinterAdapter
   await printerRoutes(app, {
     printers, registry,
     createPrinter: new CreatePrinterService(printers, new InMemoryEventBus(), new InMemoryAuditRepository()),
+    updatePrinterMetadata: new UpdatePrinterMetadataService(printers, new InMemoryAuditRepository()),
     getPrinterStatus: new GetPrinterStatusService(printers, registry),
   });
   return app.inject({
