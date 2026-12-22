@@ -16,8 +16,10 @@ import type {
   PaperProfileUx as UxOptions,
 } from '../model/types.js';
 import type { FieldBox } from '../model/align.js';
+import type { CanvasViewportBounds } from '../hooks/useCanvasViewport.js';
 import { IconButton } from './editorPrimitives.js';
 import { DraftNumberInput } from './DraftNumberInput.js';
+import { perfBegin, perfBump, perfEnd } from '../model/perfTrace.js';
 
 /** On-screen thickness of the ruler strips, kept constant at every zoom. */
 export const RULER_THICKNESS_PX = 24;
@@ -568,6 +570,7 @@ export const CanvasField = memo(function CanvasField({
   onNudge,
   onResizeStart,
 }: CanvasFieldProps) {
+  perfBump('CanvasField');
   if (canvasFieldRenderCounts) {
     canvasFieldRenderCounts.set(field.id, (canvasFieldRenderCounts.get(field.id) ?? 0) + 1);
   }
@@ -674,6 +677,7 @@ export function PaperCanvas({
   artworkFitMode?: ImportFitMode;
   showDimensions?: boolean;
 }) {
+  const __ppRenderStart = perfBegin('PaperCanvas');
   const { t } = useLocale();
   // Like Figma/Canva the design stays upright: the profile's rotation/flip
   // describe how the paper sits in the printer and are applied only at print.
@@ -754,7 +758,7 @@ export function PaperCanvas({
   const guideX = selectedPoint ? selectedPoint.xMm * scale : null;
   const guideY = selectedPoint ? selectedPoint.yMm * scale : null;
 
-  return (
+  const __ppTree = (
     <div
       ref={sheetRef}
       style={{
@@ -892,6 +896,8 @@ export function PaperCanvas({
       ))}
     </div>
   );
+  perfEnd('PaperCanvas', __ppRenderStart);
+  return __ppTree;
 }
 
 /**
@@ -920,6 +926,34 @@ export function measureFieldBoxes(sheet: HTMLElement | null, scale: number, geom
       height: rect.height / scale,
     }];
   });
+}
+
+/**
+ * Union of the selected fields' rendered boxes, in millimetres from the sheet's
+ * top-left — the bounds `Shift+2` / "fit selection" frames.
+ *
+ * Rendered boxes are measured at the effective scale, so the result is
+ * zoom-independent: the studio canvas and the expanded dialog both frame the same
+ * millimetres even though one is fit-scaled and the other starts at true size.
+ */
+export function measureSelectionBoundsMm(
+  sheet: HTMLElement | null,
+  scale: number,
+  geometry: { marginLeftMm: number; marginTopMm: number },
+  ids: string[],
+): CanvasViewportBounds | null {
+  const boxes = measureFieldBoxes(sheet, scale, geometry, ids);
+  if (boxes.length === 0) return null;
+  const left = Math.min(...boxes.map((box) => box.left)) + geometry.marginLeftMm;
+  const top = Math.min(...boxes.map((box) => box.top)) + geometry.marginTopMm;
+  const right = Math.max(...boxes.map((box) => box.left + box.width)) + geometry.marginLeftMm;
+  const bottom = Math.max(...boxes.map((box) => box.top + box.height)) + geometry.marginTopMm;
+  return {
+    xMm: left,
+    yMm: top,
+    widthMm: Math.max(0.1, right - left),
+    heightMm: Math.max(0.1, bottom - top),
+  };
 }
 
 /** Fixed-size boxes that print with font-size:0 (no text strut). */

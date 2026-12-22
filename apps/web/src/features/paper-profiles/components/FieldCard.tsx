@@ -8,21 +8,38 @@ import { DraftNumberInput } from './DraftNumberInput.js';
 import type { Translate } from './types.js';
 import { formatMessage, formatValidationIssue, getDynamicFieldLimits, validateDynamicFieldDiagnostics } from '../model/validation.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
+import { perfBegin, perfBump, perfEnd } from '../model/perfTrace.js';
 
-function FieldCardImpl({ field, editor, form, selectedId, t }: {
+/**
+ * One field card in the inspector's card list.
+ *
+ * A selection change touches exactly two cards: the one that was primary and the
+ * one that now is (plus the two whose group membership changed). The card therefore
+ * takes the selection as two booleans, never as the selection id: passing the id
+ * made every one of the 250 memoised cards a new prop value, so every selection
+ * change re-rendered the whole list — measured at ~85 ms for 250 fields. The
+ * `editor` prop is intentionally not in the comparator: it is a fresh object each
+ * render, and every method the card calls from its event handlers is a stable
+ * `useCallback`.
+ */
+function FieldCardImpl({ field, editor, form, selected, inSelection, t }: {
   field: DynamicField;
   editor: PaperProfileEditor;
   /** The form as it is now; passed explicitly so memoisation stays correct. */
   form: PaperForm;
-  /** The current selection, likewise. */
-  selectedId: string | null;
+  /** This card is the primary selection: the canvas ring and the resize grip follow it. */
+  selected: boolean;
+  /** The field is part of the selection, so a focus must not collapse a Shift/Cmd group. */
+  inSelection: boolean;
   t: Translate;
 }) {
+  perfBump('FieldCard');
+  const __ppRenderStart = perfBegin('FieldCard');
   const update = (patch: Partial<DynamicField>) => editor.updateField(field.id, patch);
   const modifierPressRef = useRef(false);
   // Fixed-size boxes: no font, no text format. A shape still uses `color` for its outline.
   const isMachineReadable = field.type === 'barcode' || field.type === 'qrcode' || field.type === 'shape' || field.type === 'image';
-  const isSelected = selectedId === field.id;
+  const isSelected = selected;
   // Blocking reasons for this field, stated on the card itself: a save blocked by
   // an anchor outside the paper must say why where the operator is looking, not
   // only in the command bar's "check the highlighted fields" summary.
@@ -33,7 +50,7 @@ function FieldCardImpl({ field, editor, form, selectedId, t }: {
     event.preventDefault();
     editor.selectField(field.id);
   };
-  return (
+  const __ppTree = (
     <div id={`paper-field-${field.id}`}
       className={`pp-field-row${isSelected ? ' is-selected' : ''}${blockingErrors.length > 0 ? ' is-invalid' : ''}`}
       role="group"
@@ -48,7 +65,7 @@ function FieldCardImpl({ field, editor, form, selectedId, t }: {
       }}
       // Focus lands before click: a modifier press must not collapse the selection first.
       onPointerDownCapture={(event) => { modifierPressRef.current = event.shiftKey || event.metaKey || event.ctrlKey; }}
-      onFocusCapture={() => { if (!modifierPressRef.current && !editor.state.selectedFieldIds.includes(field.id)) editor.selectField(field.id); }}
+      onFocusCapture={() => { if (!modifierPressRef.current && !inSelection) editor.selectField(field.id); }}
       onKeyDown={selectFieldFromKeyboard}>
       <div className="pp-field-row__header">
         <span className="pp-field-type-badge">{field.type === 'qrcode' ? 'QR' : field.type}</span>
@@ -169,10 +186,12 @@ function FieldCardImpl({ field, editor, form, selectedId, t }: {
           />
         </div>
       </div>
-      <FieldLimits form={editor.form} field={field} t={t} />
+      <FieldLimits form={form} field={field} t={t} />
       <FieldBarcodePreview field={field} />
     </div>
   );
+  perfEnd('FieldCard', __ppRenderStart);
+  return __ppTree;
 }
 
 function FieldText({ id, label, value, placeholder, onChange }: {
@@ -254,6 +273,7 @@ function FieldLimits({ form, field, t }: {
 export const FieldCard = memo(FieldCardImpl, (prev, next) => (
   prev.field === next.field
   && prev.form === next.form
-  && prev.selectedId === next.selectedId
+  && prev.selected === next.selected
+  && prev.inSelection === next.inSelection
   && prev.t === next.t
 ));

@@ -608,3 +608,16 @@
   display: contents;
 }
 
+/* The legacy two-pane layout orders the form panel after the preview. Inside the
+   Studio inspector the form comes first and the geometry read-out follows it, so
+   the column must not inherit that order. */
+.pp-studio-inspector .pp-form-panel {
+  order: 0 !important;
+}
+
+/* Fullscreen makes the shell the page: without the offset from the page header it
+   overflowed the document by that header's height and the status bar was lost. */
+.studio-shell[data-fullscreen='true'] {
+  height: calc(100dvh - 1rem);
+  min-height: 0;
+}

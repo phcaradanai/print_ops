@@ -11,6 +11,12 @@
  * It is deliberately not a React re-drawing of the design: a second renderer is
  * exactly how the canvas and the paper drifted apart before.
  *
+ * Barcode and QR fields are part of that document, not chrome around it:
+ * `buildPrintPreview` draws them with the browser encoder by default (see
+ * `renderPreviewSymbol`), so the iframe carries a real symbol wherever the paper
+ * prints one. A field whose value cannot be encoded is marked
+ * `data-printops-symbol-missing` instead of being drawn as an empty box.
+ *
  * Reactivity: the document is rebuilt from the serialized form, never from object
  * identity. The editor hands a fresh `form` object for every keystroke, so an
  * identity dependency would either rebuild on every render or — worse — keep a

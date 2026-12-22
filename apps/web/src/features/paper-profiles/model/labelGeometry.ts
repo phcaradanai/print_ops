@@ -16,7 +16,11 @@ import {
   type LabelGeometry,
   type LabelOutputPolicy,
   type LabelOutputSummary,
+  type LabelSymbolImage,
+  type LabelSymbolRenderer,
+  type LabelSymbolRequest,
 } from '@printerops/shared';
+import { qrQuietZoneMm, renderBarcodeSvg, type BarcodeSymbology } from '../../../lib/barcode.js';
 import type { DynamicField, PaperForm, PaperProfile } from './types.js';
 
 export interface PaperGeometrySource {
@@ -78,6 +82,51 @@ export function resolveFormGeometry(
   });
 }
 
+/**
+ * Encoded symbols, keyed by everything the drawing depends on: the value (what
+ * the vector encodes) and the nominal size (a QR's quiet zone is measured from
+ * it). The preview rebuilds on every edit, and an unchanged barcode must not be
+ * re-encoded per keystroke.
+ */
+const symbolCache = new Map<string, LabelSymbolImage | undefined>();
+
+function svgDataUri(svg: string): string {
+  const bytes = new TextEncoder().encode(svg);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `data:image/svg+xml;base64,${btoa(binary)}`;
+}
+
+/**
+ * The symbols the Live Output draws.
+ *
+ * The shared page renderer owns the physical box (see `LabelSymbolRequest`: the
+ * millimetres it asks for are the paper profile's own), so this function only
+ * encodes the value — with the browser build of bwip-js that the design canvas
+ * and the expanded dialog already draw with — and returns it as a data URI, the
+ * same shape the API's printed `<img>` carries.
+ */
+export function renderPreviewSymbol(request: LabelSymbolRequest): LabelSymbolImage | undefined {
+  const cacheKey = `${request.kind}|${request.symbology ?? ''}|${request.widthMm}x${request.heightMm}|${request.value}`;
+  if (symbolCache.has(cacheKey)) return symbolCache.get(cacheKey);
+  const svg = renderBarcodeSvg(
+    request.value,
+    request.kind,
+    request.symbology as BarcodeSymbology | undefined,
+  );
+  // A QR's quiet zone is four modules measured *outside* the configured square;
+  // without it the symbol is not scannable against the edge of the label.
+  const quietZoneMm = svg && request.kind === 'qrcode'
+    ? qrQuietZoneMm(request.value, request.heightMm)
+    : undefined;
+  const image = svg
+    ? { image: svgDataUri(svg), ...(quietZoneMm !== undefined ? { quietZoneMm } : {}) }
+    : undefined;
+  symbolCache.set(cacheKey, image);
+  if (symbolCache.size > 512) symbolCache.clear();
+  return image;
+}
+
 /** Same resolver, for a saved profile (its fields included). */
 export function resolveProfileGeometry(
   profile: PaperProfile,
@@ -94,6 +143,17 @@ export function profileForRendering(form: PaperForm, fields: DynamicField[]): La
     // keeps that decision in one place.
     fields: fields as unknown as LabelDesignProfile['fields'],
   };
+}
+
+export interface PrintPreviewOptions extends ResolvePaperGeometryOptions {
+  /** Sample payload, so the document shows real content instead of placeholders. */
+  values?: Record<string, unknown> | undefined;
+  /**
+   * Draws the barcode/QR symbols. Defaults to `renderPreviewSymbol` — the
+   * browser encoder — so the Live Output contains the same symbol the paper
+   * does; pass `null` for a deliberately symbol-free document.
+   */
+  renderSymbol?: LabelSymbolRenderer | null | undefined;
 }
 
 export interface PrintPreviewModel {
@@ -114,10 +174,16 @@ export interface PrintPreviewModel {
 export function buildPrintPreview(
   form: PaperForm,
   fields: DynamicField[],
-  options: ResolvePaperGeometryOptions & { values?: Record<string, unknown> } = {},
+  options: PrintPreviewOptions = {},
 ): PrintPreviewModel {
   const profile = profileForRendering(form, fields);
   const geometry = resolveFormGeometry(form, options);
+  // Barcode/QR fields are drawn, not typed: without an encoder they would be an
+  // empty box in the iframe while the paper prints a symbol. The browser
+  // encoder is the default, so the Live Output and the printed label agree.
+  const renderSymbol = options.renderSymbol === null
+    ? undefined
+    : options.renderSymbol ?? renderPreviewSymbol;
   return {
     geometry,
     summary: summarizeLabelOutput(geometry),
@@ -126,6 +192,7 @@ export function buildPrintPreview(
       ...(options.calibration ? { calibration: options.calibration } : {}),
       ...(options.transform ? { transform: options.transform } : {}),
       ...(options.outputPolicy ? { outputPolicy: options.outputPolicy } : {}),
+      ...(renderSymbol ? { renderSymbol } : {}),
     }),
     issues: geometry.issues,
   };

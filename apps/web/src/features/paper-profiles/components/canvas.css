@@ -138,3 +138,24 @@
 .pp-field-menu__item--danger {
   color: var(--state-danger-text);
 }
+
+
+/*
+ * The expanded canvas uses the same viewport as the studio's design canvas: the
+ * stage clips and the sheet is a transformed child, so zoom/pan never resize or
+ * scroll the paper. (The modal stylesheet still owns the stage's box; this only
+ * overrides the scroll container behaviour it no longer needs.)
+ */
+.paper-preview-modal__sheet-stage.pp-canvas-stage {
+  position: relative;
+  display: block;
+  overflow: hidden;
+}
+
+.paper-preview-modal__sheet-stage.pp-canvas-stage.is-pan-ready {
+  cursor: grab;
+}
+
+.paper-preview-modal__sheet-stage.pp-canvas-stage.is-panning {
+  cursor: grabbing;
+}

@@ -131,14 +131,21 @@ const KEY_GAP_MS = 110;
 /** Round 2 ends inside the printable area so the 500-field save is valid. */
 const TYPED_VALUES = ['12.3456789', '11.7654321'];
 const BASELINE_MS = 1500;
-const SELECTION_SAMPLES = 6;
+const SELECTION_SAMPLES = 8;
 const PREVIEW_SETTLE_MS = 1200;
 const DRAG_DX_PX = 24;
 const DRAG_DY_PX = 12;
 const RESIZE_DX_PX = 18;
 const RESIZE_DY_PX = 8;
 
-const BUDGET = { interactionP95Ms: 16.7, previewMs: 100 };
+const BUDGET = { interactionP95Ms: 16.7, previewMs: 100, selectionP95Ms: 50, selectionStressP95Ms: 100 };
+/**
+ * A selection change is not a frame: it is graded from pointerdown to the
+ * committed ring. Target: <= 50 ms up to 250 fields, <= 100 ms at 500.
+ */
+function selectionBudgetMs(count: number): number {
+  return count >= STRESS_COUNT ? BUDGET.selectionStressP95Ms : BUDGET.selectionP95Ms;
+}
 const DROPPED_FRAME_MS = 16.7;
 const SEVERE_FRAME_MS = 33.4;
 const LONG_FRAME_MS = 50;
@@ -147,10 +154,30 @@ const INTERACTION_ORDER = ['drag', 'resize', 'zoom', 'pan', 'edit', 'selection']
 type InteractionKey = (typeof INTERACTION_ORDER)[number];
 type WindowedKey = Exclude<InteractionKey, 'selection'>;
 
+/**
+ * The three surfaces that share one viewport model, each measured with the same
+ * selection probe: the studio's design canvas, the expanded-canvas dialog, and
+ * fullscreen editing. The modal and the fullscreen shell each contain a second
+ * canvas, so every probe is scoped to its own subtree.
+ */
+const SELECTION_SURFACES = ['canvas', 'expanded', 'fullscreen'] as const;
+type SelectionSurface = (typeof SELECTION_SURFACES)[number];
+const SURFACE_CONTAINERS: Record<SelectionSurface, string> = {
+  canvas: '.pp-preview-panel',
+  expanded: '.paper-preview-modal',
+  fullscreen: '.studio-shell[data-fullscreen="true"]',
+};
+const SURFACE_TITLES: Record<SelectionSurface, string> = {
+  canvas: 'design canvas',
+  expanded: 'expanded canvas (dialog)',
+  fullscreen: 'fullscreen editor',
+};
+
 const SCHEMA_VERSION = 'perf-matrix/1';
 const RESULT_DIR = join(process.cwd(), 'artifacts', 'browser');
-const RESULT_JSON = join(RESULT_DIR, 'perf-matrix.json');
-const RESULT_MD = join(RESULT_DIR, 'perf-matrix.md');
+const RESULT_NAME = (process.env.PERF_RESULT_NAME ?? 'perf-matrix').trim() || 'perf-matrix';
+const RESULT_JSON = join(RESULT_DIR, `${RESULT_NAME}.json`);
+const RESULT_MD = join(RESULT_DIR, `${RESULT_NAME}.md`);
 const RUN_LABEL = (process.env.PERF_RUN_LABEL ?? 'current').trim() || 'current';
 const UNSET_BASELINE = join(RESULT_DIR, 'perf-matrix.before.json');
 const BASELINE_PATH = (process.env.PERF_BASELINE_JSON ?? (RUN_LABEL === 'after' && existsSync(UNSET_BASELINE) ? UNSET_BASELINE : '')).trim();
@@ -851,6 +878,33 @@ async function resizeField(page: Page): Promise<Record<string, unknown>> {
   };
 }
 
+/** The published viewport state of a canvas: zoom, base scale and pan. */
+async function canvasViewportState(
+  page: Page,
+  selector: string,
+): Promise<{ zoom: number | null; scale: number | null; baseScale: number | null; panX: number; panY: number }> {
+  return page.locator(selector).evaluate((element) => {
+    const computed = getComputedStyle(element);
+    const matrix = new DOMMatrix(computed.transform === 'none' ? '' : computed.transform);
+    const read = (attribute: string) => {
+      const value = element.getAttribute(attribute);
+      return value === null ? null : Number(value);
+    };
+    return {
+      zoom: read('data-canvas-zoom'),
+      scale: read('data-canvas-scale'),
+      baseScale: read('data-canvas-base-scale'),
+      panX: matrix.m41,
+      panY: matrix.m42,
+    };
+  });
+}
+
+/**
+ * Ctrl+wheel zoom on the expanded canvas. Same gesture and same cursor-centred
+ * maths as the studio's canvas (both mount useCanvasViewport); the published
+ * data-canvas-zoom / data-canvas-scale attributes are read before and after.
+ */
 async function zoomWithCtrlWheel(page: Page): Promise<Record<string, unknown>> {
   const stage = page.locator('.paper-preview-modal__sheet-stage');
   const readout = page.locator('.paper-preview-modal__zoom-readout');
@@ -859,10 +913,7 @@ async function zoomWithCtrlWheel(page: Page): Promise<Record<string, unknown>> {
   const centerX = stageBox.x + stageBox.width / 2;
   const centerY = stageBox.y + stageBox.height / 2;
   const readoutBefore = (await readout.innerText()).trim();
-  const metricsBefore = await stage.evaluate((element) => ({
-    scrollWidth: element.scrollWidth,
-    scrollHeight: element.scrollHeight,
-  }));
+  const before = await canvasViewportState(page, '.paper-preview-modal .pp-canvas-viewport__content');
   await page.mouse.move(centerX, centerY);
   const pace = createPacer(WHEEL_GAP_MS);
   await page.keyboard.down('Control');
@@ -884,61 +935,47 @@ async function zoomWithCtrlWheel(page: Page): Promise<Record<string, unknown>> {
     }
     readoutAfter = (await readout.innerText()).trim();
   }
-  const metricsAfter = await stage.evaluate((element) => ({
-    scrollWidth: element.scrollWidth,
-    scrollHeight: element.scrollHeight,
-  }));
+  const after = await canvasViewportState(page, '.paper-preview-modal .pp-canvas-viewport__content');
   return {
     driver,
     readoutBefore,
     readoutAfter,
-    scrollWidthBefore: metricsBefore.scrollWidth,
-    scrollWidthAfter: metricsAfter.scrollWidth,
-    scrollHeightBefore: metricsBefore.scrollHeight,
-    scrollHeightAfter: metricsAfter.scrollHeight,
+    zoomBefore: before.zoom,
+    zoomAfter: after.zoom,
+    scaleBefore: before.scale,
+    scaleAfter: after.scale,
+    baseScaleBefore: before.baseScale,
+    baseScaleAfter: after.baseScale,
+    stageScrollTop: await stage.evaluate((element) => element.scrollTop),
+    stageScrollHeight: await stage.evaluate((element) => element.scrollHeight),
+    stageClientHeight: await stage.evaluate((element) => element.clientHeight),
   };
 }
 
-/** Panning needs something to pan: zoom (outside the measured window) until the sheet overflows. */
-async function ensureStageOverflows(page: Page): Promise<number> {
-  const stage = page.locator('.paper-preview-modal__sheet-stage');
-  let extraZoomClicks = 0;
-  for (;;) {
-    const metrics = await stage.evaluate((element) => ({
-      scrollHeight: element.scrollHeight,
-      clientHeight: element.clientHeight,
-    }));
-    if (metrics.scrollHeight > metrics.clientHeight + 8 || extraZoomClicks >= 5) break;
-    await page.getByRole('button', { name: 'Zoom in' }).click();
-    await page.waitForTimeout(WHEEL_GAP_MS);
-    extraZoomClicks += 1;
-  }
-  return extraZoomClicks;
-}
-
+/**
+ * Plain-wheel pan on the expanded canvas. The viewport translates its content, so
+ * panning is read from the transform matrix — the stage itself never scrolls.
+ */
 async function panPreviewStage(page: Page): Promise<Record<string, unknown>> {
   const stage = page.locator('.paper-preview-modal__sheet-stage');
   const stageBox = await stage.boundingBox();
   if (!stageBox) throw new Error('preview sheet stage has no box');
   await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
-  const metricsBefore = await stage.evaluate((element) => ({
-    scrollTop: element.scrollTop,
-    scrollLeft: element.scrollLeft,
-  }));
+  const before = await canvasViewportState(page, '.paper-preview-modal .pp-canvas-viewport__content');
   const pace = createPacer(WHEEL_GAP_MS);
   for (let index = 0; index < WHEEL_EVENTS; index += 1) {
     await page.mouse.wheel(0, 220);
     await pace();
   }
-  const metricsAfter = await stage.evaluate((element) => ({
-    scrollTop: element.scrollTop,
-    scrollLeft: element.scrollLeft,
-  }));
+  const after = await canvasViewportState(page, '.paper-preview-modal .pp-canvas-viewport__content');
   return {
-    scrollTopBefore: metricsBefore.scrollTop,
-    scrollTopAfter: metricsAfter.scrollTop,
-    scrollLeftBefore: metricsBefore.scrollLeft,
-    scrollLeftAfter: metricsAfter.scrollLeft,
+    panXBefore: before.panX,
+    panYBefore: before.panY,
+    panXAfter: after.panX,
+    panYAfter: after.panY,
+    zoomBefore: before.zoom,
+    zoomAfter: after.zoom,
+    stageScrollTop: await stage.evaluate((element) => element.scrollTop),
   };
 }
 
@@ -985,17 +1022,20 @@ interface SelectionSample {
  * never a "pending" flag that the frame loop could clear first, so the ordering
  * of the MutationObserver microtask and the rAF callback cannot lose a sample.
  */
-async function installSelectionProbe(page: Page): Promise<void> {
-  await page.evaluate((fieldId) => {
+async function installSelectionProbe(page: Page, surface: SelectionSurface = 'canvas'): Promise<void> {
+  await page.evaluate(({ fieldId, containerSelector }) => {
     const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
     if (!state) throw new Error('instrumentation was not installed');
+    if (state.selection?.observer) (state.selection.observer as MutationObserver).disconnect();
+    const container = document.querySelector(containerSelector);
+    if (!container) throw new Error(`selection probe container ${containerSelector} is missing`);
     const selector = `[data-field-id="${CSS.escape(fieldId)}"]`;
-    const field = document.querySelector(selector);
+    const field = container.querySelector(selector);
     if (!field) throw new Error('selection target field is missing');
     const probe: Record<string, any> = { samples: [] as SelectionSample[], pending: null, running: true };
     state.selection = probe;
     const ringVisible = () => {
-      const element = document.querySelector(selector);
+      const element = container.querySelector(selector);
       if (!element) return false;
       if (element.getAttribute('aria-pressed') !== 'true') return false;
       const style = getComputedStyle(element);
@@ -1023,6 +1063,7 @@ async function installSelectionProbe(page: Page): Promise<void> {
       last.mutations += records.length;
     });
     observer.observe(field, { attributes: true, attributeFilter: ['aria-pressed', 'style'] });
+    probe.observer = observer;
     state.observers.push(observer);
     const loop = () => {
       if (!probe.running) return;
@@ -1031,7 +1072,7 @@ async function installSelectionProbe(page: Page): Promise<void> {
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
-  }, TARGET_FIELD_ID);
+  }, { fieldId: TARGET_FIELD_ID, containerSelector: SURFACE_CONTAINERS[surface] });
 }
 
 async function readSelectionProbe(page: Page): Promise<SelectionSample[]> {
@@ -1050,26 +1091,91 @@ async function readSelectionProbe(page: Page): Promise<SelectionSample[]> {
 }
 
 /**
- * Gesture -> selection ring, repeated. Each sample clears the selection with
- * Escape — the stage's keyboard contract, which works on every canvas layout,
- * unlike the deselect pill that a clipped viewport can hide — and then clicks the
- * target field, so the ring really has to be committed and painted every time.
+ * Gesture -> selection ring, repeated on one surface.
+ *
+ * The canvas and the fullscreen editor clear the selection with Escape — the
+ * stage's keyboard contract, which works on every canvas layout, unlike the
+ * deselect pill that a clipped viewport can hide. The expanded dialog's modal focus
+ * trap owns Escape (it closes the dialog), so there the selection is moved to
+ * another field through the dialog's own field list; the next click on the target
+ * is still a real false -> true transition of its ring.
  */
-async function measureSelection(page: Page): Promise<{ samples: SelectionSample[]; deselects: number }> {
+async function measureSelection(page: Page, surface: SelectionSurface = 'canvas'): Promise<{ samples: SelectionSample[]; deselects: number }> {
+  const container = SURFACE_CONTAINERS[surface];
   let deselects = 0;
   for (let index = 0; index < SELECTION_SAMPLES; index += 1) {
-    await page.keyboard.press('Escape');
+    if (surface === 'expanded') {
+      const rows = page.locator(`${container} .paper-preview-modal__field`);
+      const rowCount = await rows.count();
+      await rows.nth(rowCount > 1 ? 1 : 0).click();
+    } else {
+      await page.keyboard.press('Escape');
+    }
     deselects += 1;
     await page.waitForTimeout(70);
     await page.evaluate(() => {
       const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
       if (state?.selection) state.selection.pending = null;
     });
-    await page.locator(`[data-field-id="${TARGET_FIELD_ID}"]`).click();
+    await page.locator(`${container} [data-field-id="${TARGET_FIELD_ID}"]`).click();
     await page.waitForTimeout(70);
   }
   const samples = await readSelectionProbe(page);
   return { samples, deselects };
+}
+
+/** The selection measurement of one surface, with its own frame window. */
+interface SurfaceSelection {
+  samples: number;
+  deselects: number;
+  /** pointerdown -> ring committed (the graded number). */
+  commitMs: LatencySummary;
+  /** pointerdown -> first frame the ring is observable (frame-quantised). */
+  paintMs: LatencySummary;
+  /** pointerdown -> click event: the gesture length, evidence only. */
+  gestureMs: LatencySummary;
+  window: WindowResult;
+}
+
+/** One unmeasured gesture on the surface, so the first measured click is not the one paying its layout. */
+async function warmUpSelection(page: Page, surface: SelectionSurface): Promise<void> {
+  const container = SURFACE_CONTAINERS[surface];
+  if (surface === 'expanded') {
+    const rows = page.locator(`${container} .paper-preview-modal__field`);
+    const rowCount = await rows.count();
+    await rows.nth(rowCount > 1 ? 1 : 0).click();
+  } else {
+    await page.keyboard.press('Escape');
+  }
+  await page.waitForTimeout(120);
+  await page.locator(`${container} [data-field-id="${TARGET_FIELD_ID}"]`).click();
+  await page.waitForTimeout(180);
+}
+
+/** Installs the probe on a surface, samples the ring commit, and closes the window. */
+async function measureSelectionSurface(
+  page: Page,
+  surface: SelectionSurface,
+  uaMemory: UaMemoryProbe,
+): Promise<SurfaceSelection> {
+  await warmUpSelection(page, surface);
+  await installSelectionProbe(page, surface);
+  const handle = await beginWindow(page);
+  const wall = Date.now();
+  const { samples, deselects } = await measureSelection(page, surface);
+  const interactionMs = Date.now() - wall;
+  const raw = await endWindow(page, handle);
+  const commitSamples = samples.flatMap((sample) => (sample.commitAt === null ? [] : [sample.commitAt - sample.downAt]));
+  const paintSamples = samples.flatMap((sample) => (sample.ringAt === null ? [] : [sample.ringAt - sample.downAt]));
+  const gestureSamples = samples.flatMap((sample) => (sample.clickAt === null ? [] : [sample.clickAt - sample.downAt]));
+  return {
+    samples: samples.length,
+    deselects,
+    commitMs: latencySummary(commitSamples),
+    paintMs: latencySummary(paintSamples),
+    gestureMs: latencySummary(gestureSamples),
+    window: buildWindowResult(raw, handle, interactionMs, uaMemory),
+  };
 }
 
 // ── edit + preview probes ───────────────────────────────────────────────────────
@@ -1451,23 +1557,25 @@ interface CaseResult {
   idle: WindowResult;
   interactions: Record<WindowedKey, WindowResult>;
   interactionEvidence: Record<WindowedKey, Record<string, unknown>>;
-  selection: {
-    samples: number;
-    deselects: number;
-    /** pointerdown -> ring committed (the graded number). */
-    commitMs: LatencySummary;
-    /** pointerdown -> first frame the ring is observable (frame-quantised). */
-    paintMs: LatencySummary;
-    /** pointerdown -> click event: the gesture length, evidence only. */
-    gestureMs: LatencySummary;
-    window: WindowResult;
-  };
+  /** Selection on the studio's design canvas. */
+  selection: SurfaceSelection;
+  /** The same probe repeated on the expanded canvas and in fullscreen. */
+  selectionSurfaces: Record<SelectionSurface, SurfaceSelection>;
   editLatency: EditLatency;
   preview: ReturnType<typeof previewLatency> & { budgetMs: number; verdict: string };
   integrity: Record<string, unknown> | null;
   appRenderCounter: { found: boolean; keys: string[]; note: string };
   verdict: {
     cells: Array<{ interaction: InteractionKey; metric: string; p95Ms: number | null; budgetMs: number; verdict: string }>;
+    /** The same selection metric on the three surfaces that share the viewport model. */
+    selectionSurfaces: Array<{
+      surface: SelectionSurface;
+      metric: string;
+      p95Ms: number | null;
+      paintP95Ms: number | null;
+      budgetMs: number;
+      verdict: string;
+    }>;
     preview: string;
     overall: string;
   };
@@ -1475,26 +1583,49 @@ interface CaseResult {
 
 function caseVerdict(caseResult: Omit<CaseResult, 'verdict'>): CaseResult['verdict'] {
   const gated = GATED_COUNTS.has(caseResult.elements);
+  const selectionBudget = selectionBudgetMs(caseResult.elements);
+  // The selection metric has its own ladder: it is a one-shot commit, not a
+  // frame-cadence interaction, so it is graded at every element count — including
+  // the 500-field stress case, which the target gives a 100 ms budget.
+  const grade = (p95Ms: number | null, budgetMs: number): string => (
+    p95Ms === null ? 'NO DATA' : p95Ms <= budgetMs ? 'PASS' : 'FAIL'
+  );
   const cells = INTERACTION_ORDER.map((key) => {
     const p95Ms = key === 'selection' ? caseResult.selection.commitMs.p95Ms : caseResult.interactions[key].frame.p95Ms;
     const metric = key === 'selection' ? 'click-to-ring-commit-p95' : 'frame-interval-p95';
-    const verdict = !gated
-      ? 'N/A (stress)'
-      : p95Ms === null
-        ? 'NO DATA'
-        : p95Ms <= BUDGET.interactionP95Ms
-          ? 'PASS'
-          : 'FAIL';
-    return { interaction: key, metric, p95Ms, budgetMs: BUDGET.interactionP95Ms, verdict };
+    const budgetMs = key === 'selection' ? selectionBudget : BUDGET.interactionP95Ms;
+    const verdict = key === 'selection'
+      ? grade(p95Ms, budgetMs)
+      : !gated
+        ? 'N/A (stress)'
+        : grade(p95Ms, budgetMs);
+    return { interaction: key, metric, p95Ms, budgetMs, verdict };
+  });
+  const selectionSurfaces = SELECTION_SURFACES.map((surface) => {
+    const surfaceResult = caseResult.selectionSurfaces[surface];
+    return {
+      surface,
+      metric: 'click-to-ring-commit-p95',
+      p95Ms: surfaceResult.commitMs.p95Ms,
+      paintP95Ms: surfaceResult.paintMs.p95Ms,
+      budgetMs: selectionBudget,
+      verdict: grade(surfaceResult.commitMs.p95Ms, selectionBudget),
+    };
   });
   const previewVerdict = !gated
     ? 'N/A (stress)'
     : caseResult.preview.srcdocMs !== null && caseResult.preview.srcdocMs <= BUDGET.previewMs
       ? 'PASS'
       : 'FAIL';
-  const failures = cells.filter((cell) => cell.verdict === 'FAIL').length + (previewVerdict === 'FAIL' ? 1 : 0);
+  // Canvas selection is already one of `cells`; only the two extra surfaces add here.
+  const selectionFailures = selectionSurfaces
+    .filter((cell) => cell.surface !== 'canvas' && cell.verdict === 'FAIL').length;
+  const failures = cells.filter((cell) => cell.verdict === 'FAIL').length
+    + selectionFailures
+    + (previewVerdict === 'FAIL' ? 1 : 0);
   return {
     cells,
+    selectionSurfaces,
     preview: previewVerdict,
     overall: !gated ? 'STRESS' : failures === 0 ? 'PASS' : 'FAIL',
   };
@@ -1587,21 +1718,42 @@ function costTable(cases: CaseResult[]): string {
   );
 }
 
+function selectionSurfaceTable(cases: CaseResult[]): string {
+  const rows = cases.flatMap((caseResult) => SELECTION_SURFACES.map((surface) => {
+    const selection = caseResult.selectionSurfaces[surface];
+    const cell = caseResult.verdict.selectionSurfaces.find((entry) => entry.surface === surface);
+    return [
+      String(caseResult.elements),
+      SURFACE_TITLES[surface],
+      `${fixed1(selection.commitMs.p50Ms)} / ${fixed1(selection.commitMs.p95Ms)}`,
+      `${fixed1(selection.paintMs.p50Ms)} / ${fixed1(selection.paintMs.p95Ms)}`,
+      String(selection.commitMs.matched),
+      fixed1(cell?.budgetMs),
+      cell?.verdict ?? '',
+    ];
+  }));
+  return markdownTable(['elements', 'surface', 'commit p50 / p95 ms', 'paint p50 / p95 ms', 'samples', 'budget ms', 'verdict'], rows);
+}
+
 function latencyTable(cases: CaseResult[]): string {
   const rows = cases.flatMap((caseResult) => {
-    const selection = caseResult.selection;
     const edit = caseResult.editLatency;
     const preview = caseResult.preview;
     const ua = caseResult.interactions.drag.memory;
-    return [
-      [
+    const selectionRows = SELECTION_SURFACES.map((surface) => {
+      const selection = caseResult.selectionSurfaces[surface];
+      const cell = caseResult.verdict.selectionSurfaces.find((entry) => entry.surface === surface);
+      return [
         String(caseResult.elements),
-        'selection',
+        surface === 'canvas' ? 'selection' : `selection: ${SURFACE_TITLES[surface]}`,
         `${fixed1(selection.commitMs.p50Ms)} / ${fixed1(selection.commitMs.p95Ms)}`,
         `${fixed1(selection.paintMs.p50Ms)} / ${fixed1(selection.paintMs.p95Ms)}`,
         String(selection.commitMs.matched),
-        caseResult.verdict.cells.find((cell) => cell.interaction === 'selection')?.verdict ?? '',
-      ],
+        cell?.verdict ?? '',
+      ];
+    });
+    return [
+      ...selectionRows,
       [
         String(caseResult.elements),
         'edit: input value',
@@ -1640,7 +1792,8 @@ function latencyTable(cases: CaseResult[]): string {
 }
 
 function verdictTable(cases: CaseResult[]): string {
-  const headers = ['elements', ...INTERACTION_ORDER, 'preview', 'overall'];
+  const extraSurfaces = SELECTION_SURFACES.filter((surface) => surface !== 'canvas');
+  const headers = ['elements', ...INTERACTION_ORDER, ...extraSurfaces.map((surface) => `selection:${surface}`), 'preview', 'overall'];
   const rows = cases.map((caseResult) => [
     String(caseResult.elements),
     ...INTERACTION_ORDER.map((key) => {
@@ -1648,6 +1801,10 @@ function verdictTable(cases: CaseResult[]): string {
       if (!cell) return 'n/a';
       if (cell.verdict === 'N/A (stress)') return 'stress';
       return `${cell.verdict} ${fixed1(cell.p95Ms)}`;
+    }),
+    ...extraSurfaces.map((surface) => {
+      const cell = caseResult.verdict.selectionSurfaces.find((entry) => entry.surface === surface);
+      return cell ? `${cell.verdict} ${fixed1(cell.p95Ms)}/${fixed1(cell.budgetMs)}` : 'n/a';
     }),
     caseResult.verdict.preview === 'N/A (stress)' ? 'stress' : `${caseResult.verdict.preview} ${fixed1(caseResult.preview.srcdocMs)}`,
     caseResult.verdict.overall,
@@ -1822,31 +1979,13 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
       return buildWindowResult(raw, handle, BASELINE_MS, uaMemory);
     });
 
-    // Selection: pointerdown -> ring, six times. The editor selects on
-    // pointerdown (`startDrag` calls `selectField` before the click event), so the
-    // gesture anchor is the pointerdown. Leaves one field selected, so the resize
-    // grip is on the canvas for the next step.
-    await installSelectionProbe(page);
-    const selectionWindow = await (async () => {
-      const handle = await beginWindow(page);
-      const wall = Date.now();
-      const { samples, deselects } = await measureSelection(page);
-      const interactionMs = Date.now() - wall;
-      const raw = await endWindow(page, handle);
-      const commitSamples = samples.flatMap((sample) => (sample.commitAt === null ? [] : [sample.commitAt - sample.downAt]));
-      const paintSamples = samples.flatMap((sample) => (sample.ringAt === null ? [] : [sample.ringAt - sample.downAt]));
-      const gestureSamples = samples.flatMap((sample) => (sample.clickAt === null ? [] : [sample.clickAt - sample.downAt]));
-      return {
-        window: buildWindowResult(raw, handle, interactionMs, uaMemory),
-        commitMs: latencySummary(commitSamples),
-        paintMs: latencySummary(paintSamples),
-        gestureMs: latencySummary(gestureSamples),
-        samples: samples.length,
-        deselects,
-      };
-    })();
-    expect(selectionWindow.commitMs.matched, 'selection ring never committed').toBeGreaterThan(2);
-    expect(selectionWindow.paintMs.matched, 'selection ring was never observed in a frame').toBeGreaterThan(2);
+    // Selection on the design canvas: pointerdown -> ring, six times. The editor
+    // selects on pointerdown (`startDrag` calls `selectField` before the click
+    // event), so the gesture anchor is the pointerdown. Leaves one field selected,
+    // so the resize grip is on the canvas for the next step.
+    const canvasSelection = await measureSelectionSurface(page, 'canvas', uaMemory);
+    expect(canvasSelection.commitMs.matched, 'selection ring never committed on the design canvas').toBeGreaterThan(2);
+    expect(canvasSelection.paintMs.matched, 'selection ring was never observed in a frame on the design canvas').toBeGreaterThan(2);
 
     // Drag.
     const dragHandle = await beginWindow(page);
@@ -1865,10 +2004,14 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     const resize = buildWindowResult(await endWindow(page, resizeHandle), resizeHandle, resizeMs, uaMemory);
     expect(resizeEvidence.widthAfter, 'resize did not change the field size').not.toBe(resizeEvidence.widthBefore);
 
-    // Expanded canvas: zoom inside the modal, then pan (pre-zoom outside the window).
+    // Expanded canvas: the same viewport model as the design canvas. Measure
+    // selection inside the dialog first, then zoom and pan the same stage.
     await page.getByRole('button', { name: 'Expand canvas' }).click();
     await expect(page.locator('.paper-preview-modal__sheet-stage')).toBeVisible();
     await observeCanvas(page, '.paper-preview-modal__canvas', true);
+    const expandedSelection = await measureSelectionSurface(page, 'expanded', uaMemory);
+    expect(expandedSelection.commitMs.matched, 'selection ring never committed in the expanded canvas').toBeGreaterThan(2);
+    expect(expandedSelection.paintMs.matched, 'selection ring was never observed in a frame in the expanded canvas').toBeGreaterThan(2);
 
     const zoomHandle = await beginWindow(page);
     const zoomWall = Date.now();
@@ -1876,18 +2019,64 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     const zoomMs = Date.now() - zoomWall;
     const zoom = buildWindowResult(await endWindow(page, zoomHandle), zoomHandle, zoomMs, uaMemory);
     expect(zoomEvidence.readoutAfter, 'zoom did not change the zoom readout').not.toBe(zoomEvidence.readoutBefore);
+    expect(Number(zoomEvidence.zoomAfter), 'the viewport did not publish a new data-canvas-zoom').not.toBe(Number(zoomEvidence.zoomBefore));
+    expect(zoomEvidence.baseScaleBefore, 'the expanded canvas must publish the same data-canvas-base-scale as the studio canvas').not.toBeNull();
 
-    const extraZoomClicks = await ensureStageOverflows(page);
     const panHandle = await beginWindow(page);
     const panWall = Date.now();
     const panEvidence = await test.step(`${count} fields: pan`, () => panPreviewStage(page));
     const panMs = Date.now() - panWall;
     const pan = buildWindowResult(await endWindow(page, panHandle), panHandle, panMs, uaMemory);
-    expect(Number(panEvidence.scrollTopAfter), 'pan did not scroll the stage').toBeGreaterThan(Number(panEvidence.scrollTopBefore));
-    (panEvidence as Record<string, unknown>).extraZoomClicks = extraZoomClicks;
+    const panMoved = Number(panEvidence.panXAfter) !== Number(panEvidence.panXBefore)
+      || Number(panEvidence.panYAfter) !== Number(panEvidence.panYBefore);
+    expect(panMoved, 'pan did not move the viewport transform').toBe(true);
+    expect(Number(panEvidence.stageScrollTop), 'the expanded stage must not scroll: the viewport transforms its content').toBe(0);
 
     await page.getByRole('button', { name: 'Close Preview' }).click();
     await expect(page.locator('.paper-preview-modal')).toHaveCount(0);
+
+    // Fullscreen editing: the shell grows, the canvas viewport is the same object,
+    // so the same probe must produce the same behaviour.
+    await page.getByRole('button', { name: 'Enter fullscreen editing' }).click();
+    await expect(page.locator('.studio-shell[data-fullscreen="true"]')).toBeVisible();
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    }));
+    await page.waitForTimeout(250);
+    const fullscreenSelection = await measureSelectionSurface(page, 'fullscreen', uaMemory);
+    expect(fullscreenSelection.commitMs.matched, 'selection ring never committed in fullscreen').toBeGreaterThan(2);
+    expect(fullscreenSelection.paintMs.matched, 'selection ring was never observed in a frame in fullscreen').toBeGreaterThan(2);
+    // Fullscreen only hands the shell the whole viewport; the canvas viewport is
+    // the same PreviewPanel instance. Assert the published state and both gesture
+    // paths still work there, so fullscreen is not a separate navigation model.
+    const fullscreenContent = '.studio-shell[data-fullscreen="true"] .pp-canvas-viewport__content';
+    const fullscreenBefore = await canvasViewportState(page, fullscreenContent);
+    expect(fullscreenBefore.baseScale, 'fullscreen must publish data-canvas-base-scale').not.toBeNull();
+    const fullscreenViewport = page.locator('.studio-shell[data-fullscreen="true"] .pp-canvas-viewport');
+    const fullscreenBox = await fullscreenViewport.boundingBox();
+    if (!fullscreenBox) throw new Error('fullscreen canvas viewport has no box');
+    await page.mouse.move(fullscreenBox.x + fullscreenBox.width / 2, fullscreenBox.y + fullscreenBox.height / 2);
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -120);
+    await page.mouse.wheel(0, -120);
+    await page.keyboard.up('Control');
+    const fullscreenZoomed = await canvasViewportState(page, fullscreenContent);
+    expect(Number(fullscreenZoomed.zoom), 'ctrl+wheel must zoom the fullscreen canvas').toBeGreaterThan(Number(fullscreenBefore.zoom));
+    expect(fullscreenZoomed.baseScale, 'the base scale must not change with zoom').toBe(fullscreenBefore.baseScale);
+    await page.mouse.wheel(0, 160);
+    await page.waitForTimeout(60);
+    const fullscreenPanned = await canvasViewportState(page, fullscreenContent);
+    const fullscreenPanMoved = fullscreenPanned.panX !== fullscreenZoomed.panX || fullscreenPanned.panY !== fullscreenZoomed.panY;
+    expect(fullscreenPanMoved, 'plain wheel must pan the fullscreen canvas').toBe(true);
+    await page.getByRole('button', { name: 'Exit fullscreen editing' }).click();
+    await expect(page.locator('.studio-shell[data-fullscreen="true"]')).toHaveCount(0);
+    (zoomEvidence as Record<string, unknown>).panMoved = panMoved;
+    (zoomEvidence as Record<string, unknown>).fullscreen = {
+      baseScale: fullscreenBefore.baseScale,
+      zoomBefore: fullscreenBefore.zoom,
+      zoomAfter: fullscreenZoomed.zoom,
+      panMoved: fullscreenPanMoved,
+    };
 
     // Split view: the production preview is mounted, so the edit is measured
     // with the live document updating next to the canvas — the real condition.
@@ -1983,13 +2172,11 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
         pan: panEvidence,
         edit: editEvidence,
       },
-      selection: {
-        samples: selectionWindow.samples,
-        deselects: selectionWindow.deselects,
-        commitMs: selectionWindow.commitMs,
-        paintMs: selectionWindow.paintMs,
-        gestureMs: selectionWindow.gestureMs,
-        window: selectionWindow.window,
+      selection: canvasSelection,
+      selectionSurfaces: {
+        canvas: canvasSelection,
+        expanded: expandedSelection,
+        fullscreen: fullscreenSelection,
       },
       editLatency,
       preview: { ...previewNumbers, budgetMs: BUDGET.previewMs, verdict: 'PENDING' },
@@ -2004,7 +2191,8 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     console.log(
       `[perf-matrix] ${count} fields done: drag p95 ${fixed1(drag.frame.p95Ms)}ms, resize ${fixed1(resize.frame.p95Ms)}ms, `
       + `zoom ${fixed1(zoom.frame.p95Ms)}ms, pan ${fixed1(pan.frame.p95Ms)}ms, edit ${fixed1(edit.frame.p95Ms)}ms, `
-      + `selection commit p95 ${fixed1(selectionWindow.commitMs.p95Ms)}ms, preview ${fixed1(previewNumbers.srcdocMs)}ms — ${verdict.overall}`,
+      + `selection p95 ${fixed1(canvasSelection.commitMs.p95Ms)}/${fixed1(expandedSelection.commitMs.p95Ms)}/${fixed1(fullscreenSelection.commitMs.p95Ms)}ms (canvas/dialog/fullscreen), `
+      + `preview ${fixed1(previewNumbers.srcdocMs)}ms — ${verdict.overall}`,
     );
   }
 
@@ -2013,9 +2201,14 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
   const environmentInfo = environment as EnvironmentInfo;
   const durationMs = Date.now() - startedAt;
 
-  const failedCells = cases.flatMap((caseResult) => caseResult.verdict.cells
-    .filter((cell) => cell.verdict === 'FAIL')
-    .map((cell) => `${cell.interaction}@${caseResult.elements} p95 ${fixed1(cell.p95Ms)}ms > ${cell.budgetMs}ms`));
+  const failedCells = cases.flatMap((caseResult) => [
+    ...caseResult.verdict.cells
+      .filter((cell) => cell.verdict === 'FAIL')
+      .map((cell) => `${cell.interaction}@${caseResult.elements} p95 ${fixed1(cell.p95Ms)}ms > ${cell.budgetMs}ms`),
+    ...caseResult.verdict.selectionSurfaces
+      .filter((cell) => cell.surface !== 'canvas' && cell.verdict === 'FAIL')
+      .map((cell) => `selection[${cell.surface}]@${caseResult.elements} p95 ${fixed1(cell.p95Ms)}ms > ${cell.budgetMs}ms`),
+  ]);
   const previewFailed = cases.filter((caseResult) => caseResult.verdict.preview === 'FAIL')
     .map((caseResult) => `preview@${caseResult.elements} ${fixed1(caseResult.preview.srcdocMs)}ms > ${BUDGET.previewMs}ms`);
   const stressCase = cases.find((caseResult) => caseResult.elements === STRESS_COUNT);
@@ -2037,6 +2230,25 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
       elements: STRESS_COUNT,
       documentIntact: stressCase?.integrity ? Boolean(stressCase.integrity.documentIntact) : null,
       preview: stressCase?.preview.srcdocMs ?? null,
+    },
+    selection: {
+      budgetMs: { upTo250: BUDGET.selectionP95Ms, stress500: BUDGET.selectionStressP95Ms },
+      surfaces: [...SELECTION_SURFACES],
+      byElements: cases.map((caseResult) => ({
+        elements: caseResult.elements,
+        gated: caseResult.gated,
+        budgetMs: selectionBudgetMs(caseResult.elements),
+        surfaces: Object.fromEntries(SELECTION_SURFACES.map((surface) => {
+          const selection = caseResult.selectionSurfaces[surface];
+          const verdict = caseResult.verdict.selectionSurfaces.find((cell) => cell.surface === surface);
+          return [surface, {
+            commitP95Ms: selection.commitMs.p95Ms,
+            paintP95Ms: selection.paintMs.p95Ms,
+            samples: selection.samples,
+            verdict: verdict?.verdict ?? 'NO DATA',
+          }];
+        })),
+      })),
     },
     slowest: cases
       .flatMap((caseResult) => (['drag', 'resize', 'zoom', 'pan', 'edit'] as WindowedKey[])
@@ -2060,10 +2272,12 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     pacing: `fixed cadence, each step aimed at start + n * step (${POINTER_STEP_MS} ms pointer / ${WHEEL_GAP_MS} ms wheel / ${KEY_GAP_MS} ms key); a slow renderer stretches the window, not the cadence`,
     drag: `${POINTER_STEPS} pointermove steps on the target barcode, delta ${DRAG_DX_PX}x${DRAG_DY_PX}px`,
     resize: `${POINTER_STEPS} pointermove steps on the corner grip, delta ${RESIZE_DX_PX}x${RESIZE_DY_PX}px`,
-    zoom: `${WHEEL_EVENTS} wheel events with Ctrl held over the expanded canvas stage (the zoom surface)`,
-    pan: `${WHEEL_EVENTS} wheel events scrolling the expanded canvas stage after zooming past the viewport (pre-zoom outside the window)`,
+    zoom: `${WHEEL_EVENTS} ctrl+wheel events over the expanded canvas stage; the shared useCanvasViewport zooms about the cursor and publishes data-canvas-zoom / data-canvas-scale`,
+    pan: `${WHEEL_EVENTS} plain-wheel events over the expanded canvas stage; the shared useCanvasViewport pans its transformed content, so the stage itself never scrolls (asserted)`,
     edit: `${EDIT_ROUNDS} rounds x ${KEYS_PER_ROUND} keystrokes into the inspector "X (mm)" numeric input`,
-    selection: `${SELECTION_SAMPLES} x (deselect by clicking the canvas background, then click the target); commit = MutationObserver on aria-pressed/style, paint = first frame the ring is observable`,
+    selection: `${SELECTION_SAMPLES} x (clear the current selection, then click the target) on each of the three surfaces that share the viewport model: ${SURFACE_TITLES.canvas}, ${SURFACE_TITLES.expanded}, ${SURFACE_TITLES.fullscreen}; commit = MutationObserver on aria-pressed/style, paint = first frame the ring is observable`,
+    selectionSurfaces: 'canvas and fullscreen clear with Escape (stage keyboard contract); the expanded dialog moves the selection through its own field list, because the modal focus trap owns Escape',
+    viewportParity: 'normal, expanded and fullscreen all mount useCanvasViewport: the probe reads data-canvas-scale / data-canvas-base-scale from each surface, checks ctrl+wheel zoom about the cursor and plain-wheel pan on the expanded stage, and re-checks zoom/pan/base-scale in fullscreen',
     idle: `${BASELINE_MS} ms with nothing happening: the environment floor`,
     frameStats: 'p50/p95/p99 nearest-rank over frame intervals inside the window; FPS = 1000 / mean interval',
     droppedFrame: `interval > ${DROPPED_FRAME_MS} ms (one 60 Hz frame); severe > ${SEVERE_FRAME_MS} ms`,
@@ -2071,7 +2285,7 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     memory: 'performance.memory.usedJSHeapSize before/after each window; measureUserAgentSpecificMemory when the context is cross-origin isolated',
     renders: appRenderCounter.note,
     preview: 'every keystroke -> MutationObserver on the live-output iframe srcdoc attribute, attributed per repaint to the keystroke that caused it, plus the iframe load event',
-    selectionGrading: `graded on pointerdown -> ring commit (p95 <= ${BUDGET.interactionP95Ms} ms; the editor commits the ring on pointerdown, before the click event, so that is the gesture anchor); the paint value is quantised to the display frame, where 16.7 ms is the floor (the very next frame) and > 33.4 ms means a frame was missed`,
+    selectionGrading: `graded on pointerdown -> ring commit on every surface: p95 <= ${BUDGET.selectionP95Ms} ms up to 250 fields and <= ${BUDGET.selectionStressP95Ms} ms at 500 (the editor commits the ring on pointerdown, before the click event, so that is the gesture anchor); the paint value is quantised to the display frame, where 16.7 ms is the floor and > 33.4 ms means a frame was missed`,
     integrity: '500-field stress case: canvas node count after all interactions, then a PUT intercepted and compared with the seeded document',
     note: 'budget misses are reported as verdicts, never asserted; the 500-field case is a stress case and is not gated',
   };
@@ -2093,11 +2307,13 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     },
     budget: {
       interactionP95Ms: BUDGET.interactionP95Ms,
+      selectionP95Ms: BUDGET.selectionP95Ms,
+      selectionStressP95Ms: BUDGET.selectionStressP95Ms,
       gatedCounts: [...GATED_COUNTS],
       previewMs: BUDGET.previewMs,
       droppedFrameMs: DROPPED_FRAME_MS,
       longFrameMs: LONG_FRAME_MS,
-      note: 'p95 frame interval <= 16.7 ms up to 250 fields for drag/resize/zoom/pan/selection/edit; live-output refresh <= 100 ms',
+      note: 'p95 frame interval <= 16.7 ms up to 250 fields for drag/resize/zoom/pan/edit; selection (a one-shot commit, not a frame cadence) <= 50 ms up to 250 fields and <= 100 ms at 500 on all three canvas surfaces; live-output refresh <= 100 ms',
     },
     method,
     cases,
@@ -2128,6 +2344,12 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     '## Cost per interaction (long tasks, heap, render counts)',
     '',
     costTable(cases),
+    '',
+    '## Selection per surface (pointerdown -> ring commit)',
+    '',
+    selectionSurfaceTable(cases),
+    '',
+    'The design canvas, the expanded-canvas dialog and fullscreen all mount the same `useCanvasViewport`; the same probe is run on each.',
     '',
     '## Selection, edit and live-output latency',
     '',
@@ -2175,6 +2397,9 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
   console.log('COST — long tasks / heap / render counts');
   console.log(costTable(cases));
   console.log('');
+  console.log('SELECTION (ms) — pointerdown -> ring commit, per surface (budget 50 ms up to 250, 100 ms at 500)');
+  console.log(selectionSurfaceTable(cases));
+  console.log('');
   console.log('LATENCY (ms, p50 / p95) — selection, edit, live output');
   console.log(latencyTable(cases));
   console.log('');
@@ -2193,4 +2418,129 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
   console.log(`results: ${RESULT_JSON}`);
   console.log(`report:  ${RESULT_MD}`);
   console.log('');
+});
+
+
+// ── selection cost breakdown (temporary profiling harness) ────────────────────
+
+/**
+ * Prints where a selection change spends its time on an instrumented build.
+ *
+ * Requires a bundle built with `VITE_PP_PERF=1` (the app then records
+ * `performance.mark` / `performance.measure` spans per component render plus the
+ * commit point). Run one element count at a time:
+ *
+ *   PERF_MATRIX=1 PERF_PROFILE=1 PERF_PROFILE_TAG=before \
+ *     PERF_BUNDLE_DIR=artifacts/browser/bundles/profile-before \
+ *     npx playwright test --config=artifacts/browser/playwright.perf.config.ts \
+ *     --workers=1 -g "selection cost breakdown"
+ */
+test('selection cost breakdown (instrumented build only)', async ({ page }) => {
+  test.skip(process.env.PERF_PROFILE !== '1', 'set PERF_PROFILE=1 against a VITE_PP_PERF=1 build');
+  test.setTimeout(300_000);
+  await page.setViewportSize(VIEWPORT);
+  await installEditorHarness(page);
+  const count = Number(process.env.PERF_PROFILE_COUNT ?? '250');
+  const tag = (process.env.PERF_PROFILE_TAG ?? 'run').trim() || 'run';
+  // `installHarness` serves the document from the live `apps/web/dist`; when the
+  // caller names a snapshot, serve that snapshot's documents and assets instead
+  // (exactly like the matrix test does).
+  const bundleDir = (process.env.PERF_BUNDLE_DIR ?? '').trim();
+  if (bundleDir) await serveBundle(page, bundleDir);
+  harness.profile = profileFor(count);
+  harness.writes = [];
+
+  await page.goto('/paper-profiles');
+  await expect(page.locator('.paper-profiles-page')).toBeVisible();
+  await page.getByRole('button', { name: `Edit: Perf ${count} fields` }).click();
+  await expect(page.locator('.studio-shell')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('.pp-canvas-field')).toHaveCount(count, { timeout: 120_000 });
+  await expect(page.locator('.studio-shell')).toHaveAttribute('data-mode', 'design');
+  await page.waitForTimeout(800);
+  const samples = Number(process.env.PERF_PROFILE_SAMPLES ?? '6');
+  const round = (value: number | null) => (value === null ? null : Math.round(value * 100) / 100);
+  const median = (values: number[]): number | null => {
+    if (values.length === 0) return null;
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+  };
+  const describeCycle = (cycle: Record<string, any>, phase: string) => {
+    const byName: Record<string, number> = {};
+    for (const entry of cycle.entries) byName[entry.name] = (byName[entry.name] ?? 0) + entry.durationMs;
+    const firstRender = cycle.entries.length > 0 ? Math.min(...cycle.entries.map((entry: any) => entry.start)) : null;
+    const lastEnd = cycle.entries.length > 0
+      ? Math.max(...cycle.entries.map((entry: any) => entry.start + entry.durationMs))
+      : null;
+    return {
+      phase,
+      latencyMs: round(cycle.commitAt - cycle.downAt),
+      handlerMs: round(firstRender === null ? null : firstRender - cycle.downAt),
+      renderMs: round(lastEnd === null ? null : lastEnd - firstRender),
+      commitMs: round(lastEnd === null ? null : cycle.commitAt - lastEnd),
+      byName: Object.fromEntries(Object.entries(byName).map(([name, value]) => [name, round(value)])),
+      counts: cycle.counts,
+      passCount: cycle.entries.filter((entry: any) => entry.name === 'PaperCanvas').length,
+    };
+  };
+  /** Runs warm-up + measured selection clicks on the surface in front of the page. */
+  const measureSurface = async (warmups: number) => {
+    const from = await page.evaluate(() => (window as unknown as { __ppPerf?: { cycles?: unknown[] } }).__ppPerf?.cycles?.length ?? 0);
+    for (let index = 0; index < warmups + samples; index += 1) {
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(120);
+      await page.locator(`[data-field-id="${TARGET_FIELD_ID}"]`).click();
+      await page.waitForTimeout(260);
+    }
+    const cycles = await page.evaluate((offset) => {
+      const bag = (window as unknown as { __ppPerf?: { cycles: Array<Record<string, any>> } }).__ppPerf;
+      return (bag?.cycles ?? []).slice(offset);
+    }, from);
+    return cycles
+      .filter((cycle) => cycle.commitAt !== null)
+      .map((cycle, index) => describeCycle(cycle, index < warmups ? 'warmup' : 'measured'));
+  };
+  const summarise = (label: string, cycles: Array<Record<string, any>>) => {
+    const measured = cycles.filter((cycle) => cycle.phase === 'measured');
+    const names = [...new Set(measured.flatMap((cycle) => Object.keys(cycle.byName)))].sort();
+    return {
+      surface: label,
+      latencyMs: { median: round(median(measured.map((c) => c.latencyMs as number))), max: round(Math.max(...measured.map((c) => c.latencyMs as number))) },
+      warmupLatencyMs: cycles.filter((cycle) => cycle.phase === 'warmup').map((cycle) => cycle.latencyMs),
+      handlerMs: round(median(measured.map((c) => c.handlerMs as number))),
+      renderMs: round(median(measured.map((c) => c.renderMs as number))),
+      commitMs: round(median(measured.map((c) => c.commitMs as number))),
+      renderPasses: round(median(measured.map((c) => c.passCount as number))),
+      components: Object.fromEntries(names.map((name) => [name, round(median(measured.map((c) => (c.byName[name] as number | undefined) ?? 0)))])),
+      counts: Object.fromEntries(Object.keys(measured[0]?.counts ?? {}).map((name) => [
+        name,
+        round(median(measured.map((c) => (c.counts[name] as number | undefined) ?? 0))),
+      ])),
+    };
+  };
+
+  const canvasCycles = await measureSurface(1);
+
+  // Fullscreen: same viewport object, larger shell. The first click after the
+  // shell grows is the one that pays the document's reflow, so two warm-up
+  // gestures run before the measured window.
+  await page.getByRole('button', { name: 'Enter fullscreen editing' }).click();
+  await expect(page.locator('.studio-shell[data-fullscreen="true"]')).toBeVisible();
+  await page.waitForTimeout(300);
+  const fullscreenCycles = await measureSurface(2);
+
+  const report = {
+    tag,
+    count,
+    canvas: summarise('canvas', canvasCycles),
+    fullscreen: summarise('fullscreen', fullscreenCycles),
+    cycles: { canvas: canvasCycles, fullscreen: fullscreenCycles },
+  };
+  const out = join(RESULT_DIR, `perf-breakdown.${tag}.${count}.json`);
+  mkdirSync(RESULT_DIR, { recursive: true });
+  writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  console.log(`[perf-breakdown] ${count} fields (${tag}) canvas: ${JSON.stringify(report.canvas)}`);
+  console.log(`[perf-breakdown] ${count} fields (${tag}) fullscreen: ${JSON.stringify(report.fullscreen)}`);
+  console.log(`[perf-breakdown] wrote ${out}`);
+  expect(report.canvas.latencyMs.median, 'no canvas selection cycle was captured — is the bundle instrumented?').not.toBeNull();
+  expect(report.fullscreen.latencyMs.median, 'no fullscreen selection cycle was captured').not.toBeNull();
 });

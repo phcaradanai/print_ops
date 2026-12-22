@@ -256,8 +256,12 @@ function baseReducer(state: EditorState, action: EditorAction): EditorState {
         saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
       };
     }
-    case 'SELECT_FIELD':
-      return { ...state, ...selection(action.id ? [action.id] : [], action.id) };
+    case 'SELECT_FIELD': {
+      const unchanged = action.id
+        ? state.selectedFieldIds.length === 1 && state.selectedFieldIds[0] === action.id
+        : state.selectedFieldIds.length === 0;
+      return unchanged ? state : { ...state, ...selection(action.id ? [action.id] : [], action.id) };
+    }
     case 'SET_SELECTION': {
       const ids = action.ids.filter((id) => state.ux.dynamicFields.some((field) => field.id === id));
       const same = ids.length === state.selectedFieldIds.length && ids.every((id, i) => id === state.selectedFieldIds[i]);

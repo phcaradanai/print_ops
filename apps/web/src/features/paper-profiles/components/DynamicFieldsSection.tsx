@@ -5,6 +5,7 @@ import { Section } from './editorPrimitives.js';
 import { FieldCard } from './FieldCard.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
+import { perfBegin, perfEnd } from '../model/perfTrace.js';
 
 export function DynamicFieldsSection({ editor, t, anchorRef, onNotice }: {
   editor: PaperProfileEditor;
@@ -12,12 +13,17 @@ export function DynamicFieldsSection({ editor, t, anchorRef, onNotice }: {
   anchorRef: RefObject<HTMLDivElement>;
   onNotice: (message: string) => void;
 }) {
+  const __ppRenderStart = perfBegin('DynamicFieldsSection');
   const fields = editor.ux.dynamicFields;
+  // Per-card primitives: building the selection set once keeps the mapping O(n)
+  // and lets the memoised cards bail out unless their own flags moved.
+  const selectedFieldId = editor.state.selectedFieldId;
+  const selectedIds = new Set(editor.selectedFieldIds);
   const add = () => {
     editor.addField();
     onNotice(t('page.paperProfiles.addedFieldNote'));
   };
-  return (
+  const __ppTree = (
     <div ref={anchorRef} className="pp-section-anchor">
       <Section title={t('page.paperProfiles.fieldsCount').replace('{n}', String(fields.length))} icon={<PaperProfileIcon name="fields" />}
         open={editor.state.sectionsOpen.fields}
@@ -44,7 +50,8 @@ export function DynamicFieldsSection({ editor, t, anchorRef, onNotice }: {
             field={field}
             editor={editor}
             form={editor.form}
-            selectedId={editor.state.selectedFieldId}
+            selected={field.id === selectedFieldId}
+            inSelection={selectedIds.has(field.id)}
             t={t}
           />
         ))}
@@ -58,4 +65,6 @@ export function DynamicFieldsSection({ editor, t, anchorRef, onNotice }: {
       </Section>
     </div>
   );
+  perfEnd('DynamicFieldsSection', __ppRenderStart);
+  return __ppTree;
 }

@@ -69,6 +69,50 @@ export interface LabelDesignProfile extends LabelGeometryInput {
   fields?: LabelDesignField[];
 }
 
+/**
+ * One machine-readable field, as the host's symbol encoder receives it.
+ *
+ * The shared renderer deliberately knows nothing about barcodes: the server
+ * encodes with Node's bwip-js build and the browser with the browser build, so
+ * whichever side draws the symbol injects its encoder (see
+ * `LabelPageOptions.renderSymbol`). What the shared renderer *does* own is the
+ * physical box: the millimetres below are the ones the printed label uses, so a
+ * preview cannot draw a symbol at a different size from the paper.
+ */
+export interface LabelSymbolRequest {
+  /** The field being drawn, exactly as the profile stores it. */
+  field: LabelDesignField;
+  kind: 'barcode' | 'qrcode';
+  /** The value the symbol encodes (payload value, default value or label). */
+  value: string;
+  /** Nominal symbol width in millimetres (the 1D bounding box, or the QR side). */
+  widthMm: number;
+  /** Nominal symbol height in millimetres (bar height, or the QR side). */
+  heightMm: number;
+  /** The 1D symbology the field is configured for, when it has one. */
+  symbology?: string;
+}
+
+/** The image a host encoder returns: a vector data URI at no particular size. */
+export interface LabelSymbolImage {
+  /** `data:image/svg+xml;base64,` followed by the encoded SVG. */
+  image: string;
+  /**
+   * QR only: the four-module quiet zone in millimetres. It is drawn *outside*
+   * the nominal square, so the configured size stays the size of the dark
+   * matrix (see `labelSymbolHtml`).
+   */
+  quietZoneMm?: number;
+}
+
+/**
+ * Draws one symbol. A host that can encode barcodes injects this; the value is
+ * data, never markup, and `undefined` means "this value cannot be encoded".
+ */
+export type LabelSymbolRenderer = (
+  request: LabelSymbolRequest,
+) => LabelSymbolImage | undefined;
+
 export interface LabelPageOptions {
   /** Replace `{{key}}` tokens with real values; omitted means the defaults. */
   values?: Record<string, unknown> | undefined;
@@ -83,12 +127,24 @@ export interface LabelPageOptions {
   outputPolicy?: LabelOutputPolicy | undefined;
   /** Draw the calibration marks instead of the design (used by the sheet route). */
   calibrationSheet?: boolean | undefined;
+  /**
+   * Draws the real symbol for `barcode` / `qrcode` fields.
+   *
+   * The value mode of this renderer (preview, lab, sample data) has no encoder
+   * of its own, so the host supplies one: the API backs it with
+   * `renderBarcodeDataUriSync`, the web preview with the client-side SVG the
+   * design canvas already draws. Omitting it keeps the field's text and marks
+   * the box `data-printops-symbol-missing`, so a blank box is detectable
+   * instead of silent.
+   */
+  renderSymbol?: LabelSymbolRenderer | undefined;
   /** Extra class on the page element, so a host page can style the sheet. */
   className?: string | undefined;
 }
 
 const DEFAULT_BARCODE_WIDTH_MM = 28;
 const DEFAULT_BARCODE_HEIGHT_MM = 12;
+const DEFAULT_QR_SIZE_MM = 20;
 
 function escapeHtml(raw: string): string {
   return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -96,6 +152,140 @@ function escapeHtml(raw: string): string {
 
 function cssMm(value: number): string {
   return `${Number(value.toFixed(6))}mm`;
+}
+
+/** A field key the `{{kind:key}}` template token can carry. */
+const TEMPLATE_TOKEN_KEY = /^[A-Za-z0-9_.-]+$/;
+
+/**
+ * The template token the companion template stores for a machine-readable
+ * field: `{{barcode:key}}`, `{{qrcode:key}}`, or `{{barcode:key:symbology}}`.
+ *
+ * A plain `{{key}}` only prints a symbol when the paper profile the renderer
+ * happens to be handed still has a field with that key typed
+ * `barcode`/`qrcode`. The token says what it is outright, so a box can never
+ * print empty because the inference did not fire.
+ */
+export function labelSymbolToken(field: LabelDesignField, kind: 'barcode' | 'qrcode'): string {
+  const key = field.key.trim() || field.id;
+  if (!TEMPLATE_TOKEN_KEY.test(key)) return '{{' + key + '}}';
+  const symbology = kind === 'barcode' ? field.barcodeSymbology?.trim() : undefined;
+  return symbology && TEMPLATE_TOKEN_KEY.test(symbology)
+    ? '{{' + kind + ':' + key + ':' + symbology + '}}'
+    : '{{' + kind + ':' + key + '}}';
+}
+
+/** How a symbol sits in its configured box, in millimetres. */
+export interface LabelSymbolPlacement {
+  /** Bar height (1D) or side length (QR). */
+  heightMm: number;
+  /** Nominal width for a 1D symbol; omitted means the encoder's natural width. */
+  widthMm?: number;
+  /** QR only: four-module quiet zone in millimetres, drawn outside the symbol. */
+  quietZoneMm?: number;
+  /** 1D only: the human-readable line printed inside the same fixed box. */
+  humanReadable?: string;
+}
+
+/**
+ * One machine-readable symbol as markup, at the physical size the operator
+ * configured on the field.
+ *
+ * This is the single composer for both documents this module feeds: the API's
+ * `SimpleTemplateRenderer` swaps a template token for this markup (with the
+ * symbol its Node encoder produced) and the value-mode preview calls it with
+ * the browser's symbol, so the preview and the paper cannot disagree about the
+ * symbol's size or its human-readable line. The image is sized in real
+ * millimetres with `max-width:none`, so the bars fill the configured box
+ * instead of collapsing to their natural inset, and `object-fit:fill` lets a
+ * 1D symbol occupy that box exactly.
+ */
+export function labelSymbolHtml(
+  image: string,
+  kind: 'barcode' | 'qrcode',
+  placement: LabelSymbolPlacement,
+): string {
+  const heightMm = placement.heightMm;
+  const barcodeWidthMm = kind === 'barcode' ? placement.widthMm : undefined;
+  const widthCss = kind === 'qrcode' ? heightMm + 'mm' : barcodeWidthMm != null ? barcodeWidthMm + 'mm' : 'auto';
+  const humanReadable = kind === 'barcode' ? placement.humanReadable : undefined;
+  const hriHeightMm = humanReadable != null ? Math.min(2, Math.max(1.6, heightMm * 0.25)) : 0;
+  const barsHeightMm = humanReadable != null ? Math.max(1, heightMm - hriHeightMm) : heightMm;
+  const fitCss = kind === 'barcode' && barcodeWidthMm != null ? ';object-fit:fill;image-rendering:crisp-edges' : '';
+  const img = '<img src="' + image + '" alt="' + kind + '" style="display:block;height:' + barsHeightMm + 'mm;width:' + widthCss + ';max-width:none' + fitCss + '" />';
+  if (humanReadable == null) {
+    if (kind !== 'qrcode') return img;
+    // Four-module quiet zone lives outside the requested symbol. Putting it
+    // inside the configured square would recreate the measured undersize defect.
+    const quietZoneMm = placement.quietZoneMm ?? 0;
+    return '<span style="display:inline-block;padding:' + quietZoneMm + 'mm;background:#fff;line-height:0">' + img + '</span>';
+  }
+  const hri = '<span style="display:block;width:100%;height:' + hriHeightMm + 'mm;line-height:' + hriHeightMm + 'mm;font-family:Arial,sans-serif;font-size:1.5mm;font-weight:400;text-align:center;white-space:nowrap;overflow:hidden;color:#000">' + escapeHtml(humanReadable) + '</span>';
+  return '<span style="display:inline-flex;flex-direction:column;align-items:center;justify-content:flex-start;width:' + widthCss + ';height:' + heightMm + 'mm;max-width:none;overflow:hidden;line-height:0;vertical-align:top">' + img + hri + '</span>';
+}
+
+/** One drawn field symbol, with the nominal box it was asked for. */
+interface DrawnFieldSymbol extends LabelSymbolImage {
+  widthMm: number;
+  heightMm: number;
+  value: string;
+}
+
+/** Asks the host's encoder for one field's symbol, honouring the field's size. */
+function drawFieldSymbol(
+  field: LabelDesignField,
+  kind: 'barcode' | 'qrcode',
+  values: Record<string, unknown>,
+  renderSymbol: LabelSymbolRenderer | undefined,
+): DrawnFieldSymbol | undefined {
+  if (!renderSymbol) return undefined;
+  const value = fieldText(field, values);
+  const widthMm = kind === 'barcode'
+    ? field.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM
+    : field.qrSizeMm ?? DEFAULT_QR_SIZE_MM;
+  const heightMm = kind === 'barcode'
+    ? field.barcodeHeightMm ?? DEFAULT_BARCODE_HEIGHT_MM
+    : field.qrSizeMm ?? DEFAULT_QR_SIZE_MM;
+  try {
+    const drawn = renderSymbol({
+      field,
+      kind,
+      value,
+      widthMm,
+      heightMm,
+      ...(field.barcodeSymbology ? { symbology: field.barcodeSymbology } : {}),
+    });
+    return drawn ? { ...drawn, widthMm, heightMm, value } : undefined;
+  } catch {
+    // An encoder that cannot represent this value is a missing symbol, not a
+    // renderer crash: the field still prints its text, flagged as missing.
+    return undefined;
+  }
+}
+
+/**
+ * The content of a machine-readable field's box: the template token it stores,
+ * or the real symbol drawn through the host encoder.
+ */
+function machineReadableContent(
+  field: LabelDesignField,
+  kind: 'barcode' | 'qrcode',
+  values: Record<string, unknown> | undefined,
+  renderSymbol: LabelSymbolRenderer | undefined,
+): { html: string; missing: boolean } {
+  if (values === undefined) return { html: labelSymbolToken(field, kind), missing: false };
+  const symbol = drawFieldSymbol(field, kind, values, renderSymbol);
+  if (!symbol) return { html: escapeHtml(fieldText(field, values)), missing: true };
+  return {
+    html: labelSymbolHtml(symbol.image, kind, {
+      heightMm: symbol.heightMm,
+      ...(kind === 'barcode'
+        ? { widthMm: symbol.widthMm, humanReadable: symbol.value }
+        : {}),
+      ...(symbol.quietZoneMm !== undefined ? { quietZoneMm: symbol.quietZoneMm } : {}),
+    }),
+    missing: false,
+  };
 }
 
 function valueAt(values: Record<string, unknown>, path: string): unknown {
@@ -197,7 +387,7 @@ export function renderLabelPageHtml(profile: LabelDesignProfile, options: LabelP
   const geometry = resolveLabelPageGeometry(profile, options);
   const body = options.calibrationSheet
     ? calibrationSheetMarks(geometry)
-    : renderLabelFieldsHtml(profile, options.values);
+    : renderLabelFieldsHtml(profile, options.values, options.renderSymbol);
   // One composer for every transport: the page is the media, and the profile
   // transform is applied to it exactly once (see wrapInLabelPage).
   return withPrintFontFace(wrapInLabelPage(body, geometry, {
@@ -218,11 +408,13 @@ export function renderLabelPageHtml(profile: LabelDesignProfile, options: LabelP
 export function renderLabelFieldsHtml(
   profile: LabelDesignProfile,
   values: Record<string, unknown> | undefined = undefined,
+  /** Draws machine-readable fields' real symbols; see `LabelPageOptions`. */
+  renderSymbol: LabelSymbolRenderer | undefined = undefined,
 ): string {
   const geometry = resolveLabelPageGeometry(profile);
   const mapPoint = (xMm: number, yMm: number) => printableToDesignPoint(geometry, xMm, yMm);
   return (profile.fields ?? [])
-    .map((field) => renderFieldHtml(field, geometry.design, values, mapPoint))
+    .map((field) => renderFieldHtml(field, geometry.design, values, mapPoint, renderSymbol))
     .filter(Boolean)
     .join('\n');
 }
@@ -235,6 +427,8 @@ export function renderFieldHtml(
   values: Record<string, unknown> | undefined = undefined,
   /** Maps stored printable millimetres into the design surface. */
   mapPoint?: (xMm: number, yMm: number) => { xMm: number; yMm: number },
+  /** Draws a machine-readable field's real symbol; see `LabelPageOptions`. */
+  renderSymbol?: LabelSymbolRenderer,
 ): string {
   const mapped = mapPoint ? mapPoint(field.xMm, field.yMm) : { xMm: field.xMm, yMm: field.yMm };
   const position = fieldStyle(field, origin, mapped);
@@ -277,8 +471,15 @@ export function renderFieldHtml(
   const fit = !machineReadable && field.displayWidthMm && field.shrinkToFit && lines === 1
     ? `data-printops-fit="${field.displayWidthMm}" data-printops-pt="${field.fontSize}" data-printops-bold="${field.bold ? 1 : 0}" `
     : '';
-  const text = values === undefined ? placeholder : escapeHtml(fieldText(field, values));
-  return `<span ${fit}data-printops-field="${escapeHtml(field.key || field.id)}" style="${style}">${text}</span>`;
+  const machineContent = machineReadable
+    ? machineReadableContent(field, field.type as 'barcode' | 'qrcode', values, renderSymbol)
+    : undefined;
+  const text = machineContent?.html
+    ?? (values === undefined ? placeholder : escapeHtml(fieldText(field, values)));
+  const missing = machineContent?.missing
+    ? ' data-printops-symbol-missing="' + field.type + '"'
+    : '';
+  return `<span ${fit}data-printops-field="${escapeHtml(field.key || field.id)}"${missing} style="${style}">${text}</span>`;
 }
 
 /**

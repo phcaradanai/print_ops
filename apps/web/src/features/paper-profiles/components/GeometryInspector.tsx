@@ -33,6 +33,7 @@ import {
   type FieldGeometryNote,
   type FieldPrintableStatus,
 } from '../model/outputGeometry.js';
+import { perfBegin, perfEnd } from '../model/perfTrace.js';
 
 export interface GeometryInspectorProps {
   form: PaperForm;
@@ -187,6 +188,7 @@ export function GeometryInspector({
   policy,
   className,
 }: GeometryInspectorProps): JSX.Element {
+  const __ppRenderStart = perfBegin('GeometryInspector');
   const { t } = useLocale();
   const geometry = useMemo(
     () => (field ? resolveFieldOutputGeometry(form, field, { calibration, policy }) : null),
@@ -194,11 +196,13 @@ export function GeometryInspector({
   );
 
   if (!field || !geometry) {
-    return (
+    const __ppEmptyTree = (
       <Panel className={className} title={t(LABELS.title)} description={t(LABELS.description)}>
         <Text tone="muted">{t(LABELS.empty)}</Text>
       </Panel>
     );
+    perfEnd('GeometryInspector', __ppRenderStart);
+    return __ppEmptyTree;
   }
 
   const status = geometry.printableStatus;
@@ -206,7 +210,7 @@ export function GeometryInspector({
   const warning = status !== 'inside' || clipped;
   const clippedSides = geometry.clipping.sides.map((side) => t(SIDE_LABEL[side])).join(' · ');
 
-  return (
+  const __ppTree = (
     <Panel className={className} title={t(LABELS.title)} description={t(LABELS.description)}>
       <Stack gap="lg">
         <Inline gap="sm">
@@ -309,4 +313,6 @@ export function GeometryInspector({
       </Stack>
     </Panel>
   );
+  perfEnd('GeometryInspector', __ppRenderStart);
+  return __ppTree;
 }

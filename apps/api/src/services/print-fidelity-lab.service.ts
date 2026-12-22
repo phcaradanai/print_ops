@@ -193,6 +193,124 @@ export interface FidelityLabCodeGeometry {
   error: string | null;
 }
 
+/** How likely a printed module is to survive the thermal head's whole-dot grid. */
+export type FidelityLabDecodingRisk = 'ok' | 'marginal' | 'unsafe';
+
+/** Printer dots per module a symbol needs so that every narrow element prints as at least two dots. */
+export const FIDELITY_LAB_SAFE_MODULE_DOTS = 2;
+/** Below ~1.5 dots per module a narrow element survives only if the rasteriser keeps a half-covered edge pixel. */
+export const FIDELITY_LAB_MARGINAL_MODULE_DOTS = 1.5;
+/** Below one dot per module a module can fall inside a white half-dot and disappear from the print. */
+export const FIDELITY_LAB_UNSAFE_MODULE_DOTS = 1;
+
+/**
+ * One machine-readable mark measured in the printer's own dots rather than in the
+ * design millimetres the field model stores.
+ *
+ * A thermal head can only burn whole dots, so the module width a paper profile
+ * stores is never exactly what prints: 0.1799 mm per Code128 module at 203 dpi is
+ * 1.438 dots, and the rasteriser must quantise every element to one or two dots.
+ * The vector still encodes the value perfectly; the raster is what a scanner sees,
+ * and a 34 mm Code128 that no scanner will read is still a valid vector.
+ *
+ * This entry makes that measurable instead of discoverable on a label that will
+ * not scan. `widthMm` / `heightMm` are the configured mark; `moduleMm`,
+ * `quietZoneMm` and the two `…Dots` fields are what actually prints after any
+ * `fit` scale. `recommendation` is advice text only: it never resizes the mark.
+ */
+export interface FidelityLabSymbolDiagnostic {
+  id: string;
+  symbology: string;
+  value: string;
+  /** Configured symbol width from the field model, in design millimetres. */
+  widthMm: number;
+  /** Configured symbol height from the field model, in design millimetres. */
+  heightMm: number;
+  /** Modules across the symbol; 0 when the value could not be encoded. */
+  moduleCount: number;
+  /** Printed width of one module in millimetres, after any `fit` scale. */
+  moduleMm: number;
+  /** Printer dots per module: fractional, and the number that decides whether it scans. */
+  moduleDots: number;
+  /** Printed quiet zone on each side, in millimetres. */
+  quietZoneMm: number;
+  /** That quiet zone in whole printer dots. */
+  quietZoneDots: number;
+  decodingRisk: FidelityLabDecodingRisk;
+  /** Why the mark is at risk, and the width that would reach safe dots per module. */
+  recommendation?: string;
+}
+
+/** Inputs to the dot-domain risk calculation; all lengths in the mark's own units. */
+export interface FidelityLabSymbolRiskInput {
+  id: string;
+  symbology: string;
+  /** Configured symbol width in design millimetres. */
+  widthMm: number;
+  /** Modules across the symbol, as measured off the printed vector. */
+  moduleCount: number;
+  /** Printed quiet zone from the field model, in design millimetres. */
+  quietZoneMm: number;
+  /** Printer resolution in dots per inch. */
+  dpi: number;
+  /** Uniform scale a `fit` page is printed at; a fitted mark prints smaller. */
+  fitScale?: number | undefined;
+}
+
+export interface FidelityLabSymbolRisk {
+  moduleMm: number;
+  moduleDots: number;
+  quietZoneMm: number;
+  quietZoneDots: number;
+  decodingRisk: FidelityLabDecodingRisk;
+  recommendation?: string;
+}
+
+/**
+ * Measure one symbol on the printer's dot grid and say whether it can still scan.
+ *
+ * The calculation is pure and side-effect free: it reports the risk and, when the
+ * mark is below two dots per module, the width that would reach it. Changing the
+ * mark is the operator's decision, so nothing here touches the printed size.
+ */
+export function fidelitySymbolRisk(input: FidelityLabSymbolRiskInput): FidelityLabSymbolRisk {
+  const moduleCount = Math.round(input.moduleCount);
+  const fitScale = Number.isFinite(input.fitScale) && (input.fitScale ?? 0) > 0
+    ? Math.min(1, input.fitScale as number)
+    : 1;
+  const dotsPerMm = input.dpi > 0 ? (input.dpi * fitScale) / FIDELITY_LAB_MM_PER_INCH : 0;
+  const printedQuietZoneMm = clean(input.quietZoneMm * fitScale);
+  const quietZoneDots = clean(printedQuietZoneMm * (input.dpi > 0 ? input.dpi / FIDELITY_LAB_MM_PER_INCH : 0));
+  if (!(moduleCount > 0) || !(input.widthMm > 0) || !(dotsPerMm > 0)) {
+    return {
+      moduleMm: 0,
+      moduleDots: 0,
+      quietZoneMm: printedQuietZoneMm,
+      quietZoneDots,
+      decodingRisk: 'unsafe',
+      recommendation: `The ${input.symbology} mark has no measurable module grid; check the value before printing it.`,
+    };
+  }
+  const moduleMm = clean((input.widthMm / moduleCount) * fitScale);
+  const moduleDots = clean(moduleMm * (input.dpi / FIDELITY_LAB_MM_PER_INCH));
+  const decodingRisk: FidelityLabDecodingRisk = moduleDots < FIDELITY_LAB_UNSAFE_MODULE_DOTS
+    ? 'unsafe'
+    : moduleDots < FIDELITY_LAB_MARGINAL_MODULE_DOTS ? 'marginal' : 'ok';
+  if (decodingRisk === 'ok') {
+    return { moduleMm, moduleDots, quietZoneMm: printedQuietZoneMm, quietZoneDots, decodingRisk };
+  }
+  // The smallest symbol width that puts FIDELITY_LAB_SAFE_MODULE_DOTS under every module,
+  // rounded up to 0.1 mm so the recommendation itself is never short.
+  const safeWidthMm = Math.ceil(((FIDELITY_LAB_SAFE_MODULE_DOTS * moduleCount * FIDELITY_LAB_MM_PER_INCH)
+    / (input.dpi * fitScale)) * 10) / 10;
+  const fitNote = fitScale < 1 ? ` with the page fitted to ${Math.round(fitScale * 100)}%` : '';
+  const recommendation = `${clean(moduleDots)} dots per module at ${clean(input.dpi)} dpi${fitNote}: `
+    + `print this ${input.symbology} at least ${clean(safeWidthMm)} mm wide instead of ${clean(input.widthMm)} mm `
+    + `so every module prints with at least ${FIDELITY_LAB_SAFE_MODULE_DOTS} dots. `
+    + 'The mark\'s configured size is left unchanged.';
+  return { moduleMm, moduleDots, quietZoneMm: printedQuietZoneMm, quietZoneDots, decodingRisk, recommendation };
+}
+
 /** What the printed page physically is, and what the pattern expects from it. */
 export interface FidelityLabDiagnostics {
   paperProfileId: string;
@@ -221,6 +339,8 @@ export interface FidelityLabDiagnostics {
   marks: FidelityLabMarkGeometry[];
   /** The barcode and QR as printed, with their measured module width and quiet zone. */
   codes: FidelityLabCodeGeometry[];
+  /** Every machine-readable mark measured in the printer's own dots, with its decoding risk. */
+  symbols: FidelityLabSymbolDiagnostic[];
 }
 
 export interface FidelityLabInput {
@@ -1088,6 +1208,28 @@ function diagnosticsOf(
     widthDots: geometry.media.widthDots,
     heightDots: geometry.media.heightDots,
   };
+  // The vector is measured once; this is the same measurement expressed in the
+  // dots the head will burn, which is the only version a scanner can see.
+  const symbols: FidelityLabSymbolDiagnostic[] = codes.map((code) => {
+    const risk = fidelitySymbolRisk({
+      id: code.id,
+      symbology: code.symbology,
+      widthMm: code.widthMm,
+      moduleCount: code.modules,
+      quietZoneMm: code.quietZoneMm,
+      dpi: geometry.dpi,
+      fitScale: geometry.fitScale,
+    });
+    return {
+      id: code.id,
+      symbology: code.symbology,
+      value: code.value,
+      widthMm: code.widthMm,
+      heightMm: code.heightMm,
+      moduleCount: code.modules,
+      ...risk,
+    };
+  });
   return {
     paperProfileId: profile.id ?? '',
     paperProfileCode: profile.code ?? '',
@@ -1119,6 +1261,7 @@ function diagnosticsOf(
     variants: specs.filter((spec) => spec.kind === 'variant').map((spec) => spec.text ?? ''),
     marks,
     codes,
+    symbols,
   };
 }
 

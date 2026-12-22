@@ -10,6 +10,7 @@ import { DraftNumberInput } from './DraftNumberInput.js';
 import { IconButton } from './editorPrimitives.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
+import { perfBegin, perfEnd } from '../model/perfTrace.js';
 
 /**
  * Figma/Canva-style contextual inspector beside the canvas: the selected
@@ -21,15 +22,18 @@ export function PropertiesPanel({ editor, t, measureSelection }: {
   /** Rendered boxes of the selected fields; align/distribute need it. */
   measureSelection?: () => FieldBox[];
 }) {
+  const __ppRenderStart = perfBegin('PropertiesPanel');
   const field = editor.selectedField;
   const multi = editor.selectedFieldIds.length > 1;
-  return (
+  const __ppTree = (
     <section className="pp-props" aria-label={t('page.paperProfiles.propertiesTitle')} aria-live="polite">
       {multi ? <SelectionProperties editor={editor} t={t} measureSelection={measureSelection} />
         : field ? <FieldProperties field={field} editor={editor} t={t} /> : <PaperProperties editor={editor} t={t} />}
       <p className="pp-props__hint">{t('page.paperProfiles.canvasShortcutsHint')}</p>
     </section>
   );
+  perfEnd('PropertiesPanel', __ppRenderStart);
+  return __ppTree;
 }
 
 const ALIGN_ACTIONS: { mode: AlignMode; label: string; path: string }[] = [

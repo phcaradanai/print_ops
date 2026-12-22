@@ -16,6 +16,10 @@ export function EditorDrawer({ editor, popups, t }: {
   const title = popups.drawer === 'fields'
     ? t('page.paperProfiles.dynamicFieldsEditor')
     : t('page.paperProfiles.appearanceEditor');
+  // Same per-card primitives as the inspector's card list: the drawer renders the
+  // same 250 memoised cards, so a selection change must not re-render them all.
+  const selectedFieldId = editor.state.selectedFieldId;
+  const selectedIds = new Set(editor.selectedFieldIds);
   return (
     <Drawer open onClose={popups.closeDrawer} title={title} closeLabel={t('common.cancel')}>
           {popups.drawer === 'fields' ? (
@@ -26,7 +30,8 @@ export function EditorDrawer({ editor, popups, t }: {
                   field={field}
                   editor={editor}
                   form={editor.form}
-                  selectedId={editor.state.selectedFieldId}
+                  selected={field.id === selectedFieldId}
+                  inSelection={selectedIds.has(field.id)}
                   t={t}
                 />
               ))}

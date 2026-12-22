@@ -1,17 +1,18 @@
-import { useRef, type RefObject, useState, useEffect } from 'react';
+import { useLayoutEffect, useRef, type RefObject, useState, useEffect } from 'react';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import type { PaperProfilePopups } from '../hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from '../hooks/useCanvasInteraction.js';
-import { CANVAS_ZOOM_STEP, useCanvasViewport, type CanvasViewportBounds } from '../hooks/useCanvasViewport.js';
+import { CANVAS_ZOOM_STEP, useCanvasViewport } from '../hooks/useCanvasViewport.js';
 import { actualSizePercent, CSS_PX_PER_MM, getDesignPaperGeometry } from '../model/geometry.js';
 import { displayValue, toPixels } from '../model/units.js';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection.js';
 import { CanvasToolbar, type CanvasOptions } from './CanvasToolbar.js';
-import { RULER_THICKNESS_PX, measureFieldBoxes, PaperCanvas, RulerSheet } from './PaperCanvas.js';
+import { RULER_THICKNESS_PX, measureFieldBoxes, measureSelectionBoundsMm, PaperCanvas, RulerSheet } from './PaperCanvas.js';
 import { PropertiesPanel } from './PropertiesPanel.js';
 import { IconButton } from './editorPrimitives.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
+import { perfBegin, perfEnd, perfEndCycle, perfSpan } from '../model/perfTrace.js';
 
 export function PreviewPanel({ editor, popups, interaction, options, setOptions, sheetRef, artwork, t }: {
   editor: PaperProfileEditor;
@@ -23,6 +24,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   artwork?: { objectUrl: string; fitMode: 'contain' | 'cover' | 'stretch' };
   t: Translate;
 }) {
+  const __ppRenderStart = perfBegin('PreviewPanel');
   const { form, ux } = editor;
   const geometry = getDesignPaperGeometry(form);
   const marquee = useMarqueeSelection(sheetRef, editor.selectedFieldIds, editor.setSelection);
@@ -60,22 +62,30 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
     heightMm: geometry.heightMm,
     viewportRef,
     sheetOffsetPx: options.rulers ? RULER_THICKNESS_PX : 0,
-    getSelectionBounds: () => selectionBoundsMm(
+    getSelectionBounds: () => measureSelectionBoundsMm(
       sheetRef.current,
       effectiveScaleRef.current,
       geometry,
       editor.selectedFieldIds,
     ),
+    // The expanded dialog mounts its own viewport on the same sheet; two window
+    // key listeners would both act on a single '+' / '0' / 'Shift+1' press.
+    enabled: !popups.fullPreviewOpen,
   });
   const effectiveScale = scale * viewport.zoom;
   effectiveScaleRef.current = effectiveScale;
+  // Profiling hook: React commits every mutation before layout effects run, so
+  // this closes the selection cycle after the last DOM write of the commit.
+  useLayoutEffect(() => {
+    perfEndCycle();
+  });
 
   // Not a PageLayout `detail` region: this canvas is the surface the operator
   // edits against (drag, nudge, select a field), so it is half of the primary
   // task rather than supporting evidence. Kept as a plain div — a page's only
   // complementary landmark is the scaffold's `detail` slot.
   // See docs/frontend/LAYOUT_COMPONENT_STANDARD.md.
-  return (
+  const __ppTree = (
     <div className="pp-preview-panel">
       <div className="pp-preview-panel__body">
         <div className="pp-preview-header">
@@ -158,8 +168,26 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
                     // plain click on a member of a group keeps the group, as in Figma.
                     if (event && (event.shiftKey || event.metaKey || event.ctrlKey)) return;
                     if (editor.selectedFieldIds.length > 1 && editor.selectedFieldIds.includes(id)) return;
-                    editor.selectField(id);
-                    document.getElementById(`paper-field-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    if (editor.state.selectedFieldId !== id || editor.selectedFieldIds.length !== 1) editor.selectField(id);
+                    // Reveal the field's inspector card only when it is actually out
+                    // of view, and only after React has committed the selection. The
+                    // unguarded smooth scrollIntoView forced a synchronous layout of
+                    // the whole 250-card inspector inside the pointer event, on every
+                    // click, even when the card was already visible.
+                    requestAnimationFrame(() => {
+                      const __ppRevealStart = perfBegin('scrollIntoView');
+                      const card = document.getElementById(`paper-field-${id}`);
+                      if (card) {
+                        const scroller = card.closest<HTMLElement>('.pp-form-scroll');
+                        const cardRect = card.getBoundingClientRect();
+                        const viewRect = scroller ? scroller.getBoundingClientRect() : null;
+                        const visible = viewRect !== null
+                          && cardRect.top >= viewRect.top
+                          && cardRect.bottom <= viewRect.bottom;
+                        if (!visible) card.scrollIntoView({ block: 'nearest' });
+                      }
+                      perfSpan('scrollIntoView', __ppRevealStart);
+                    });
                   }}
                   onFieldNudge={editor.nudgeField}
                   showVerticalGrid={options.verticalGrid} showHorizontalGrid={options.horizontalGrid}
@@ -223,29 +251,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
       )}
     </div>
   );
+  perfEnd('PreviewPanel', __ppRenderStart);
+  return __ppTree;
 }
 
-/**
- * Union of the selected fields' rendered boxes, in millimetres from the
- * sheet's top-left — the bounds `Shift+2` / "fit selection" frames. Rendered
- * boxes are measured at the effective scale, so the result is zoom-independent.
- */
-function selectionBoundsMm(
-  sheet: HTMLElement | null,
-  scale: number,
-  geometry: { marginLeftMm: number; marginTopMm: number },
-  ids: string[],
-): CanvasViewportBounds | null {
-  const boxes = measureFieldBoxes(sheet, scale, geometry, ids);
-  if (boxes.length === 0) return null;
-  const left = Math.min(...boxes.map((box) => box.left)) + geometry.marginLeftMm;
-  const top = Math.min(...boxes.map((box) => box.top)) + geometry.marginTopMm;
-  const right = Math.max(...boxes.map((box) => box.left + box.width)) + geometry.marginLeftMm;
-  const bottom = Math.max(...boxes.map((box) => box.top + box.height)) + geometry.marginTopMm;
-  return {
-    xMm: left,
-    yMm: top,
-    widthMm: Math.max(0.1, right - left),
-    heightMm: Math.max(0.1, bottom - top),
-  };
-}

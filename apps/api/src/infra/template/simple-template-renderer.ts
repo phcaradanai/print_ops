@@ -7,7 +7,7 @@ import type {
   RenderTransformOverrides,
 } from '@printerops/domain';
 import { paperProfileForCell } from '@printerops/domain';
-import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, hasFieldFormat, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, type LabelGeometry } from '@printerops/shared';
+import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, hasFieldFormat, labelSymbolHtml, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, type LabelGeometry } from '@printerops/shared';
 import { qrGeometry, renderBarcodeDataUri, renderZplQrGraphic } from './barcode-renderer.js';
 import { renderDatamaxDpl } from './datamax-dpl-renderer.js';
 
@@ -260,15 +260,15 @@ function zplBarcodeCommand(token: BarcodeToken, value: string, dpi: number): str
 }
 
 /**
- * Renders the `<img>` tag with an explicit CSS size in real millimeters, so
- * the barcode/QR prints (and previews) at the physical size the operator
- * configured on the paper-profile field — not at whatever arbitrary raster
- * pixel count bwip-js happened to produce. QR is square (width = height);
- * 1D barcodes use the configured bounding-box width. The SVG renderer marks
- * them as non-preserving in aspect ratio so the bars occupy that box instead
- * of being silently reduced to their natural-width inset. Human-readable text
- * is rendered as a separate line inside the same fixed barcode box, so it
- * cannot change the bar position or overflow the label edge.
+ * Where a barcode/QR token's symbol lands on the printed page: an `<img>` at
+ * the physical size the operator configured on the paper-profile field — never
+ * at whatever raster pixel count bwip-js happened to produce.
+ *
+ * The markup itself is composed by @printerops/shared's `labelSymbolHtml`,
+ * which is also what the paper-profile preview calls with the browser's own
+ * symbol: one composer for the paper and the preview, so a 34 mm barcode on the
+ * sheet is a 34 mm barcode on screen. The sizes below are the ones the token
+ * inherited from the bound paper profile (see `findBarcodeTokens`).
  */
 function imgTag(
   dataUri: string,
@@ -277,23 +277,17 @@ function imgTag(
   widthMm?: number,
   humanReadable?: string,
 ): string {
-  const heightMm = kind === 'qrcode' ? (sizeMm?.sizeMm ?? 20) : (sizeMm?.heightMm ?? 12);
-  const barcodeWidthMm = kind === 'barcode' ? widthMm : undefined;
-  const widthCss = kind === 'qrcode' ? `${heightMm}mm` : barcodeWidthMm != null ? `${barcodeWidthMm}mm` : 'auto';
-  const showHri = kind === 'barcode' && humanReadable != null;
-  const hriHeightMm = showHri ? Math.min(2, Math.max(1.6, heightMm * 0.25)) : 0;
-  const barsHeightMm = showHri ? Math.max(1, heightMm - hriHeightMm) : heightMm;
-  const fitCss = kind === 'barcode' && barcodeWidthMm != null ? ';object-fit:fill;image-rendering:crisp-edges' : '';
-  const image = `<img src="${dataUri}" alt="${kind}" style="display:block;height:${barsHeightMm}mm;width:${widthCss};max-width:none${fitCss}" />`;
-  if (!showHri) {
-    if (kind !== 'qrcode') return image;
-    // Four-module quiet zone lives outside the requested symbol. Putting it
-    // inside the 20mm image box would recreate the measured undersize defect.
-    const quietZoneMm = sizeMm?.quietZoneMm ?? 0;
-    return `<span style="display:inline-block;padding:${quietZoneMm}mm;background:#fff;line-height:0">${image}</span>`;
-  }
-  const hri = `<span style="display:block;width:100%;height:${hriHeightMm}mm;line-height:${hriHeightMm}mm;font-family:Arial,sans-serif;font-size:1.5mm;font-weight:400;text-align:center;white-space:nowrap;overflow:hidden;color:#000">${escapeHtml(humanReadable)}</span>`;
-  return `<span style="display:inline-flex;flex-direction:column;align-items:center;justify-content:flex-start;width:${widthCss};height:${heightMm}mm;max-width:none;overflow:hidden;line-height:0;vertical-align:top">${image}${hri}</span>`;
+  return labelSymbolHtml(dataUri, kind, {
+    // QR is square: one side length, taken from the configured symbol size.
+    heightMm: kind === 'qrcode' ? (sizeMm?.sizeMm ?? 20) : (sizeMm?.heightMm ?? 12),
+    ...(kind === 'barcode' && widthMm != null ? { widthMm } : {}),
+    // Four-module quiet zone lives outside the requested symbol; putting it
+    // inside the image box would recreate the measured undersize defect.
+    ...(sizeMm?.quietZoneMm !== undefined ? { quietZoneMm: sizeMm.quietZoneMm } : {}),
+    // The human-readable line lives inside the same fixed barcode box, so it
+    // cannot change the bar position or overflow the label edge.
+    ...(humanReadable != null ? { humanReadable } : {}),
+  });
 }
 
 export class SimpleTemplateRenderer implements TemplateRendererPort {

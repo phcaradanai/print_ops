@@ -19,11 +19,12 @@
  *      single-column profile, or one column cell for a multi-column profile
  *      (every cell prints the same content, at the cell origin).
  *   4. **Transform** mirrors (`flipHorizontal`, `flipVertical`) and then rotates
- *      (`rotation`) the whole print page about *the page centre*. A half turn or
- *      a mirror keeps the page's bounding box; a quarter turn swaps it, which
- *      cannot fit a non-square sheet, so the page is then scaled down uniformly
- *      (`fitScale`) and centred — the only lossless placement. Nothing is ever
- *      clipped and no axis is ever scaled on its own.
+ *      (`rotation`) the media frame about *the media's own centre*, and places
+ *      that centre on the print page's centre. A half turn or a mirror keeps the
+ *      frame's bounding box; a quarter turn swaps it, which cannot fit a
+ *      non-square sheet, so the frame is then scaled down uniformly
+ *      (`fitScale`) about the same centre — the only lossless placement.
+ *      Nothing is ever clipped and no axis is ever scaled on its own.
  *   5. **Calibration** is an integer printer-dot offset applied last, after all
  *      of the above. It corrects where this printer puts the sheet; it never
  *      moves a design element and is stored apart from the profile geometry.
@@ -507,9 +508,15 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
 /**
  * Build the design-millimetres → output-millimetres matrix.
  *
- * Order, fixed here and nowhere else: mirror about the page centre, rotate
- * about the page centre, scale about the page centre, centre the result on the
- * page, then add the calibration offset.
+ * Order, fixed here and nowhere else: mirror about the media centre, rotate
+ * about the media centre, scale about the media centre, place that centre on
+ * the print page's centre, then add the calibration offset.
+ *
+ * This is the composition `wrapInLabelPage` writes as CSS: the content layer is
+ * the media frame, centred on the page, carrying
+ * `translate(calibration) rotate(rotation) scaleX(...) scaleY(...)` about its
+ * own centre. Changing one without the other is the bug
+ * `label-composition-alignment.test.ts` exists to catch.
  */
 function designToOutputMatrix(
   mediaWidthMm: number,
@@ -523,8 +530,9 @@ function designToOutputMatrix(
 ): LabelMatrix {
   const cx = mediaWidthMm / 2;
   const cy = mediaHeightMm / 2;
-  // The turned page is re-centred on its own page, which is what lets a quarter
-  // turn print at 100% under `rotate-media`.
+  // The media frame's centre lands on the page centre: under `rotate-media` that
+  // re-centres a quarter-turned frame on its own page, which is what lets the
+  // turn print at 100% instead of clipping.
   const targetX = pageWidthMm / 2;
   const targetY = pageHeightMm / 2;
   const radians = (transform.rotation * Math.PI) / 180;
@@ -657,18 +665,31 @@ export function summarizeLabelOutput(geometry: LabelGeometry): LabelOutputSummar
 }
 
 /**
- * Wrap already-positioned page content in the media-sized print page and put
- * the profile transform on it, exactly once.
+ * Wrap already-positioned content in the print page and put the profile
+ * transform on it, exactly once.
  *
  * This is the only place a print page is composed, so a caller cannot invent its
- * own frame. The previous implementation sized the frame to the *rotated
- * bounding box* (75 x 100 mm for a quarter turn on a 100 x 75 mm label) while the
- * printer's page stayed 100 x 75 mm: the content was clipped at one edge and
- * shifted, which is what made a designed label print somewhere else.
+ * own frame. Two frames meet here and must not be confused:
  *
- * `innerHtml` must be authored in page millimetres with a top-left origin (the
- * page, not the transformed frame), e.g. a field layer whose elements already
- * carry `left/top` in mm.
+ *  - the **print page** is `geometry.page`: the sheet the printer receives.
+ *    Under `rotate-media` a quarter turn swaps it (75 x 100 mm for a 100 x 75 mm
+ *    label); for every other policy it is the media.
+ *  - the **content frame** is the media (`geometry.media`), because fields and
+ *    fidelity marks are authored in media/design millimetres — the only frame
+ *    whose shape does not depend on the output policy.
+ *
+ * The layer is the content frame, centred on the print page, and carries
+ * `translate(calibration) rotate(rotation) scaleX(...) scaleY(...)` about its
+ * own centre — exactly the composition `designToOutputMatrix` describes.
+ * Sizing that layer from the page instead rotates the content about the *page*
+ * centre: under a `rotate-media` quarter turn the page is the swapped sheet, so
+ * the content would turn about a point (page - media) / 2 away from its own
+ * centre, shift by the same amount and print partly off the page. That is the
+ * 12.5 mm disagreement a measured Chromium raster used to show between the
+ * painted marks and `designToOutputPoint`.
+ *
+ * `innerHtml` must be authored in media millimetres with a top-left origin, e.g.
+ * a field layer whose elements already carry `left/top` in mm.
  */
 export function wrapInLabelPage(
   innerHtml: string,
@@ -676,6 +697,11 @@ export function wrapInLabelPage(
   options: { className?: string; fontFamilyCss?: string; dataAttributes?: Record<string, string> } = {},
 ): string {
   const { widthMm, heightMm } = geometry.page;
+  // The transform acts on the media frame, so that frame — not the page — is the
+  // layer. When the policy keeps the page equal to the media (every case but a
+  // `rotate-media` quarter turn) the two are identical.
+  const contentWidthMm = geometry.media.widthMm;
+  const contentHeightMm = geometry.media.heightMm;
   const transform = labelTransformCss(geometry);
   const layerTransform = transform === 'none'
     ? ''
@@ -690,8 +716,8 @@ export function wrapInLabelPage(
     + (options.fontFamilyCss ? `font-family:${escapeAttribute(options.fontFamilyCss)};` : '')
     + '">'
     + `<div data-printops-label-layer="true" style="position:absolute;left:50%;top:50%;`
-    + `width:${cssLength(widthMm)};height:${cssLength(heightMm)};`
-    + `margin-left:${cssLength(-widthMm / 2)};margin-top:${cssLength(-heightMm / 2)}`
+    + `width:${cssLength(contentWidthMm)};height:${cssLength(contentHeightMm)};`
+    + `margin-left:${cssLength(-contentWidthMm / 2)};margin-top:${cssLength(-contentHeightMm / 2)}`
     + `${layerTransform};">${innerHtml}</div>`
     + '</div>';
 }

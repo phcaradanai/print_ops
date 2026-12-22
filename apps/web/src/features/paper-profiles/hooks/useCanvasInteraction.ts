@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { perfBeginCycle } from '../model/perfTrace.js';
 import { clampGroupDelta, getDesignPaperGeometry, mapPrintablePointToVisual, mapVisualPointToPrintable, nudgePrintablePoint } from '../model/geometry.js';
 import { resizeFieldPatch } from '../model/fieldGeometry.js';
 import type { DynamicField } from '../model/types.js';
@@ -134,6 +135,7 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
     sheet: HTMLDivElement | null,
     scale: number,
   ) => {
+    perfBeginCycle();
     event.currentTarget.focus();
     event.preventDefault();
     // Shift/Cmd/Ctrl-click edits the selection, like Figma; it does not drag.
