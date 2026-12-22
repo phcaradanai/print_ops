@@ -216,11 +216,11 @@ describe('profile rotation on the raster path', () => {
     expect(geometry.ok && geometry.page.rotationDeg).toBe(270);
   });
 
-  it('lays a turned design out on the turned page, then turns the bitmap back', async () => {
-    // Media 50x25 mm at 203 dpi; the design is turned 90 degrees, so it must be
-    // laid out on a 25x50 mm page and the finished 8x2 raster must come back as
-    // 2x8 — the media orientation. Laying out at media size first swapped the
-    // encoded label dimensions and the printer fed extra labels.
+  it('carries the profile rotation on the composed page, never on the bitmap', async () => {
+    // Media 50x25 mm at 203 dpi. A quarter turn cannot fit that sheet, so the
+    // composed page keeps the media size and fits the turned content inside it.
+    // Turning the finished bitmap instead swapped its dimensions and made the
+    // printer feed extra labels.
     let html = '';
     const { run } = fakeRunner({ onChromium: (document) => { html = document; } });
     const renderer = createNativeFallbackRenderer({ run });
@@ -231,10 +231,15 @@ describe('profile rotation on the raster path', () => {
       page: { ...PAGE, rotationDeg: 90 },
     });
 
-    expect(html).toContain('size:25mm 50mm');
+    // The page is the media, and its single content layer carries the turn.
+    expect(html).toContain('@page{size:50mm 25mm;margin:0}');
+    expect(html).toContain('data-printops-label-page="true"');
+    expect(html).toContain('width:50mm;height:25mm');
+    expect(html).toContain('transform:rotate(90deg) scaleX(0.5) scaleY(0.5)');
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.image).toMatchObject({ widthDots: 2, heightDots: 8 });
+    // The raster keeps the media orientation (8 x 2), so nothing overruns the label.
+    expect(result.image).toMatchObject({ widthDots: 8, heightDots: 2 });
   });
 
   it('stacks the pages of a document onto one media-sized label', () => {
@@ -622,11 +627,13 @@ describe('createNativeFallbackRenderer', () => {
       page: PAGE,
     });
 
-    expect(html).toContain('<pre>');
+    expect(html).toContain('<pre style=');
     expect(html).toContain('Ward &lt;b&gt;7&lt;/b&gt; &amp; bed &quot;3&quot;');
     expect(html).not.toContain('<b>7</b>');
     expect(html).toContain('PrintOps Label Sans');
     expect(html).toContain('@page{size:50mm 25mm;margin:0}');
+    // Text is composed into the same media-sized page as an HTML job.
+    expect(html).toContain('data-printops-label-page="true"');
     // Text documents are CSP-protected too.
     expect(html).toContain(SCRIPT_BLOCKED_CSP);
   });

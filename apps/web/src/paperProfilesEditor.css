@@ -665,3 +665,33 @@
 
 /* Figma-style marquee: drag on empty canvas space to select fields. */
 .paper-profiles-page .pp-marquee { border: 1px solid var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); pointer-events: none; z-index: 20; }
+
+/* The Studio shell fills the editor page. It needs a definite height: without one,
+   its 100% resolves to content height, the page scrolls, and the sheet slides under
+   the sticky page header. */
+.paper-profiles-page .ops-page__body:has(> .studio-shell) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.paper-profiles-page .studio-shell {
+  height: calc(100dvh - 17rem);
+  min-height: 20rem;
+}
+
+
+/* The editor page scrolls as one document; a sticky header then covers whatever
+   Playwright (or an operator) scrolls into view inside the Studio inspector. */
+.paper-profiles-page .ops-page__header {
+  position: static;
+}
+
+
+/* The Studio editor is a fixed-height workspace; the sticky editor header made the
+   inspector's top row sit underneath it after a scroll, so the header keeps its
+   position in normal flow instead. */
+.paper-profiles-page .pp-page-header--editor {
+  position: relative;
+  top: auto;
+}
+

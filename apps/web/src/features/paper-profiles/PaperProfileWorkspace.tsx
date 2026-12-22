@@ -17,6 +17,10 @@ import { usePaperProfilePopups } from './hooks/usePaperProfilePopups.js';
 import { PaperProfileIcon } from './components/PaperProfileIcon.js';
 import { UnsavedChangesDialog } from './components/UnsavedChangesDialog.js';
 import type { PaperProfile } from './model/types.js';
+import { PrintPreview } from './components/PrintPreview.js';
+import { StudioLayersPanel } from './components/StudioLayersPanel.js';
+import { StudioShell, type StudioMode } from './components/StudioShell.js';
+import { resolveFormGeometry } from './model/labelGeometry.js';
 import { PageLayout } from '../../components/PageLayout.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { Button, Inline } from '../../components/ui/index.js';
@@ -35,6 +39,12 @@ export default function PaperProfileWorkspace() {
   const { t } = useLocale();
   const editor = usePaperProfileEditor();
   const [stage, setStage] = useState<'library' | 'editor'>('library');
+  // Design and Print Preview are two views of one document: the preview renders
+  // the exact HTML an HTML transport receives, not a lookalike.
+  const [mode, setMode] = useState<StudioMode>('design');
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [discardPromptOpen, setDiscardPromptOpen] = useState(false);
   const popups = usePaperProfilePopups(editor.state.editingProfileId);
   const interaction = useCanvasInteraction(editor);
@@ -198,13 +208,51 @@ export default function PaperProfileWorkspace() {
         // and both are primary work, so this stays in `children` rather than
         // moving the canvas into PageLayout's `detail` slot.
         // See docs/frontend/LAYOUT_COMPONENT_STANDARD.md.
-        <div className="pp-main-layout">
-          <ProfileFormPanel editor={editor} persistence={persistence} popups={popups} t={t}
-            onNotice={showNotice} onSaved={finishSave} onCancel={returnToLibrary} profiles={persistence.profiles} />
-          <PreviewPanel editor={editor} popups={popups} interaction={interaction}
-            options={canvasOptions} setOptions={setCanvasOptions} sheetRef={mainSheetRef}
-            artwork={importDesign.currentArtwork} t={t} />
-        </div>
+        <StudioShell
+          mode={mode}
+          onModeChange={setMode}
+          railCollapsed={railCollapsed}
+          inspectorCollapsed={inspectorCollapsed}
+          onToggleRail={() => setRailCollapsed((value) => !value)}
+          onToggleInspector={() => setInspectorCollapsed((value) => !value)}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={() => setIsFullscreen((value) => !value)}
+          title={
+            <Inline gap="sm" align="center">
+              <span className="pp-studio-title">{editor.form.name || t('page.paperProfiles.newProfile')}</span>
+              <span className="pp-studio-subtitle">
+                {editor.form.widthMm} × {editor.form.heightMm} mm · {editor.form.dpi} DPI
+              </span>
+            </Inline>
+          }
+          layers={
+            <StudioLayersPanel
+              layers={editor.ux.dynamicFields.map((field) => ({
+                id: field.id,
+                name: field.label || field.key || field.id,
+                type: field.type,
+                selected: editor.state.selectedFieldId === field.id,
+                ...(field.locked ? { locked: true } : {}),
+              }))}
+              onSelect={(id) => editor.selectField(id)}
+              onToggleLocked={(id) => editor.toggleLock(id)}
+              emptyLabel={t('studio.layers.empty' as never)}
+            />
+          }
+          canvas={mode === 'design' ? (
+            <PreviewPanel editor={editor} popups={popups} interaction={interaction}
+              options={canvasOptions} setOptions={setCanvasOptions} sheetRef={mainSheetRef}
+              artwork={importDesign.currentArtwork} t={t} />
+          ) : (
+            <PrintPreview form={editor.form} fields={editor.ux.dynamicFields}
+              values={sampleValues(editor.ux.dynamicFields)} />
+          )}
+          inspector={
+            <ProfileFormPanel editor={editor} persistence={persistence} popups={popups} t={t}
+              onNotice={showNotice} onSaved={finishSave} onCancel={returnToLibrary} profiles={persistence.profiles} />
+          }
+          status={statusFor(editor, t)}
+        />
       )}
       {popups.fullPreviewOpen && (
         <FullPreviewDialog editor={editor} popups={popups} interaction={interaction}
@@ -222,6 +270,36 @@ export default function PaperProfileWorkspace() {
         onContinue={() => setDiscardPromptOpen(false)} onDiscard={discardAndReturn} t={t} />
     </PageLayout>
   );
+}
+
+
+/** Sample values so the print preview shows content rather than placeholders. */
+function sampleValues(fields: { key: string; defaultValue: string; label: string; id: string }[]): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const field of fields) {
+    const key = field.key.trim();
+    if (!key) continue;
+    values[key] = field.defaultValue || field.label || key;
+  }
+  return values;
+}
+
+/** The physical facts the status bar states, resolved through the shared model. */
+function statusFor(
+  editor: ReturnType<typeof usePaperProfileEditor>,
+  t: (key: never) => string,
+) {
+  const geometry = resolveFormGeometry(editor.form);
+  const selected = editor.state.selectedFieldId;
+  return {
+    sizeLabel: `${Number(geometry.output.widthMm.toFixed(1))} × ${Number(geometry.output.heightMm.toFixed(1))} mm`,
+    dpiLabel: `${geometry.dpi} DPI · ${geometry.output.widthDots} × ${geometry.output.heightDots}`,
+    zoomLabel: '100%',
+    selectionLabel: selected
+      ? t('studio.status.selectionOne' as never)
+      : t('studio.status.selectionNone' as never),
+    warnings: geometry.issues.map((issue) => t(issue.messageKey as never)),
+  };
 }
 
 export { CanvasToolbar };

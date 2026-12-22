@@ -51,12 +51,17 @@ describe('HTML rendering transforms', () => {
     const preview = await renderer.renderPreview(makeTemplate(), payload, paper);
 
     for (const output of [print.renderedPrintPayload, preview.renderedPreview]) {
-      expect(output).toContain('data-printops-transform-frame="true"');
-      expect(output).toContain('transform:rotate(90deg) scaleX(-1) scaleY(1)');
+      // The page is the media (100 x 50 mm) and the quarter turn lives on its
+      // single content layer. It used to be framed at the rotated bounding box
+      // (50 x 100 mm), which is what shifted and clipped the printed label.
+      expect(output).toContain('data-printops-label-page="true"');
+      expect(output).toContain('width:100mm;height:50mm;');
+      expect(output).toContain('data-printops-label-layer="true"');
+      // A quarter turn cannot fit a 100 x 50 sheet, so the page is fitted at 50%
+      // instead of being cropped; the mirror keeps its sign.
+      expect(output).toContain('transform:rotate(90deg) scaleX(-0.5) scaleY(0.5)');
       expect(output).toContain('Sample label');
       expect(output).toContain('data:image/svg+xml;base64,');
-      expect(output).toContain('data:image/svg+xml;base64,');
-      expect(output).toContain('width:50mm;height:100mm;overflow:hidden');
     }
   });
 
@@ -66,12 +71,13 @@ describe('HTML rendering transforms', () => {
     const options = { rotate: 270, flipHorizontal: false, flipVertical: true };
     const result = await renderer.renderPreview(makeTemplate(), { label: 'Override', code: 'JOB-1' }, paper, options);
 
-    expect(result.renderedPrintPayload).toContain('transform:rotate(270deg) scaleX(1) scaleY(-1)');
-    expect(result.renderedPreview).toContain('transform:rotate(270deg) scaleX(1) scaleY(-1)');
+    expect(result.renderedPrintPayload).toContain('transform:rotate(270deg) scaleX(0.5) scaleY(-0.5)');
+    expect(result.renderedPreview).toContain('transform:rotate(270deg) scaleX(0.5) scaleY(-0.5)');
     expect(result.renderedPrintPayload).not.toContain('rotate(15deg)');
     expect(result.renderedPreview).not.toContain('rotate(15deg)');
-    expect(result.renderedPrintPayload).toContain('width:50mm;height:100mm;overflow:hidden');
-    expect(result.renderedPreview).toContain('width:50mm;height:100mm;overflow:hidden');
+    // The physical page never changes because a job overrides the transform.
+    expect(result.renderedPrintPayload).toContain('width:100mm;height:50mm;');
+    expect(result.renderedPreview).toContain('width:100mm;height:50mm;');
   });
 
   it('previews one cell of a multi-column profile, the size each job prints', async () => {

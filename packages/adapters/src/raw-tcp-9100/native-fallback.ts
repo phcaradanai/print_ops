@@ -80,7 +80,10 @@ import {
   getOrientedPaperGeometry,
   PRINT_FONT_FAMILY,
   PRINT_LINE_HEIGHT,
+  resolveLabelGeometry,
   withPrintFontFace,
+  wrapInLabelPage,
+  type LabelGeometry,
 } from '@printerops/shared';
 import { captureCupsCommand } from '../cups/cups-command.js';
 import type { RawPrinterLanguage } from './raw-printer-status.js';
@@ -186,11 +189,14 @@ export interface NativePageGeometry {
   /** True when the stored profile dimensions were swapped to reach `orientation`. */
   rotated: boolean;
   /**
-   * Quarter turns the design is printed with (`profile.rotation`). The CUPS and
-   * Windows HTML paths apply it to the document; the raster path turns the
-   * finished bitmap so the label matches the preview.
+   * Quarter turns the design is printed with (`profile.rotation`), applied to the
+   * composed page exactly as the HTML/CUPS paths do.
    */
   rotationDeg?: 0 | 90 | 180 | 270;
+  /** Mirror the page horizontally (`profile.flipHorizontal`). */
+  flipHorizontal?: boolean;
+  /** Mirror the page vertically (`profile.flipVertical`). */
+  flipVertical?: boolean;
   /** Device resolution the bitmap is rendered at. */
   dpi: number;
   /** Die-cut gap between labels, when the profile records it. */
@@ -235,6 +241,8 @@ export interface NativeRasterInput {
   /** Raw document bytes (HTML text, plain text or a PDF). */
   bytes: Buffer;
   page: NativePageGeometry;
+  /** Printer calibration in dots, applied last by the page composition. */
+  calibration?: { xOffsetDots: number; yOffsetDots: number } | undefined;
 }
 
 export type NativeRasterResult =
@@ -347,28 +355,30 @@ export function createNativeFallbackRenderer(
         let chromiumOutcome: NativeCommandOutcome | undefined;
 
         const htmlPath = join(workDir, 'page.html');
-        // A 90/270 degree design is laid out on the turned page and turned back
-        // into media orientation afterwards. Laying it out at media size and then
-        // turning the bitmap swapped its dimensions (800x600 became 600x800), so
-        // the taller image ran over the end of the label and the printer fed extra
-        // labels — three sheets for a two-page document. Layout turned, then turn
-        // the finished bitmap back to the media.
         const rotation = input.page.rotationDeg ?? 0;
-        const renderPage: NativePageGeometry = rotation === 90 || rotation === 270
-          ? {
-              ...input.page,
-              widthMm: input.page.heightMm,
-              heightMm: input.page.widthMm,
-              printableWidthMm: input.page.printableHeightMm,
-              printableHeightMm: input.page.printableWidthMm,
-              widthDots: input.page.heightDots,
-              heightDots: input.page.widthDots,
-            }
-          : input.page;
+        // The page composition (media-sized page + rotation/flip about its centre)
+        // is the shared label model's job: a finished bitmap is never rotated here
+        // for document sources, because that swapped its dimensions and made the
+        // printer feed extra labels.
+        const labelGeometry = resolveLabelGeometry({
+          widthMm: input.page.widthMm,
+          heightMm: input.page.heightMm,
+          dpi: input.page.dpi,
+          orientation: input.page.orientation,
+          marginTopMm: input.page.marginTopMm,
+          marginRightMm: input.page.marginRightMm,
+          marginBottomMm: input.page.marginBottomMm,
+          marginLeftMm: input.page.marginLeftMm,
+          gapMm: input.page.gapMm,
+          rotation,
+          ...(input.page.flipHorizontal !== undefined ? { flipHorizontal: input.page.flipHorizontal } : {}),
+          ...(input.page.flipVertical !== undefined ? { flipVertical: input.page.flipVertical } : {}),
+          ...(input.calibration ? { calibration: input.calibration } : {}),
+        });
         const writeDocument = async (scale: number): Promise<void> => {
           const html = sourceKind === 'html'
-            ? htmlDocumentForContent(input.bytes.toString('utf8'), renderPage, scale)
-            : htmlDocumentForText(input.bytes.toString('utf8'), renderPage, scale);
+            ? htmlDocumentForContent(input.bytes.toString('utf8'), labelGeometry)
+            : htmlDocumentForText(input.bytes.toString('utf8'), labelGeometry, scale);
           await writeFile(htmlPath, html, 'utf8');
         };
         const printDocument = async (): Promise<NativeCommandOutcome> => {
@@ -481,7 +491,9 @@ export function createNativeFallbackRenderer(
               };
             }
             try {
-              images.push(rotatePbm(parsePbm(pbmBytes), rotation));
+              // Only a PDF is turned here: an HTML/text document already
+              // carries the transform on its composed page.
+              images.push(rotatePbm(parsePbm(pbmBytes), sourceKind === 'pdf' ? rotation : 0));
             } catch (error) {
               return {
                 ok: false,
@@ -988,8 +1000,21 @@ function pageStyleSheet(page: NativePageGeometry, scale = 1): string {
 }
 
 /** HTML content (already laid out at paper size) plus the print page rules. */
-function htmlDocumentForContent(html: string, page: NativePageGeometry, scale = 1): string {
-  return withScriptBlockedMeta(withPrintFontFace(`${html}${pageStyleSheet(page, scale)}`));
+function htmlDocumentForContent(html: string, geometry: LabelGeometry, scale = 1): string {
+  // A payload that is already a composed label page only needs the page rule;
+  // applying the transform again would turn the design twice.
+  if (html.includes('data-printops-label-page')) {
+    return withScriptBlockedMeta(withPrintFontFace(`${html}${pageRule(geometry)}`));
+  }
+  return withScriptBlockedMeta(withPrintFontFace(
+    wrapInLabelPage(html, geometry, { className: 'printops-raster-page' }) + pageRule(geometry),
+  ));
+}
+
+/** The `@page` rule that makes Chromium emit one media-sized PDF page. */
+function pageRule(geometry: LabelGeometry): string {
+  return `<style>@page{size:${cssMm(geometry.media.widthMm)}mm ${cssMm(geometry.media.heightMm)}mm;margin:0}`
+    + 'html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}</style>';
 }
 
 /**
@@ -997,21 +1022,21 @@ function htmlDocumentForContent(html: string, page: NativePageGeometry, scale = 
  * embedded PrintOps font (Thai included) and inset by the paper margins so the
  * text stays inside the printable area.
  */
-function htmlDocumentForText(text: string, page: NativePageGeometry, scale = 1): string {
+function htmlDocumentForText(text: string, geometry: LabelGeometry): string {
   const margin = [
-    cssMm(page.marginTopMm),
-    cssMm(page.marginRightMm),
-    cssMm(page.marginBottomMm),
-    cssMm(page.marginLeftMm),
-  ].map((value) => `${value}mm`).join(' ');
-  const style = '<style>@page{size:' + cssMm(page.widthMm) + 'mm ' + cssMm(page.heightMm) + 'mm;margin:0}' +
-    'html,body{margin:0;padding:0;background:#fff}' +
-    `pre{margin:${margin};font-family:${PRINT_FONT_FAMILY};font-size:10pt;line-height:${PRINT_LINE_HEIGHT};` +
-    'white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden}' +
-    (scale < 1 ? `body{zoom:${scale}}` : '') +
-    '</style>';
-  // Keep the font `<style>` hoisted in front of our own rules.
-  return withScriptBlockedMeta(withPrintFontFace(`${style}<pre>${escapeHtml(text)}</pre>`));
+    geometry.margins.topMm,
+    geometry.margins.rightMm,
+    geometry.margins.bottomMm,
+    geometry.margins.leftMm,
+  ].map((value) => cssMm(value)).join(' ');
+  // Plain text fills the printable area of the media, then the page composition
+  // applies the profile's rotation/flip exactly like an HTML job.
+  const pre = `<pre style="margin:${margin};font-family:${PRINT_FONT_FAMILY};font-size:10pt;`
+    + `line-height:${PRINT_LINE_HEIGHT};white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden">`
+    + `${escapeHtml(text)}</pre>`;
+  return withScriptBlockedMeta(withPrintFontFace(
+    wrapInLabelPage(pre, geometry, { className: 'printops-raster-page' }) + pageRule(geometry),
+  ));
 }
 
 /**

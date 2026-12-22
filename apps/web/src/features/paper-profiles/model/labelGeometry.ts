@@ -1,0 +1,124 @@
+/**
+ * The paper form → the shared label model.
+ *
+ * The editor, its print preview and every print transport resolve their numbers
+ * through `resolveLabelGeometry` in @printerops/shared, so the canvas cannot
+ * disagree with the paper. This module is only the adapter between the form the
+ * editor holds and that model — it never does geometry of its own.
+ */
+
+import {
+  renderLabelDocumentHtml,
+  resolveLabelGeometry,
+  summarizeLabelOutput,
+  type LabelCalibrationDots,
+  type LabelDesignProfile,
+  type LabelGeometry,
+  type LabelOutputSummary,
+} from '@printerops/shared';
+import type { DynamicField, PaperForm, PaperProfile } from './types.js';
+
+export interface PaperGeometrySource {
+  widthMm: number;
+  heightMm: number;
+  marginTopMm: number;
+  marginRightMm: number;
+  marginBottomMm: number;
+  marginLeftMm: number;
+  dpi: number;
+  orientation: PaperForm['orientation'];
+  gapMm?: number;
+  rotation?: number;
+  flipHorizontal?: boolean;
+  flipVertical?: boolean;
+  layout?: PaperForm['layout'];
+}
+
+export interface ResolvePaperGeometryOptions {
+  /** Printer calibration in dots; stored per printer × profile × dpi. */
+  calibration?: Partial<LabelCalibrationDots> | undefined;
+  /** Per-job transform preview (what a reprocessed job would print). */
+  transform?: { rotation?: number; flipHorizontal?: boolean; flipVertical?: boolean } | undefined;
+}
+
+/**
+ * The geometry of one printed label.
+ *
+ * A multi-column profile prints one cell per job, so `design` is that cell and
+ * the page is its size; a single-column profile's page is the media. Both cases
+ * come out of the same resolver, which is why the preview can be trusted.
+ */
+export function resolveFormGeometry(
+  form: PaperGeometrySource,
+  options: ResolvePaperGeometryOptions = {},
+): LabelGeometry {
+  const columns = Math.max(1, Math.round(form.layout?.columns ?? 1));
+  const cellOnly = columns > 1;
+  return resolveLabelGeometry({
+    widthMm: cellOnly ? form.layout?.cellWidthMm ?? form.widthMm : form.widthMm,
+    heightMm: cellOnly ? form.layout?.cellHeightMm ?? form.heightMm : form.heightMm,
+    dpi: form.dpi,
+    orientation: form.orientation,
+    marginTopMm: cellOnly ? 0 : form.marginTopMm,
+    marginRightMm: cellOnly ? 0 : form.marginRightMm,
+    marginBottomMm: cellOnly ? 0 : form.marginBottomMm,
+    marginLeftMm: cellOnly ? 0 : form.marginLeftMm,
+    ...(form.gapMm !== undefined ? { gapMm: form.gapMm } : {}),
+    rotation: options.transform?.rotation ?? form.rotation ?? 0,
+    flipHorizontal: options.transform?.flipHorizontal ?? Boolean(form.flipHorizontal),
+    flipVertical: options.transform?.flipVertical ?? Boolean(form.flipVertical),
+    ...(options.calibration ? { calibration: options.calibration } : {}),
+  });
+}
+
+/** Same resolver, for a saved profile (its fields included). */
+export function resolveProfileGeometry(
+  profile: PaperProfile,
+  options: ResolvePaperGeometryOptions = {},
+): LabelGeometry {
+  return resolveFormGeometry(profile, options);
+}
+
+/** The profile shape the shared page renderer needs. */
+export function profileForRendering(form: PaperForm, fields: DynamicField[]): LabelDesignProfile {
+  return {
+    ...form,
+    // A multi-column reduction happens inside the renderer; passing the layout
+    // keeps that decision in one place.
+    fields: fields as unknown as LabelDesignProfile['fields'],
+  };
+}
+
+export interface PrintPreviewModel {
+  geometry: LabelGeometry;
+  summary: LabelOutputSummary;
+  /** The exact document the printer receives — the preview renders this verbatim. */
+  html: string;
+  issues: LabelGeometry['issues'];
+}
+
+/**
+ * Build the print preview from the *production* renderer.
+ *
+ * The HTML here is byte-identical to what an HTML transport (CUPS, the Windows
+ * spooler, or Chromium rasterising for raw 9100) is handed, so the preview cannot
+ * be a decorative lookalike.
+ */
+export function buildPrintPreview(
+  form: PaperForm,
+  fields: DynamicField[],
+  options: ResolvePaperGeometryOptions & { values?: Record<string, unknown> } = {},
+): PrintPreviewModel {
+  const profile = profileForRendering(form, fields);
+  const geometry = resolveFormGeometry(form, options);
+  return {
+    geometry,
+    summary: summarizeLabelOutput(geometry),
+    html: renderLabelDocumentHtml(profile, {
+      ...(options.values ? { values: options.values } : {}),
+      ...(options.calibration ? { calibration: options.calibration } : {}),
+      ...(options.transform ? { transform: options.transform } : {}),
+    }),
+    issues: geometry.issues,
+  };
+}

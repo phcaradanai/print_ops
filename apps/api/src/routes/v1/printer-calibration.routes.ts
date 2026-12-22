@@ -11,6 +11,7 @@ import { resolvePaperProfileGeometry, snapshotPaperProfileGeometry } from '@prin
 import { actor, requirePermission } from './permission-guard.js';
 import type { CreatePrintJobService } from '../../services/create-print-job.service.js';
 import type { ExecuteJobService } from '../../services/execute-job.service.js';
+import { buildCalibrationSheet, calibrationSheetDiagnostics } from '../../services/calibration-sheet.service.js';
 
 type RouteDeps = {
   calibrations: PrinterPaperCalibrationRepositoryPort;
@@ -53,30 +54,6 @@ async function resolvePaper(
 ): Promise<PaperProfile | undefined> {
   const id = requiredId(body['paperProfileId'], 'paperProfileId');
   return id ? papers.findById(id) : undefined;
-}
-
-function calibrationPattern(profile: PaperProfile): string {
-  const geometry = resolvePaperProfileGeometry(profile);
-  const pageHeightMm = Math.max(
-    profile.heightMm,
-    geometry.layout.rowPitchMm + profile.marginTopMm + profile.marginBottomMm,
-  );
-  const cells = geometry.cells.map((cell) => {
-    const label = 'C' + (cell.column + 1);
-    return '<div data-printops-calibration-cell="' + label + '" style="' +
-      'position:absolute;left:' + cell.xMm + 'mm;top:' + profile.marginTopMm + 'mm;' +
-      'width:' + geometry.layout.cellWidthMm + 'mm;height:' + geometry.layout.cellHeightMm + 'mm;' +
-      'border:0.2mm solid #000;box-sizing:border-box;overflow:hidden;">' +
-      '<div style="font:1.5mm Arial,sans-serif;text-align:center;line-height:3mm;">' + label + '</div>' +
-      '<div style="position:absolute;left:50%;top:3mm;width:0.3mm;height:calc(100% - 3mm);background:#000;"></div>' +
-      '<div style="position:absolute;left:0;top:50%;width:100%;height:0.3mm;background:#000;"></div>' +
-      '</div>';
-  }).join('');
-  return '<!doctype html><html><head><meta charset="utf-8"><style>' +
-    '@page{margin:0;}html,body{margin:0;padding:0;overflow:hidden;}' +
-    '</style></head><body><div data-printops-calibration-pattern="true" style="' +
-    'position:relative;width:' + profile.widthMm + 'mm;height:' + pageHeightMm + 'mm;' +
-    'margin:0;padding:0;overflow:hidden;box-sizing:border-box;">' + cells + '</div></body></html>';
 }
 
 async function audit(
@@ -128,6 +105,91 @@ export async function printerCalibrationRoutes(
       const calibration = await deps.calibrations.findById(id);
       if (!calibration) return reply.status(404).send({ error: 'Printer calibration not found' });
       return calibration;
+    },
+  );
+
+  // ── Calibration sheet ────────────────────────────────────────────────
+  // The sheet goes through the same renderer and transform as a real label, so
+  // "the pattern is aligned but the label is not" cannot happen. `diagnostics`
+  // explains what the page physically is, which is what makes a misprint
+  // diagnosable instead of guesswork.
+
+  app.get(
+    '/printer-calibrations/:id/sheet',
+    { onRequest: [requirePermission('paper-profile:read')] },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const calibration = await deps.calibrations.findById(id);
+      if (!calibration) return reply.status(404).send({ error: 'Printer calibration not found' });
+      const printer = await deps.printers.findById(calibration.printerId);
+      if (!printer) return reply.status(404).send({ error: 'Printer not found' });
+      const paper = await deps.papers.findById(calibration.paperProfileId);
+      if (!paper) return reply.status(404).send({ error: 'Paper profile not found' });
+      return buildCalibrationSheet({ printer, paperProfile: paper, calibration });
+    },
+  );
+
+  app.post(
+    '/printer-calibrations/preview-sheet',
+    { onRequest: [requirePermission('printer:update')] },
+    async (request, reply) => {
+      const body = recordBody(request);
+      const printerId = requiredId(body['printerId'], 'printerId');
+      const paperProfileId = requiredId(body['paperProfileId'], 'paperProfileId');
+      if (!printerId || !paperProfileId) {
+        return reply.status(400).send({
+          error: 'VALIDATION_ERROR',
+          message: 'printerId and paperProfileId are required',
+        });
+      }
+      const xOffsetDots = body['xOffsetDots'] ?? 0;
+      const yOffsetDots = body['yOffsetDots'] ?? 0;
+      const xIssue = integerOffset(xOffsetDots, 'xOffsetDots');
+      const yIssue = integerOffset(yOffsetDots, 'yOffsetDots');
+      if (xIssue || yIssue) {
+        return reply.status(400).send({ error: 'VALIDATION_ERROR', message: xIssue ?? yIssue });
+      }
+      const printer = await deps.printers.findById(printerId);
+      if (!printer) return reply.status(404).send({ error: 'Printer not found' });
+      const paper = await deps.papers.findById(paperProfileId);
+      if (!paper) return reply.status(404).send({ error: 'Paper profile not found' });
+      // Preview never writes: it answers "what would this print?" for offsets
+      // the operator is still tuning.
+      return buildCalibrationSheet({
+        printer,
+        paperProfile: paper,
+        calibration: { xOffsetDots: xOffsetDots as number, yOffsetDots: yOffsetDots as number },
+      });
+    },
+  );
+
+  app.get(
+    '/printer-calibrations/diagnostics',
+    { onRequest: [requirePermission('paper-profile:read')] },
+    async (request, reply) => {
+      const query = request.query as { printerId?: string; paperProfileId?: string };
+      const printerId = requiredId(query.printerId, 'printerId');
+      const paperProfileId = requiredId(query.paperProfileId, 'paperProfileId');
+      if (!printerId || !paperProfileId) {
+        return reply.status(400).send({
+          error: 'VALIDATION_ERROR',
+          message: 'printerId and paperProfileId query parameters are required',
+        });
+      }
+      const printer = await deps.printers.findById(printerId);
+      if (!printer) return reply.status(404).send({ error: 'Printer not found' });
+      const paper = await deps.papers.findById(paperProfileId);
+      if (!paper) return reply.status(404).send({ error: 'Paper profile not found' });
+      // No stored calibration is a normal state, not an error: the panel shows
+      // the geometry at zero offsets so the operator sees what they will tweak.
+      const stored = await deps.calibrations.findByKey(printer.id, paper.id, paper.dpi);
+      return calibrationSheetDiagnostics({
+        printer,
+        paperProfile: paper,
+        calibration: stored
+          ? { xOffsetDots: stored.xOffsetDots, yOffsetDots: stored.yOffsetDots }
+          : undefined,
+      });
     },
   );
 
@@ -265,11 +327,21 @@ export async function printerCalibrationRoutes(
         paper.heightMm,
         geometry.layout.rowPitchMm + paper.marginTopMm + paper.marginBottomMm,
       );
+      // Print the sheet with the offsets this printer actually has stored, so
+      // what comes out of the printer is what a real job would produce.
+      const stored = await deps.calibrations.findByKey(printer.id, paper.id, paper.dpi);
+      const sheet = buildCalibrationSheet({
+        printer,
+        paperProfile: paper,
+        calibration: stored
+          ? { xOffsetDots: stored.xOffsetDots, yOffsetDots: stored.yOffsetDots }
+          : undefined,
+      });
       const job = await deps.createJob.execute({
         printerId: '',
         printerCode: printer.code,
         paperProfileId: paper.id,
-        renderedPrintPayload: calibrationPattern(paper),
+        renderedPrintPayload: sheet.html,
         createdBy: actor(request),
         mimeType: 'text/html',
         copies: 1,

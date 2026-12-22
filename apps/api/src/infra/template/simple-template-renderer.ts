@@ -7,7 +7,7 @@ import type {
   RenderTransformOverrides,
 } from '@printerops/domain';
 import { paperProfileForCell } from '@printerops/domain';
-import { applyShrinkToFit, formatFieldValue, hasFieldFormat, getOrientedPaperGeometry, resolveRenderTransform, resolveRenderTransformFrame, withPrintFontFace, wrapHtmlWithRenderTransform } from '@printerops/shared';
+import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, hasFieldFormat, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, type LabelGeometry } from '@printerops/shared';
 import { qrGeometry, renderBarcodeDataUri, renderZplQrGraphic } from './barcode-renderer.js';
 import { renderDatamaxDpl } from './datamax-dpl-renderer.js';
 
@@ -46,6 +46,33 @@ interface BarcodeToken {
   /** Side length in mm, inherited from the matching paper-profile field. Only
    *  meaningful for kind === 'qrcode'. */
   sizeMm?: number;
+}
+
+/**
+ * The label geometry this renderer composes its page from.
+ *
+ * Both the print payload and the preview call this, so the two can never
+ * disagree about page size, orientation, rotation or flips. A per-job render
+ * override wins over the profile value, exactly as before.
+ */
+function labelGeometryForProfile(
+  paperProfile: PaperProfile,
+  renderOptions?: RenderTransformOverrides,
+): LabelGeometry {
+  return resolveLabelGeometry({
+    widthMm: paperProfile.widthMm,
+    heightMm: paperProfile.heightMm,
+    dpi: paperProfile.dpi,
+    orientation: paperProfile.orientation,
+    marginTopMm: paperProfile.marginTopMm,
+    marginRightMm: paperProfile.marginRightMm,
+    marginBottomMm: paperProfile.marginBottomMm,
+    marginLeftMm: paperProfile.marginLeftMm,
+    ...(paperProfile.gapMm !== undefined ? { gapMm: paperProfile.gapMm } : {}),
+    rotation: renderOptions?.rotate ?? paperProfile.rotation ?? 0,
+    flipHorizontal: renderOptions?.flipHorizontal ?? Boolean(paperProfile.flipHorizontal),
+    flipVertical: renderOptions?.flipVertical ?? Boolean(paperProfile.flipVertical),
+  });
 }
 
 function extractFields(content: string): string[] {
@@ -368,13 +395,13 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
     }
 
     if (template.engine === 'HTML') {
-      const geometry = getOrientedPaperGeometry(paperProfile);
-      // Embed the print font so the printing machine draws the glyphs the canvas measured.
-      rendered = withPrintFontFace(wrapHtmlWithRenderTransform(
+      // The payload the printer receives: a media-sized page carrying the
+      // profile transform once. Embedding the print font makes the printing
+      // machine draw the same glyphs the canvas measured.
+      rendered = withPrintFontFace(wrapInLabelPage(
         applyShrinkToFit(rendered),
-        geometry.widthMm,
-        geometry.heightMm,
-        resolveRenderTransform(paperProfile, renderOptions),
+        labelGeometryForProfile(paperProfile, renderOptions),
+        { className: 'printops-template-page', fontFamilyCss: PRINT_FONT_FAMILY },
       ));
     }
 
@@ -459,19 +486,28 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
       body += escapeHtml(template.content.slice(lastIndex));
     }
 
-    const geometry = getOrientedPaperGeometry(paperProfile);
-    const transformFrame = resolveRenderTransformFrame(
-      geometry.widthMm,
-      geometry.heightMm,
-      resolveRenderTransform(paperProfile, renderOptions),
-    );
+    // One page model for every engine: the page is the media, and the profile's
+    // rotation/flip is applied to that page exactly once (see
+    // @printerops/shared `resolveLabelGeometry` + `wrapInLabelPage`).
+    //
+    // The previous code framed the output with the *rotated bounding box*
+    // (75 x 100 mm for a quarter turn on a 100 x 75 mm label) while the printer's
+    // page stayed 100 x 75 mm. The content was therefore clipped at one edge and
+    // shifted — the exact reason a label designed at the canvas corners printed
+    // somewhere else and at a different scale.
+    const labelGeometry = labelGeometryForProfile(paperProfile, renderOptions);
     if (isHtml) {
-      body = wrapHtmlWithRenderTransform(
-        applyShrinkToFit(body),
-        geometry.widthMm,
-        geometry.heightMm,
-        resolveRenderTransform(paperProfile, renderOptions),
-      );
+      body = wrapInLabelPage(applyShrinkToFit(body), labelGeometry, {
+        className: 'printops-template-page',
+        fontFamilyCss: PRINT_FONT_FAMILY,
+      });
+    } else {
+      // Command-engine preview text still gets the same page and transform, so a
+      // previewed ZPL/TSPL/DPL template is framed exactly like the HTML engine.
+      body = wrapInLabelPage(body, labelGeometry, {
+        className: 'printops-template-page printops-template-page--text',
+        fontFamilyCss: 'monospace',
+      });
     }
 
     // Frame every engine's preview at the paper profile's true physical size
@@ -487,9 +523,6 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
     // `position:relative` box at this exact width/height, both already
     // manage their own spacing — adding padding here would just clip their
     // content instead of framing it.
-    const frameStyle = isHtml
-      ? `width:${transformFrame.width}mm;height:${transformFrame.height}mm;background:#fff;overflow:hidden;box-sizing:border-box`
-      : `width:${geometry.widthMm}mm;height:${geometry.heightMm}mm;border:1px solid #111;background:#fff;padding:4mm;font-family:monospace;white-space:pre-wrap;overflow:hidden;box-sizing:border-box`;
-    return withPrintFontFace(`<div style="${frameStyle}">${body}</div>`);
+    return withPrintFontFace(body);
   }
 }

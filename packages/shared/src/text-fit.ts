@@ -29,7 +29,7 @@ export function fitFontSizePt(text: string, fontSizePt: number, bold: boolean, w
   return Math.max(MIN_FIT_FONT_SIZE_PT, Math.min(fontSizePt, fitted));
 }
 
-const FIT_SPAN_PATTERN = /<span data-printops-fit="([0-9.]+)" data-printops-pt="([0-9.]+)" data-printops-bold="([01])" style="([^"]*)">([^<]*)<\/span>/g;
+const FIT_SPAN_PATTERN = /<span [^>]*?data-printops-fit="([0-9.]+)" data-printops-pt="([0-9.]+)" data-printops-bold="([01])"[^>]*?style="([^"]*)">([^<]*)<\/span>/g;
 
 function decodeEntities(text: string): string {
   return text.replace(/&(amp|lt|gt|quot|#0?39);/g, (_m, name: string) => (

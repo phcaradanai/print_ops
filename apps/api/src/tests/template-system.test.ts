@@ -157,7 +157,10 @@ describe('Template management, sandbox, and dynamic intake', () => {
     const { id } = created.json() as { id: string };
     const templates = await app.inject({ method: 'GET', url: '/api/v1/templates', headers: auth(admin) });
     const companion = (templates.json() as { paperProfileId?: string; content: string }[]).find((t) => t.paperProfileId === id)!;
-    expect(companion.content).toContain('width:48mm;height:25mm');
+    // The companion template stores the field fragment; the page element (and
+    // therefore the media size) is added once by the template renderer, so the
+    // cell layout cannot be double-counted here.
+    expect(companion.content).not.toContain('data-printops-label-page');
     expect(companion.content).toContain('left:5mm;top:4mm');
     expect(companion.content).toContain('width:30mm;overflow:hidden;text-align:left;');
     expect(companion.content).toContain('background-color:#ffee00;');
@@ -183,7 +186,7 @@ describe('Template management, sandbox, and dynamic intake', () => {
     const { id } = created.json() as { id: string };
     const templates = await app.inject({ method: 'GET', url: '/api/v1/templates', headers: auth(admin) });
     const companion = (templates.json() as { paperProfileId?: string; content: string }[]).find((t) => t.paperProfileId === id)!;
-    expect(companion.content).toContain('left:3mm;top:3mm;width:30mm;height:0.5mm;box-sizing:border-box;display:block;background-color:#000000;"></span>');
+    expect(companion.content).toContain('left:3mm;top:3mm;width:30mm;height:0.5mm;box-sizing:border-box;display:block;background-color:#000000;');
     expect(companion.content).toContain('<img alt="" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="');
     expect(companion.content).not.toContain('{{frame}}');
   });
@@ -255,7 +258,9 @@ describe('Template management, sandbox, and dynamic intake', () => {
     // portrait. Match the editor's clockwise point mapping while leaving the
     // actual glyph upright, then offset the printable-relative result by the
     // rotated page margins: x'=(30-2-2)-10+2=18, y'=5.5+2=7.5.
-    expect(companion!.content).toContain('width:30mm;height:70mm');
+    // The page size is the media and is applied by the renderer, not stored in
+    // the fragment; the stored positions are what must stay identical.
+    expect(companion!.content).not.toContain('data-printops-label-page');
     expect(companion!.content).toContain('left:18mm');
     expect(companion!.content).toContain('top:7.5mm');
     expect(companion!.content).toContain('translateX(-50%)'); // center align

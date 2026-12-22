@@ -1,5 +1,4 @@
 import type { FastifyInstance } from 'fastify';
-import { paperProfileForCell } from '@printerops/domain';
 import type {
   AuditRepositoryPort,
   PaperProfile,
@@ -9,7 +8,7 @@ import type {
   TemplateRendererPort,
   PrinterRepositoryPort,
 } from '@printerops/domain';
-import { DEFAULT_STATIC_BOX_MM, PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, getOrientedPaperGeometry, isStaticFieldType, mapPrintablePointToVisual, staticBoxMm } from '@printerops/shared';
+import { renderLabelFieldsHtml } from '@printerops/shared';
 import { actor, requirePermission } from './permission-guard.js';
 import {
   coerceImportNumber,
@@ -23,71 +22,21 @@ const DEFAULT_BARCODE_WIDTH_MM = 28;
  * apps/web/src/pages/PaperProfiles.tsx's anchorTransform() so the printed HTML
  * lands where the paper-profile editor's preview shows it.
  */
-function fieldAnchorTransform(align: PaperProfile['fields'][number]['align']): string {
-  if (align === 'center') return 'transform:translateX(-50%);';
-  if (align === 'right') return 'transform:translateX(-100%);';
-  return '';
-}
-
 function escapeHtmlAttr(raw: string): string {
   return raw.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /**
- * Render a paper profile's fields as absolutely-positioned {{key}} spans, in
- * real mm/pt units — this is what "print at the real position" means: no
- * ZPL/TSPL dot-coordinate generation, just HTML the existing HTML engine
- * (and WindowsSpoolerAdapter's printHtml) already renders literally.
+ * A paper profile's fields as an HTML fragment, in real mm/pt units.
+ *
+ * The layout lives in @printerops/shared (renderLabelFieldsHtml) and is the same
+ * code the paper-profile print preview renders, so a profile's companion
+ * template cannot drift from what the editor shows. The page element and the
+ * profile's rotation/flip are applied exactly once, by the template renderer
+ * (wrapInLabelPage), never here.
  */
 function buildFieldsTemplateHtml(profile: PaperProfile): string {
-  // Same surface the print path renders (each job is one cell, margins 0)
-  // and the editor canvas shows; the old cell-size-plus-media-margins box
-  // shifted every multi-column field by the margins.
-  const geometry = getOrientedPaperGeometry(paperProfileForCell(profile));
-  const spans = (profile.fields ?? [])
-    .map((f) => {
-      const placeholderKey = f.key.trim() || f.id;
-      // Keep the stored printable-relative coordinate system in lockstep with
-      // the editor. The shared renderer applies the same page transform to the
-      // complete HTML output, including this field content.
-      const point = mapPrintablePointToVisual(f.xMm, f.yMm, geometry);
-      const xMm = geometry.marginLeftMm + point.xMm;
-      const yMm = geometry.marginTopMm + point.yMm;
-      if (isStaticFieldType(f.type)) {
-        // Static art: no {{token}}, the same box on every label.
-        const { widthMm, heightMm } = staticBoxMm(f);
-        const box = `position:absolute;left:${xMm}mm;top:${yMm}mm;width:${widthMm}mm;height:${heightMm}mm;box-sizing:border-box;${fieldAnchorTransform(f.align)}`;
-        if (f.type === 'image') {
-          return f.imageDataUri ? `  <img alt="" src="${escapeHtmlAttr(f.imageDataUri)}" style="${box}object-fit:contain;display:block;" />` : '';
-        }
-        const borderMm = f.borderMm ?? DEFAULT_STATIC_BOX_MM.borderMm;
-        return `  <span style="${box}display:block;`
-          + (borderMm > 0 ? `border:${borderMm}mm solid ${escapeHtmlAttr(f.color)};` : '')
-          + (f.bgColor ? `background-color:${escapeHtmlAttr(f.bgColor)};` : '') + '"></span>';
-      }
-      const isMachineReadable = f.type === 'barcode' || f.type === 'qrcode';
-      // Wrapping needs a box width; max-height in em keeps whole lines only.
-      const lines = !isMachineReadable && f.displayWidthMm && f.maxLines && f.maxLines > 1 ? f.maxLines : 1;
-      const barcodeBoxStyle = f.type === 'barcode'
-        ? `display:inline-block;width:${f.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM}mm;height:${f.barcodeHeightMm ?? 12}mm;overflow:hidden;`
-        : '';
-      const style =
-        `position:absolute;left:${xMm}mm;top:${yMm}mm;` +
-        (isMachineReadable
-          ? `${barcodeBoxStyle}font-size:0;line-height:0;`
-          : `font-size:${f.fontSize}pt;font-weight:${f.bold ? 700 : 400};color:${escapeHtmlAttr(f.color)};`
-            + (f.displayWidthMm ? `display:inline-block;width:${f.displayWidthMm}mm;overflow:hidden;text-align:${f.align};` : '')
-            + (f.bgColor ? `background-color:${escapeHtmlAttr(f.bgColor)};` : '')) +
-        (lines > 1 ? `white-space:normal;overflow-wrap:anywhere;max-height:${lines * PRINT_LINE_HEIGHT}em;` : `white-space:nowrap;`) +
-        fieldAnchorTransform(f.align);
-      const fit = !isMachineReadable && f.displayWidthMm && f.shrinkToFit && lines === 1
-        ? `data-printops-fit="${f.displayWidthMm}" data-printops-pt="${f.fontSize}" data-printops-bold="${f.bold ? 1 : 0}" `
-        : '';
-      return `  <span ${fit}style="${style}">{{${placeholderKey}}}</span>`;
-    })
-    .filter(Boolean)
-    .join('\n');
-  return `<div style="position:relative;width:${geometry.widthMm}mm;height:${geometry.heightMm}mm;font-family:${escapeHtmlAttr(PRINT_FONT_FAMILY)};line-height:${PRINT_LINE_HEIGHT};">\n${spans}\n</div>`;
+  return renderLabelFieldsHtml(profile);
 }
 
 export async function templateRoutes(

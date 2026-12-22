@@ -1,0 +1,512 @@
+/*
+ * Paper Profile Studio — chrome.
+ *
+ * Owns every `.studio-*` rule in the product; no other stylesheet may restate
+ * them, and this sheet adds no base rule for a `.ui-*` primitive (the shared
+ * components stay owned by `components/ui/ui.css`). Colour comes from the
+ * tokens in `styles.css` and is mixed with `color-mix()` — there is no literal
+ * hex here, and every font size goes through the seven-rung scale.
+ *
+ * Geometry contract: the shell fills its parent (`height: 100%`) and never
+ * scrolls the page. `min-height: 0` on each flex child lets the body shrink;
+ * the rail body, the inspector and the canvas are the only scroll ports. Every
+ * container sets `min-width: 0` and `overflow-wrap: anywhere`, because Thai has
+ * no inter-word spaces and a long field or profile name must wrap rather than
+ * push the canvas off screen.
+ *
+ * The host has to hand the shell a DEFINITE height — a flex/grid parent with
+ * `min-height: 0`, or an explicit height on the wrapper. `height: 100%` against
+ * an auto-height parent resolves to the content height, and then the page (not
+ * the shell) is what scrolls. Only fullscreen mode sets a viewport height here.
+ */
+
+.studio-shell {
+  --studio-rail-width: 16rem;
+  --studio-inspector-width: 24rem;
+  --studio-z-overlay: 20;
+  --studio-bar-gap: var(--spacing-sm);
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--neutral-page);
+  color: var(--neutral-text);
+  font-family: var(--font-body-family);
+  font-size: var(--font-body-size);
+  line-height: var(--font-body-line-height);
+  overflow-wrap: anywhere;
+}
+
+/* Fullscreen editing hands the shell the whole viewport; the browser owns the
+   actual fullscreen API call, so this only stops a 100vh parent from leaving a
+   strip of page grey under the status bar. */
+.studio-shell[data-fullscreen='true'] {
+  height: 100dvh;
+}
+
+/* ── Title bar ───────────────────────────────────────────────────────────── */
+
+.studio-shell__bar {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--studio-bar-gap) var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-bottom: 1px solid var(--neutral-border);
+  background: var(--neutral-surface);
+  overflow-wrap: anywhere;
+}
+
+.studio-shell__title {
+  min-width: 0;
+  flex: 1 1 14rem;
+  overflow-wrap: anywhere;
+}
+
+.studio-shell__mode {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.studio-shell__actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  overflow-wrap: anywhere;
+}
+
+.studio-shell__tools {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin-inline-start: auto;
+}
+
+/* Segmented mode switch: a two-state toggle that keeps the tabs contract. */
+.studio-mode-switch {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  gap: 2px;
+  padding: 2px;
+  overflow: hidden;
+  border: 1px solid var(--neutral-border-strong);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-subtle);
+  overflow-wrap: anywhere;
+}
+
+.studio-mode-switch__tab {
+  display: inline-flex;
+  min-width: 0;
+  min-height: var(--control-height-compact);
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--spacing-md);
+  border: 1px solid transparent;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--neutral-text-muted);
+  font-family: var(--font-body-family);
+  font-size: var(--font-action-size);
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.studio-mode-switch__tab:hover {
+  background: color-mix(in srgb, var(--primary) 6%, var(--neutral-surface));
+  color: var(--neutral-deep);
+}
+
+.studio-mode-switch__tab[aria-selected='true'] {
+  border-color: var(--neutral-border);
+  background: var(--neutral-surface);
+  color: var(--primary-hover);
+  box-shadow: var(--shadow-card);
+}
+
+.studio-mode-switch__tab:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* ── Three-column body ───────────────────────────────────────────────────── */
+
+.studio-shell__body {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  grid-template-columns:
+    var(--studio-rail-width)
+    minmax(0, 1fr)
+    var(--studio-inspector-width);
+}
+
+/* Collapsed columns are removed from the grid entirely, so the canvas takes the
+   freed track. `hidden` also removes them from the accessibility tree and tab
+   order — a collapsed panel is not merely narrow. */
+.studio-shell__body[data-rail='collapsed'] {
+  grid-template-columns: minmax(0, 1fr) var(--studio-inspector-width);
+}
+
+.studio-shell__body[data-inspector='collapsed'] {
+  grid-template-columns: var(--studio-rail-width) minmax(0, 1fr);
+}
+
+.studio-shell__body[data-rail='collapsed'][data-inspector='collapsed'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.studio-shell__rail,
+.studio-shell__inspector {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--neutral-surface);
+  overflow-wrap: anywhere;
+}
+
+/* The rail's own `display: flex` would outrank the UA `[hidden] { display: none }`. */
+.studio-shell__rail[hidden],
+.studio-shell__inspector[hidden] {
+  display: none;
+}
+
+.studio-shell__rail {
+  border-inline-end: 1px solid var(--neutral-border);
+}
+
+.studio-shell__rail-header {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-md);
+  border-bottom: 1px solid var(--neutral-border);
+  overflow-wrap: anywhere;
+}
+
+.studio-shell__rail-title {
+  margin: 0;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  font-weight: var(--font-label-weight);
+  line-height: var(--font-label-line-height);
+  /* Labels never uppercase or letter-space localized copy (Thai Integrity Rule). */
+  text-transform: none;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.studio-shell__insert-tools {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  overflow-wrap: anywhere;
+}
+
+.studio-shell__rail-body {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.studio-shell__canvas {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--spacing-md);
+  background: var(--neutral-page);
+  overscroll-behavior: contain;
+  overscroll-behavior-inline: contain;
+}
+
+.studio-shell__inspector {
+  padding: var(--spacing-md);
+  overflow: auto;
+  border-inline-start: 1px solid var(--neutral-border);
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+/* ── Status bar ──────────────────────────────────────────────────────────── */
+
+.studio-status-bar {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-md);
+  padding: var(--spacing-xs) var(--spacing-md);
+  border-top: 1px solid var(--neutral-border);
+  background: var(--neutral-surface);
+  overflow-wrap: anywhere;
+}
+
+.studio-status-bar__items {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-xs) var(--spacing-md);
+}
+
+.studio-status-bar__item {
+  display: inline-flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: var(--spacing-xs);
+  overflow-wrap: anywhere;
+}
+
+.studio-status-bar__label,
+.studio-status-bar__value {
+  overflow-wrap: anywhere;
+}
+
+.studio-status-bar__warnings {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 16rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  overflow-wrap: anywhere;
+}
+
+/* Two classes deep so the wrap wins over `.ui-badge { white-space: nowrap }`
+   whatever order the stylesheets land in. */
+.studio-status-bar .studio-status-bar__warning {
+  max-width: 100%;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.studio-status-bar .studio-status-bar__warnings-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* ── Layer list ──────────────────────────────────────────────────────────── */
+
+.studio-layers {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-md);
+  overflow-wrap: anywhere;
+}
+
+.studio-layers__title,
+.studio-layers__empty {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.studio-layers__list {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.studio-layers__row {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--spacing-xs);
+  border-bottom: 1px solid var(--neutral-border);
+  overflow-wrap: anywhere;
+}
+
+.studio-layers__row:last-child {
+  border-bottom: 0;
+}
+
+.studio-layers__select {
+  display: flex;
+  min-width: 0;
+  min-height: var(--control-height-compact);
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid transparent;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--neutral-text);
+  font-family: var(--font-body-family);
+  font-size: var(--font-body-size);
+  line-height: var(--font-body-line-height);
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.studio-layers__select:hover {
+  background: color-mix(in srgb, var(--primary) 4%, var(--neutral-surface));
+}
+
+.studio-layers__select:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.studio-layers__select[aria-selected='true'] {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--neutral-border));
+  background: var(--state-info-surface);
+  color: var(--neutral-deep);
+}
+
+.studio-layers__glyph {
+  display: inline-grid;
+  width: 1.4rem;
+  height: 1.4rem;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--neutral-border-strong);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-subtle);
+  color: var(--neutral-text-muted);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  line-height: 1;
+}
+
+.studio-layers__select[aria-selected='true'] .studio-layers__glyph {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--neutral-border));
+  background: var(--neutral-surface);
+  color: var(--primary-hover);
+}
+
+.studio-layers__name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A hidden layer stays readable — muting is emphasis, not a disabled control. */
+.studio-layers__row[data-hidden] .studio-layers__select {
+  color: var(--neutral-text-muted);
+}
+
+/* ── Icons ───────────────────────────────────────────────────────────────── */
+
+.studio-icon {
+  width: 1rem;
+  height: 1rem;
+  flex: 0 0 auto;
+}
+
+/* ── Responsive: 1024px is the product's primary transition ──────────────── */
+
+@media (max-width: 1024px) {
+  /* One column of canvas. A collapsed drawer releases its track in every
+     combination, and an open drawer floats over the canvas instead of stealing
+     width from it, so the centre stays the primary task. */
+  .studio-shell__body,
+  .studio-shell__body[data-rail='collapsed'],
+  .studio-shell__body[data-inspector='collapsed'],
+  .studio-shell__body[data-rail='collapsed'][data-inspector='collapsed'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .studio-shell__rail,
+  .studio-shell__inspector {
+    position: absolute;
+    inset-block: 0;
+    z-index: var(--studio-z-overlay);
+    width: min(var(--studio-inspector-width), 86vw);
+    max-width: 100%;
+    box-shadow: var(--shadow-floating);
+    overscroll-behavior: contain;
+  }
+
+  .studio-shell__rail {
+    inset-inline-start: 0;
+    border-inline-end: 1px solid var(--neutral-border);
+  }
+
+  .studio-shell__inspector {
+    inset-inline-end: 0;
+    border-inline-start: 1px solid var(--neutral-border);
+  }
+
+  .studio-mode-switch__tab,
+  .studio-layers__select {
+    min-height: var(--control-height-touch);
+  }
+
+  .studio-shell__canvas {
+    padding: var(--spacing-sm);
+  }
+}
+
+@media (max-width: 520px) {
+  /* Phone: the title owns its own line and the switch spans the bar, so nothing
+     has to shrink below a readable label. */
+  .studio-shell__bar {
+    gap: var(--spacing-xs);
+    padding: var(--spacing-sm);
+  }
+
+  .studio-shell__title {
+    flex-basis: 100%;
+  }
+
+  .studio-shell__mode {
+    flex: 1 1 100%;
+  }
+
+  .studio-mode-switch {
+    display: flex;
+    width: 100%;
+  }
+
+  .studio-mode-switch__tab {
+    flex: 1 1 0;
+    white-space: normal;
+  }
+
+  .studio-status-bar {
+    padding: var(--spacing-xs) var(--spacing-sm);
+  }
+
+  .studio-status-bar__warnings {
+    flex-basis: 100%;
+  }
+}
