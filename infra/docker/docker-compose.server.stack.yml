@@ -148,11 +148,30 @@ services:
   cups:
     container_name: printops-cups
     image: registry.node1.ch3.local:80/cups:2026-11-09-amd64
+    # CUPS authorizes queue changes with a *system* account in its administrator
+    # group (SystemGroup lpadmin / @SYSTEM), never with a PrintOps dashboard
+    # account. The bootstrap creates that account from this stack's environment
+    # and then starts the image's own command, so the Add-printer dialog in the
+    # app needs no typing and nobody runs useradd/lpadmin on the host.
+    entrypoint: ["/bin/sh", "/opt/printops/cups-bootstrap"]
+    environment:
+      CUPS_ADMIN_USER: "${CUPS_ADMIN_USER:-printops}"
+      # Change this in .env for a station that is reachable from other hosts.
+      CUPS_ADMIN_PASSWORD: "${CUPS_ADMIN_PASSWORD:-printops-cups-2026}"
+      CUPS_ADMIN_GROUP: "${CUPS_ADMIN_GROUP:-lpadmin}"
     ports:
       - "${PRINTOPS_CUPS_BIND_ADDRESS:-127.0.0.1}:${PRINTOPS_CUPS_PORT:-631}:631"
     volumes:
       - cups_etc:/etc/cups
       - cups_spool:/var/spool/cups
+    configs:
+      - source: cups_bootstrap
+        target: /opt/printops/cups-bootstrap
+        mode: 0555
+    # Older `docker-compose` v1 / Portainer releases do not understand `configs`
+    # with a `file:` source. On those, replace the block above with a bind mount:
+    #   - volumes: [ ..., "./cups/bootstrap.sh:/opt/printops/cups-bootstrap:ro" ]
+    # (the path must exist next to this file on the host that starts the stack).
     networks:
       nginx_net:
         # nginx_net is shared with other stacks: give this service a stable,
@@ -180,7 +199,7 @@ services:
   # 5. App Service: PrintOps App (UI + API)
   app:
     container_name: printops-app
-    image: registry.node1.ch3.local:80/printops-app:${PRINTOPS_APP_VERSION:-0.1.78}
+    image: registry.node1.ch3.local:80/printops-app:${PRINTOPS_APP_VERSION:-0.1.85}
     init: true
     environment:
       PRINTOPS_DEV_SEED: "true"
@@ -197,6 +216,12 @@ services:
       # Must stay below stop_grace_period so SIGTERM draining can finish.
       PRINTOPS_SHUTDOWN_TIMEOUT_MS: "${PRINTOPS_SHUTDOWN_TIMEOUT_MS:-20000}"
       CUPS_SERVER: "printops-cups:631"
+      # The same account the CUPS service above provisions at start-up. Reading it
+      # from the environment makes the account "deployment managed": the CUPS
+      # dialog shows it read-only and queue creation works immediately, with no
+      # password typed into the UI.
+      CUPS_ADMIN_USER: "${CUPS_ADMIN_USER:-printops}"
+      CUPS_ADMIN_PASSWORD: "${CUPS_ADMIN_PASSWORD:-printops-cups-2026}"
       # Optional. Only needed when this station is NOT enrolled with Web Control: it is
       # then the shared secret Web Control must present to read the job mirror. Enrolling
       # the station removes the need for it.
@@ -253,7 +278,7 @@ services:
   # 6. Runner Service: Go Runner สำหรับดึงงานพิมพ์จาก App ไปส่งออก CUPS
   runner:
     container_name: printops-runner
-    image: registry.node1.ch3.local:80/printops-app:${PRINTOPS_APP_VERSION:-0.1.78}
+    image: registry.node1.ch3.local:80/printops-app:${PRINTOPS_APP_VERSION:-0.1.85}
     command: ["/usr/local/bin/printops-runner", "run"]
     environment:
       # Alias, not the bare service name `app`: docker DNS on a shared network can
@@ -297,6 +322,13 @@ services:
 networks:
   nginx_net:
     external: true
+
+configs:
+  # One file, mounted into the CUPS service: it provisions the lpadmin account
+  # before cupsd starts. Kept as a config (not a bind mount) so `docker stack
+  # deploy` ships it to the station node without a checkout on that node.
+  cups_bootstrap:
+    file: ./cups/bootstrap.sh
 
 volumes:
   app_data:

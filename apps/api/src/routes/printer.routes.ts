@@ -293,6 +293,33 @@ export async function printerRoutes(
     return deps.cupsAdmin.status();
   });
 
+  /**
+   * Prove the saved account against CUPS without changing anything.
+   *
+   * The dialog needs a way to answer "does this station's account still work?"
+   * without a terminal: a deployment-managed account cannot be re-saved (the
+   * PUT route refuses it), so a read-only check is the only way an operator can
+   * tell a wrong password apart from a scheduler that is down.
+   */
+  app.post('/printers/cups-admin/verify', {
+    onRequest: [requirePermission('printer:update')],
+  }, async (req) => {
+    if (!deps.cupsAdmin || !deps.cups) throw new NotFoundError('CUPS', 'local adapter');
+    const cups = requireCups(['getServer', 'verifyAdminCredentials'], req);
+    const credentials = await deps.cupsAdmin.read();
+    if (!credentials) {
+      return { configured: false, ok: false, reason: 'missing' as const };
+    }
+    const verification = await cups.verifyAdminCredentials(credentials);
+    req.log.info(
+      { operation: 'POST /printers/cups-admin/verify', endpoint: cups.getServer() || 'local CUPS socket',
+        verified: verification.ok, httpStatus: verification.httpStatus,
+        ...(verification.ok ? {} : { reason: verification.reason }) },
+      'CUPS administrator account check',
+    );
+    return { configured: true, user: credentials.user, ...verification };
+  });
+
   // Credentials let PrintOps manage the station's CUPS spooler itself, so an
   // operator never has to run lpadmin on the host.
   app.put<{ Body: { user: string; password: string } }>('/printers/cups-admin', {
@@ -304,6 +331,17 @@ export async function printerRoutes(
     } },
   }, async (req) => {
     if (!deps.cupsAdmin || !deps.cups) throw new NotFoundError('CUPS', 'local adapter');
+    // A station deployed with CUPS_ADMIN_USER owns its account in the stack, and
+    // the CUPS container provisions exactly that user at start-up. Saving a
+    // different one here would be silently ignored, so say so instead.
+    const status = await deps.cupsAdmin.status();
+    if (status.managed) {
+      throw new AppError(
+        'CUPS_ADMIN_MANAGED',
+        `This station's CUPS administrator account (“${status.user ?? ''}”) is set by the deployment (CUPS_ADMIN_USER). Change it in the stack environment and redeploy; it cannot be changed from here.`,
+        409,
+      );
+    }
     const cups = requireCups(['getServer', 'verifyAdminCredentials'], req);
     const credentials = normalizeCupsAdminCredentials(req.body);
     // CUPS protects queue management with the scheduler's administrator group.
@@ -326,9 +364,8 @@ export async function printerRoutes(
     }
     await deps.cupsAdmin.save(credentials);
     deps.cups.setAdminCredentials(credentials);
-    const status = await deps.cupsAdmin.status();
     return {
-      ...status,
+      ...(await deps.cupsAdmin.status()),
       verified: verification.ok,
       ...(verification.ok ? {} : { verification: verification.reason, verificationMessage: verification.message }),
     };
@@ -336,6 +373,14 @@ export async function printerRoutes(
 
   app.delete('/printers/cups-admin', update, async () => {
     if (!deps.cupsAdmin || !deps.cups) throw new NotFoundError('CUPS', 'local adapter');
+    const status = await deps.cupsAdmin.status();
+    if (status.managed) {
+      throw new AppError(
+        'CUPS_ADMIN_MANAGED',
+        `This station's CUPS administrator account (“${status.user ?? ''}”) is set by the deployment (CUPS_ADMIN_USER) and cannot be cleared here.`,
+        409,
+      );
+    }
     await deps.cupsAdmin.clear();
     deps.cups.setAdminCredentials(undefined);
     return deps.cupsAdmin.status();

@@ -1,5 +1,132 @@
 # Refinement progress
 
+**Second follow-up (published as 0.1.82): one label means one label.** The
+multi-page behaviour printed a document-shaped HTML template as two labels (a
+`footer` label and a `header` label) on a 100 × 75 mm profile, when the operator
+expected one. Dropping content or refusing the job are both worse, so the
+renderer now **fits the document onto one label first**:
+
+- **Fit-to-one-label (`packages/adapters/src/raw-tcp-9100/native-fallback.ts`)** —
+  after the first render, a document that lays out over more than one page is
+  re-rendered with `body{zoom: scale}` (zoom, not transform: only zoom re-flows
+  pagination) using `scale = 1/pages`, up to three attempts and never below
+  `MIN_FIT_SCALE = 0.35`. The success result carries `scale`, the adapter records
+  `raw.nativeFallback.fitScale` and the job message says e.g. "scaled to 50% so it
+  fits one label". Only when the shrink floor still cannot fit does the job print
+  one label per page (0.1.81 behaviour, capped at 8).
+- **Copy (`apps/web/src/i18n/translations.ts`, EN + TH)** — the render-failure
+  advice now describes the fit pass and tells the operator to switch to a
+  label-sized template when the fitted text is too small, instead of implying the
+  document is always split.
+- **Validation** — `packages/adapters` 109 raw-tcp tests pass, including the new
+  "shrinks an HTML template that overflows the label onto one label" case (two
+  chromium renders, one raster); `npm run typecheck` clean.
+
+## 2026-12-21 — The app says what each print path can print (and stops Thai text from overflowing)
+
+An operator printed to a Honeywell PC42E-T both through CUPS and straight from
+PrintOps: both reported success, only the direct path produced paper, and nothing
+in the UI explained the difference. Two more problems showed up in the same
+screenshots: the command-language description and the switch copy ran out of
+their panel, and the switch's label was invisible, leaving a bare "on/off" pill.
+
+- **Raw-queue warning before the queue exists (`pages/Printers.tsx`, EN + TH)** —
+  the address form now shows a warning when a `socket://` / `escposack://` /
+  `lpd://` / `usb://` device would get a `raw` queue (no PPD chosen, none
+  uploaded): CUPS forwards those bytes untouched, so the HTML and text templates
+  PrintOps turns into a PDF reach the printer as `%PDF-…`, print nothing, and the
+  job still reports completed. The copy names the two working routes (direct TCP
+  printer path, or a manufacturer PPD). Choosing or uploading a real PPD clears
+  the warning.
+- **Per-language capability text (`pages/PrinterDetail.tsx`)** — the native
+  language panel now states what the current choice can print: ZPL (native
+  templates + HTML/text rasterised to ZPL, verified with `~HS`), ESC/POS (same for
+  receipts), TSPL (native only — HTML/text fail with
+  `NATIVE_LANGUAGE_UNSUPPORTED`), unset (HTML/text fail with
+  `NATIVE_LANGUAGE_UNKNOWN` because the `~HI` probe is off), and a CUPS printer
+  (this setting does not apply; a raw queue only prints native ZPL/EPL/DPL).
+  Warning tone only where the choice cannot print the station's templates.
+- **Thai text overflow (`components/ui/inputs.css`, `styles.css`)** — Thai has no
+  inter-word spaces, so the switch description, the switch label and the field
+  hint/error now set `overflow-wrap: anywhere`; `white-space: nowrap` was removed
+  from `.ui-switch` (kept on the state label) so the description wraps inside its
+  panel instead of bleeding out of it. The switch label is visible again
+  (`display: block`), since it is the only text that names the toggle on screens
+  without a Fieldset legend.
+- **Guards** — `switchLayout.test.ts` now fails if the description loses its wrap
+  rules, if the label is hidden again, or if `.ui-field-hint` stops wrapping;
+  `printerDetailLanguage.test.tsx` covers unset/ZPL/TSPL/CUPS capability copy and
+  `cupsPpdUpload.test.tsx` covers the raw-queue warning appearing and clearing.
+
+**Follow-up (same day, published as 0.1.81): a document that does not fit one
+label now prints instead of failing.** An HTML template rendered to two pages on
+a 100 × 75 mm label profile was refused with `NATIVE_RENDER_FAILED`, and the job
+advice sent the operator to the runner daemon and the spooler queue — both of
+which were healthy. Changes:
+
+- **One label per document page (`packages/adapters/src/raw-tcp-9100/native-fallback.ts`,
+  `raw-tcp-9100.adapter.ts`)** — the renderer rasterises every page and the
+  adapter concatenates them into one native stream, so a 2-page document prints
+  2 labels with no template edit and nothing silently dropped. The job message
+  says how many labels were sent, and `raw.nativeFallback.labels` records it. A
+  cap (`MAX_LABEL_PAGES = 8`) refuses a page-sized document that would otherwise
+  feed most of a roll, pointing at a label template or CUPS instead.
+- **Job advice matches the cause (`apps/web/src/lib/jobErrorAdvice.ts`, EN + TH)**
+  — `NATIVE_*` codes used to collapse into the spooler group ("check runner daemon
+  and spooler queue"). They now split three ways: unknown/unsupported command
+  language → set ZPL/ESC-POS on the printer; missing paper profile → attach the
+  real label size; render failure → how multi-page behaves and what the cap means.
+- **Validation** — `packages/adapters` 308 tests pass (new: multi-page renders one
+  label per page, and the cap refuses), `apps/web` 1048 tests pass including the
+  new `jobErrorAdvice.test.ts` and the updated native-payload advice case,
+  `npm run typecheck` clean.
+
+## 2026-12-21 — The CUPS account of a station is provisioned by its deployment (no terminal, no password typing)
+
+Adding a printer failed with `403 CUPS_ADMIN_REQUIRED` ("CUPS rejected the
+administrator account") on a station whose operator was signed in as `OWNER`,
+because the CUPS dialog had been filled with the PrintOps dashboard login
+(`sysadmin@printerops.local`) — and CUPS authorizes queue management with a
+*system* user in its administrator group (`SystemGroup lpadmin` / `@SYSTEM`),
+never with an application account. The app also promised "no command on the CUPS
+host" while that host account could only be created by running `useradd` there.
+
+- **Provisioning instead of instructions (`infra/docker/cups/bootstrap.sh`,
+  `docker-compose.server.stack.yml`, `docker-compose.swarm.yml`)** — the CUPS
+  service now starts through a bootstrap entrypoint that creates or repairs the
+  administrator account from `CUPS_ADMIN_USER`/`CUPS_ADMIN_PASSWORD`
+  (`CUPS_ADMIN_GROUP`, default `lpadmin`; `CUPS_ADMIN_PASSWORD_FILE` for a
+  secret), then hands over to the image's own entrypoint. It is idempotent,
+  never blocks CUPS from starting, and ships as a compose `config` so
+  `docker stack deploy` needs no checkout on the station node. The file is
+  mounted at `/opt/printops/cups-bootstrap`.
+- **Deployment-managed credentials (`apps/api/src/infra/cups-server-settings.ts`)**
+  — the environment now wins over `data/cups-admin.json`. A stale file left by an
+  earlier build (for example the dashboard login above) can no longer shadow the
+  account the station provisions; `status()` gained `managed` next to `source`,
+  and `CUPS_ADMIN_PASSWORD_FILE` is read when the password is not in the
+  environment.
+- **Honest API (`apps/api/src/routes/printer.routes.ts`)** — `PUT`/`DELETE
+  /printers/cups-admin` answer `409 CUPS_ADMIN_MANAGED` on a station whose
+  deployment owns the account instead of silently saving a value that would be
+  ignored, and the new `POST /printers/cups-admin/verify` proves the account
+  against CUPS' `@SYSTEM`-protected `/admin/conf/cupsd.conf` without changing
+  anything.
+- **Dialog (`apps/web/src/pages/Printers.tsx`, `i18n/translations.ts` EN + TH)** —
+  a managed station shows "บัญชี CUPS จัดเตรียมโดยระบบของสถานี" with the account
+  name and hides the user/password form, and **ทดสอบบัญชี / Test the account**
+  reports "CUPS accepts this account" or CUPS' own rejection message plus the
+  deployment hint. Stations that still manage the account by hand keep the form.
+- **Docs** — `docs/cups-add-printer-from-app.md` gained "The account comes from
+  the deployment" (with the compose snippet, the 409/verify contract, and the
+  host-CUPS exception) and the troubleshooting list now names the dashboard-login
+  mistake first.
+- **Validation** — `npm run typecheck` (TypeScript + Go) passed; `apps/api`
+  46 tests in `printer-cups-server.test.ts` (6 new managed/verify cases) plus the
+  new `cups-admin-settings.test.ts` (6 source-precedence cases) passed;
+  `apps/web` gained `cupsAdminManaged.test.tsx` (4 cases: managed read-only,
+  successful check, rejected account, hand-managed form stays).
+
 ## 2026-11-24 — Localized calendar picker replaces the native date inputs (`/jobs` and `/control/jobs`)
 
 The custom **From / To** date fields in the Advanced filters panel were native `<input type="date">` controls. A native date input paints its calendar, month names, weekday names and `mm/dd/yyyy`-style order in the *browser* locale, so on a workstation whose Windows locale disagreed with the page language the control contradicted the rest of the UI: English month names on a Thai page, no localized format hint, and no explanation of what the field does. Operators could also type a value the calendar itself never offered. Both queues now share one localized picker.
@@ -1097,4 +1224,3 @@ test, the bulk test now covers undo), typecheck, Control build.
 - EN/TH keys added at parity (`page.printerDetail.language.*`). Layout uses existing primitives (`Panel`/`FormField`/`Select`/`Switch`/`Button`); no new stylesheet, tokens only.
 - Verification: API suite green; web unit suite green (new `printerDetailLanguage.test.tsx` covers save, clear-to-unset and the VIEWER read-only treatment); typecheck + production web build + Playwright pass.
 - Remaining: registration-time language capture (the language a Printers-page direct check detects is still not persisted into the registered printer's metadata) is deliberate follow-up debt.
-

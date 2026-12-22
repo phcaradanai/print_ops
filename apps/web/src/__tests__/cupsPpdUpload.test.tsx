@@ -193,6 +193,10 @@ describe('CUPS add-printer dialog: PPD upload', () => {
     await renderPrinters();
     const dialog = await openAddressForm();
 
+    // A byte-stream address with no PPD is a raw queue: the dialog must say that
+    // HTML/text jobs cannot print through it before the operator creates it.
+    expect(dialog.textContent).toContain(t('en', 'page.printers.cupsRawQueueTitle'));
+
     await chooseFile(dialog, new File(
       [PPD_BYTES],
       'Epson TM-L100.ppd',
@@ -201,6 +205,8 @@ describe('CUPS add-printer dialog: PPD upload', () => {
 
     // The operator sees which file will be installed.
     expect(dialog.textContent).toContain('Epson TM-L100.ppd');
+    // A real driver removes the raw-queue warning.
+    expect(dialog.textContent).not.toContain(t('en', 'page.printers.cupsRawQueueTitle'));
 
     await act(async () => {
       buttonByText(dialog, t('en', 'page.printers.cupsAddAction')).click();

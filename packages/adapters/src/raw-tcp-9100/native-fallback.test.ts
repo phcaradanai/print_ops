@@ -4,16 +4,21 @@ import { describe, expect, it } from 'vitest';
 import {
   canRasterizeLanguage,
   classifyNativeFallbackSource,
+  composePbmPages,
   createNativeFallbackRenderer,
   encodeEscPosRaster,
   encodeNativeRaster,
   encodeZplRaster,
+  inkOf,
   looksLikeNativePrinterPayload,
+  MAX_LABEL_PAGES,
   MAX_NATIVE_COPIES,
   mmToDots,
+  normalizeRotation,
   normalizeNativeCopies,
   parsePbm,
   parsePdfPageCount,
+  rotatePbm,
   resolveNativePageGeometry,
   SCRIPT_BLOCKED_CSP,
   validateNativeCopies,
@@ -63,6 +68,11 @@ interface FakeRunnerOptions {
   pdfinfoOutcome?: NativeCommandOutcome;
   /** Page count reported by the fake `pdfinfo`; defaults to 1. */
   pages?: number;
+  /**
+   * Page count as a function of the fit-to-one-label `zoom` written into the
+   * document, so the shrink loop can be exercised without Chromium.
+   */
+  pagesForZoom?: (zoom: number) => number;
   /** When set, pdftoppm returns this outcome instead of producing a PBM. */
   pdftoppmOutcome?: NativeCommandOutcome;
   /** Skip writing the PDF even though chromium "succeeded". */
@@ -75,11 +85,19 @@ interface FakeRunnerOptions {
 /** Stand-in for `chromium` / `pdfinfo` / `pdftoppm`: writes the files the real binaries would. */
 function fakeRunner(options: FakeRunnerOptions = {}): { run: NativeCommandRunner; calls: string[] } {
   const calls: string[] = [];
+  let pages = options.pages ?? 1;
   const run: NativeCommandRunner = async (file, args) => {
     calls.push(file);
     if (file === 'chromium') {
       if (options.chromiumOutcome) return options.chromiumOutcome;
       const htmlHref = args.find((arg) => arg.startsWith('file://'));
+      if (htmlHref) {
+        const html = await readFile(fileURLToPath(htmlHref), 'utf8');
+        if (options.pagesForZoom) {
+          const zoom = /body\{zoom:([\d.]+)\}/.exec(html)?.[1];
+          pages = options.pagesForZoom(zoom ? Number(zoom) : 1);
+        }
+      }
       if (htmlHref && options.onChromium) {
         options.onChromium(await readFile(fileURLToPath(htmlHref), 'utf8'), args);
       }
@@ -91,7 +109,7 @@ function fakeRunner(options: FakeRunnerOptions = {}): { run: NativeCommandRunner
     }
     if (file === 'pdfinfo') {
       if (options.pdfinfoOutcome) return options.pdfinfoOutcome;
-      return { ...OK, stdout: `Title: fake\nPages: ${options.pages ?? 1}\nPage size: 50 x 25 mm\n` };
+      return { ...OK, stdout: `Title: fake\nPages: ${pages}\nPage size: 50 x 25 mm\n` };
     }
     if (file === 'pdftoppm') {
       if (options.pdftoppmOutcome) return options.pdftoppmOutcome;
@@ -151,6 +169,88 @@ describe('parsePbm', () => {
 
   it('rejects a P4 magic that is not followed by whitespace', () => {
     expect(() => parsePbm(Buffer.from('P48 2\n\u0000\u0000'))).toThrowError(/P4 magic/i);
+  });
+});
+
+describe('profile rotation on the raster path', () => {
+  // 2x2 raster: top-left and bottom-right printed.
+  // One byte per row (2 dots + 6 padding bits): row 0 '#.', row 1 '.#'.
+  const SQUARE: PbmImage = {
+    widthDots: 2,
+    heightDots: 2,
+    bytesPerRow: 1,
+    data: Buffer.from([0b10000000, 0b01000000]),
+  };
+  const bits = (image: PbmImage): string[] => {
+    const rows: string[] = [];
+    for (let y = 0; y < image.heightDots; y += 1) {
+      let row = '';
+      for (let x = 0; x < image.widthDots; x += 1) {
+        row += ((image.data[y * image.bytesPerRow + (x >> 3)]! >> (7 - (x & 7))) & 1) ? '#' : '.';
+      }
+      rows.push(row);
+    }
+    return rows;
+  };
+
+  it('turns a design by whole quarter turns and swaps the dimensions', () => {
+    expect(bits(SQUARE)).toEqual(['#.', '.#']);
+    expect(bits(rotatePbm(SQUARE, 90))).toEqual(['.#', '#.']);
+    expect(bits(rotatePbm(SQUARE, 180))).toEqual(['#.', '.#']);
+    expect(bits(rotatePbm(rotatePbm(SQUARE, 90), 270))).toEqual(['#.', '.#']);
+
+    const wide = rotatePbm({ widthDots: 8, heightDots: 2, bytesPerRow: 1, data: Buffer.from([0xff, 0x00]) }, 90);
+    expect({ widthDots: wide.widthDots, heightDots: wide.heightDots }).toEqual({ widthDots: 2, heightDots: 8 });
+  });
+
+  it('ignores a rotation that is not a quarter turn', () => {
+    expect(normalizeRotation(45)).toBe(0);
+    expect(normalizeRotation(undefined)).toBe(0);
+    expect(normalizeRotation(-90)).toBe(270);
+  });
+
+  it('carries the profile rotation into the page geometry', () => {
+    const geometry = resolveNativePageGeometry({
+      paperProfile: { widthMm: 100, heightMm: 75, dpi: 203, orientation: 'landscape', rotation: 270 },
+    });
+    expect(geometry.ok && geometry.page.rotationDeg).toBe(270);
+  });
+
+  it('lays a turned design out on the turned page, then turns the bitmap back', async () => {
+    // Media 50x25 mm at 203 dpi; the design is turned 90 degrees, so it must be
+    // laid out on a 25x50 mm page and the finished 8x2 raster must come back as
+    // 2x8 — the media orientation. Laying out at media size first swapped the
+    // encoded label dimensions and the printer fed extra labels.
+    let html = '';
+    const { run } = fakeRunner({ onChromium: (document) => { html = document; } });
+    const renderer = createNativeFallbackRenderer({ run });
+
+    const result = await renderer.render({
+      sourceMime: 'text/html',
+      bytes: Buffer.from('<html><body><p>turned</p></body></html>'),
+      page: { ...PAGE, rotationDeg: 90 },
+    });
+
+    expect(html).toContain('size:25mm 50mm');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.image).toMatchObject({ widthDots: 2, heightDots: 8 });
+  });
+
+  it('stacks the pages of a document onto one media-sized label', () => {
+    // Two 8x2 pages, each with one black dot, onto an 8x4 label.
+    const top: PbmImage = { widthDots: 8, heightDots: 2, bytesPerRow: 1, data: Buffer.from([0x80, 0x00]) };
+    const bottom: PbmImage = { widthDots: 8, heightDots: 2, bytesPerRow: 1, data: Buffer.from([0x40, 0x00]) };
+
+    const composed = composePbmPages([top, bottom], 8, 4);
+
+    expect(composed).toMatchObject({ widthDots: 8, heightDots: 4 });
+    // Both pages contributed ink, and nothing was dropped.
+    expect(inkOf(composed)).toBeGreaterThanOrEqual(2);
+    const firstHalf = inkOf({ ...composed, heightDots: 2, bytesPerRow: 1, data: composed.data.subarray(0, 2) });
+    const secondHalf = inkOf({ ...composed, heightDots: 2, bytesPerRow: 1, data: composed.data.subarray(2, 4) });
+    expect(firstHalf).toBeGreaterThan(0);
+    expect(secondHalf).toBeGreaterThan(0);
   });
 });
 
@@ -550,8 +650,28 @@ describe('createNativeFallbackRenderer', () => {
     expect(rasterizedPdf?.subarray(0, 5).toString()).toBe('%PDF-');
   });
 
-  it('refuses a multi-page document instead of silently printing page one', async () => {
+  it('combines a multi-page document onto the one label a label job prints', async () => {
     const { run, calls } = fakeRunner({ pages: 2 });
+    const renderer = createNativeFallbackRenderer({ run });
+
+    const result = await renderer.render({
+      sourceMime: 'application/pdf',
+      bytes: Buffer.from('%PDF-1.4\ndocument\n'),
+      page: PAGE,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Both pages keep their content: scaled and stacked onto one media-sized label.
+    expect(result.pages).toHaveLength(1);
+    expect(result.combinedPages).toBe(2);
+    expect(result.image).toMatchObject({ widthDots: PAGE.widthDots, heightDots: PAGE.heightDots });
+    // Rasterized once per page, each limited to its own page range.
+    expect(calls).toEqual(['pdfinfo', 'pdftoppm', 'pdftoppm']);
+  });
+
+  it('refuses a document that would feed more than the label cap', async () => {
+    const { run, calls } = fakeRunner({ pages: MAX_LABEL_PAGES + 1 });
     const renderer = createNativeFallbackRenderer({ run });
 
     const result = await renderer.render({
@@ -563,13 +683,33 @@ describe('createNativeFallbackRenderer', () => {
     expect(result).toMatchObject({
       ok: false,
       errorCode: 'NATIVE_RENDER_FAILED',
-      reason: 'multi-page-unsupported',
-      detail: { pages: 2 },
+      reason: 'multi-page-too-large',
+      detail: { pages: MAX_LABEL_PAGES + 1 },
     });
-    if (result.ok) return;
-    expect(result.message).toMatch(/single-page/i);
-    // The rasterizer is never reached.
     expect(calls).toEqual(['pdfinfo']);
+  });
+
+  it('never re-flows the layout with CSS: pages are combined as images instead', async () => {
+    // A CSS zoom re-flows absolutely positioned content out of the page and it is
+    // clipped away (a printed label lost its header that way), so the renderer
+    // prints the document as laid out instead of altering it.
+    const { run, calls } = fakeRunner({ pages: 2 });
+    const renderer = createNativeFallbackRenderer({ run });
+
+    const result = await renderer.render({
+      sourceMime: 'text/html',
+      bytes: Buffer.from('<html><body><p>header</p><p>footer</p></body></html>'),
+      page: PAGE,
+    });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.pages).toHaveLength(1);
+    expect(result.combinedPages).toBe(2);
+    expect(result.scale).toBe(1);
+    // Exactly one chromium render, then one raster per page.
+    expect(calls.filter((call) => call === 'chromium')).toHaveLength(1);
+    expect(calls.filter((call) => call === 'pdftoppm')).toHaveLength(2);
   });
 
   it('reports a missing pdfinfo as NATIVE_RENDER_UNAVAILABLE', async () => {

@@ -441,6 +441,125 @@ describe('PUT /printers/cups-admin', () => {
   });
 });
 
+/**
+ * A station deployed from the station stack gets its CUPS account from
+ * `CUPS_ADMIN_USER`/`CUPS_ADMIN_PASSWORD`: the CUPS container provisions that
+ * user (infra/docker/cups/bootstrap.sh) and the app only reads it. The dialog
+ * must therefore never ask for a password on such a station, and an in-app save
+ * must not silently pretend to change anything.
+ */
+describe('deployment-managed CUPS administrator account', () => {
+  function managedAdmin(credentials?: { user: string; password: string }) {
+    const save = vi.fn(async () => undefined);
+    const clear = vi.fn(async () => undefined);
+    return {
+      read: async () => credentials,
+      save,
+      clear,
+      status: async () => ({ configured: true, user: 'printops', source: 'env', managed: true }),
+    };
+  }
+
+  function adapterVerifying(probe: CupsAdminCredentialProbe) {
+    return class VerifyingAdapter extends CupsPrinterAdapter {
+      override async verifyAdminCredentials(): Promise<CupsAdminCredentialProbe> {
+        return probe;
+      }
+    };
+  }
+
+  async function buildManagedHarness(
+    probe: CupsAdminCredentialProbe,
+    credentials?: { user: string; password: string },
+  ) {
+    const admin = managedAdmin(credentials);
+    const Adapter = adapterVerifying(probe);
+    const h = await buildHarness({
+      cups: new Adapter({ server: 'printops-cups:631', runCapture: reachableClient() }),
+      cupsAdmin: admin,
+    });
+    return { ...h, admin };
+  }
+
+  const credentials = { user: 'printops', password: 'from-deployment' };
+
+  it('reports the deployment account as managed and read-only', async () => {
+    const h = await buildManagedHarness({ ok: true, httpStatus: 200 }, credentials);
+    const response = await getJson(h, '/printers/cups-admin');
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ configured: true, user: 'printops', source: 'env', managed: true });
+  });
+
+  it('refuses to overwrite the account the deployment provisions', async () => {
+    const h = await buildManagedHarness({ ok: true, httpStatus: 200 }, credentials);
+    const response = await h.app.inject({
+      method: 'PUT',
+      url: '/printers/cups-admin',
+      headers: { authorization: `Bearer ${h.token}` },
+      payload: { user: 'operator', password: 'Typed-in-the-ui1!' },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'CUPS_ADMIN_MANAGED' });
+    expect(h.admin.save).not.toHaveBeenCalled();
+  });
+
+  it('refuses to clear the account the deployment provisions', async () => {
+    const h = await buildManagedHarness({ ok: true, httpStatus: 200 }, credentials);
+    const response = await h.app.inject({
+      method: 'DELETE',
+      url: '/printers/cups-admin',
+      headers: { authorization: `Bearer ${h.token}` },
+    });
+    expect(response.statusCode).toBe(409);
+    expect(response.json()).toMatchObject({ code: 'CUPS_ADMIN_MANAGED' });
+    expect(h.admin.clear).not.toHaveBeenCalled();
+  });
+
+  it('checks the deployment account without saving it', async () => {
+    const h = await buildManagedHarness({ ok: true, httpStatus: 200 }, credentials);
+    const response = await h.app.inject({
+      method: 'POST',
+      url: '/printers/cups-admin/verify',
+      headers: { authorization: `Bearer ${h.token}` },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({ configured: true, user: 'printops', ok: true, httpStatus: 200 });
+    expect(h.admin.save).not.toHaveBeenCalled();
+  });
+
+  it('reports a rejected deployment account so the dialog can explain it', async () => {
+    const h = await buildManagedHarness({
+      ok: false,
+      reason: 'unauthorized',
+      httpStatus: 401,
+      message: 'CUPS rejected the administrator credentials (HTTP 401)',
+    }, credentials);
+    const response = await h.app.inject({
+      method: 'POST',
+      url: '/printers/cups-admin/verify',
+      headers: { authorization: `Bearer ${h.token}` },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toMatchObject({
+      configured: true,
+      ok: false,
+      reason: 'unauthorized',
+      httpStatus: 401,
+    });
+  });
+
+  it('answers "missing" when the station has no account at all', async () => {
+    const h = await buildManagedHarness({ ok: true, httpStatus: 200 }, undefined);
+    const response = await h.app.inject({
+      method: 'POST',
+      url: '/printers/cups-admin/verify',
+      headers: { authorization: `Bearer ${h.token}` },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ configured: false, ok: false, reason: 'missing' });
+  });
+});
+
 describe('GET /printers/cups-ppds', () => {
   it('lists the drivers the CUPS server can install, filtered by search', async () => {
     const h = await buildHarness({ runCapture: capture({ 'lpinfo -m': { stdout: `EPSON/tm-ba-thermal-rastertotmtr-203.ppd EPSON TM Thermal (203dpi)\nEPSON/tm-ba-thermal-rastertotmtr-180.ppd EPSON TM Thermal (180dpi)\nfoomatic-db-compressed-ppds:0/ppd/foomatic-ppd/HP-LaserJet-4.ppd HP LaserJet 4 Foomatic/ljet4` } }) });

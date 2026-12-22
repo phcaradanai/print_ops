@@ -140,6 +140,18 @@ interface CupsAdminStatus {
   configured: boolean;
   user?: string;
   source: 'file' | 'env' | 'none';
+  /** The station's deployment owns the account (CUPS_ADMIN_USER), not this UI. */
+  managed?: boolean;
+}
+
+/** `POST /printers/cups-admin/verify`: can the saved account still manage queues? */
+interface CupsAdminVerification {
+  configured: boolean;
+  user?: string;
+  ok: boolean;
+  reason?: 'unauthorized' | 'http' | 'timeout' | 'unreachable' | 'missing';
+  httpStatus?: number;
+  message?: string;
 }
 
 /** Mirror the server-side default so the field starts with the same name. */
@@ -397,6 +409,28 @@ export default function Printers() {
     cupsAdmin.refresh();
     return true;
   });
+  /**
+   * Read-only proof that the station's account can still manage queues. A
+   * deployment-managed account cannot be re-saved, so this is the only way an
+   * operator can tell a rejected account from a scheduler that is down — without
+   * a terminal on the CUPS host.
+   */
+  const verifyCupsAdmin = useApiAction(async () => {
+    return apiFetch<CupsAdminVerification>('/printers/cups-admin/verify', { method: 'POST' });
+  });
+  const adminManaged = adminStatus?.managed === true;
+  /**
+   * A byte-stream device (socket/escposack/lpd/usb) gets a `raw` queue unless the
+   * operator picks a real PPD. A raw queue forwards whatever PrintOps sends
+   * untouched, so the HTML/RAW_TEXT templates — which PrintOps turns into a PDF
+   * for CUPS — reach the label printer as `%PDF-1.4…` and print nothing while
+   * CUPS still reports the job completed. That silent failure is what this
+   * warning exists for: the direct (TCP) printer path, or a vendor PPD, is the
+   * working route for those templates.
+   */
+  const byteStreamDevice = /^(socket|escposack|lpd|usb):\/\//i.test(manualUri.trim());
+  // An uploaded PPD installs a real driver, so it removes the raw-queue risk too.
+  const rawQueueRisk = byteStreamDevice && !uploadedPpd && (manualPpd === '' || manualPpd === 'raw');
   const createdQueue = createCupsQueue.result;
   const readinessMessage = (code: CupsReadinessCode | undefined): string | undefined => {
     if (code === 'MISSING_FILTER') return t('page.printers.cupsReadinessMissingFilter');
@@ -686,6 +720,11 @@ export default function Printers() {
                         <Stack gap="sm">
                           <Text weight="semibold">{t('page.printers.cupsDriver')}</Text>
                           <Text tone="muted" wrap>{t('page.printers.cupsDriverHint')}</Text>
+                          {rawQueueRisk && (
+                            <Alert tone="warning" title={t('page.printers.cupsRawQueueTitle')}>
+                              {t('page.printers.cupsRawQueueBody')}
+                            </Alert>
+                          )}
                           <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
                             <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
                               <FormField label={t('page.printers.cupsDriverSearch')}>
@@ -854,48 +893,80 @@ export default function Printers() {
                   </Fieldset>
 
                   <Fieldset legend={t('page.printers.cupsAdminTitle')} description={t('page.printers.cupsAdminHint')}>
-                    <Text tone="muted" wrap>
-                      {adminStatus?.configured
-                        ? t('page.printers.cupsAdminActive').replace('{user}', adminStatus.user ?? '')
-                        : t('page.printers.cupsAdminUnset')}
-                    </Text>
-                    <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                      <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
-                        <FormField label={t('page.printers.cupsAdminUser')}>
-                          {(control) => (
-                            <Input {...control} value={adminUser} autoComplete="username"
-                              onChange={(event) => {
-                                saveCupsAdmin.reset();
-                                setAdminUser(event.target.value);
-                              }} />
-                          )}
-                        </FormField>
-                      </div>
-                      <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
-                        <FormField label={t('page.printers.cupsAdminPassword')}>
-                          {(control) => (
-                            <Input {...control} type="password" value={adminPassword} autoComplete="current-password"
-                              onChange={(event) => {
-                                saveCupsAdmin.reset();
-                                setAdminPassword(event.target.value);
-                              }} />
-                          )}
-                        </FormField>
-                      </div>
-                    </Inline>
+                    {adminManaged ? (
+                      <Alert tone="info" title={t('page.printers.cupsAdminManagedTitle')}>
+                        {t('page.printers.cupsAdminManagedBody').replace('{user}', adminStatus?.user ?? '')}
+                      </Alert>
+                    ) : (
+                      <>
+                        <Text tone="muted" wrap>
+                          {adminStatus?.configured
+                            ? t('page.printers.cupsAdminActive').replace('{user}', adminStatus.user ?? '')
+                            : t('page.printers.cupsAdminUnset')}
+                        </Text>
+                        <Inline gap="sm" style={{ alignItems: 'flex-end', flexWrap: 'wrap' }}>
+                          <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
+                            <FormField label={t('page.printers.cupsAdminUser')}>
+                              {(control) => (
+                                <Input {...control} value={adminUser} autoComplete="username"
+                                  onChange={(event) => {
+                                    saveCupsAdmin.reset();
+                                    setAdminUser(event.target.value);
+                                  }} />
+                              )}
+                            </FormField>
+                          </div>
+                          <div style={{ flex: '1 1 10rem', minWidth: 0 }}>
+                            <FormField label={t('page.printers.cupsAdminPassword')}>
+                              {(control) => (
+                                <Input {...control} type="password" value={adminPassword} autoComplete="current-password"
+                                  onChange={(event) => {
+                                    saveCupsAdmin.reset();
+                                    setAdminPassword(event.target.value);
+                                  }} />
+                              )}
+                            </FormField>
+                          </div>
+                        </Inline>
+                        <Inline gap="sm">
+                          <Button variant="secondary" busy={saveCupsAdmin.pending}
+                            disabled={!adminUser.trim() || !adminPassword}
+                            onClick={() => void saveCupsAdmin.run()}>
+                            {t('page.printers.cupsAdminSave')}
+                          </Button>
+                        </Inline>
+                        {saveCupsAdmin.error != null && (isCupsAdminRequired(saveCupsAdmin.error) ? (
+                          <Alert tone="error" title={t('page.printers.cupsAdminRequiredTitle')}>
+                            {t('page.printers.cupsAdminRequiredBody')}
+                          </Alert>
+                        ) : <ErrorState error={saveCupsAdmin.error} />)}
+                        {saveCupsAdmin.result && <Alert tone="success">{t('page.printers.cupsAdminSaved')}</Alert>}
+                      </>
+                    )}
+                    {/* One button for both account kinds: a managed account cannot
+                        be re-saved, so this is the only in-app proof that CUPS
+                        still accepts it for queue changes. */}
                     <Inline gap="sm">
-                      <Button variant="secondary" busy={saveCupsAdmin.pending}
-                        disabled={!adminUser.trim() || !adminPassword}
-                        onClick={() => void saveCupsAdmin.run()}>
-                        {t('page.printers.cupsAdminSave')}
+                      <Button variant="secondary" busy={verifyCupsAdmin.pending}
+                        disabled={!adminStatus?.configured}
+                        onClick={() => void verifyCupsAdmin.run()}>
+                        {t('page.printers.cupsAdminVerify')}
                       </Button>
                     </Inline>
-                    {saveCupsAdmin.error != null && (isCupsAdminRequired(saveCupsAdmin.error) ? (
-                      <Alert tone="error" title={t('page.printers.cupsAdminRequiredTitle')}>
-                        {t('page.printers.cupsAdminRequiredBody')}
+                    {verifyCupsAdmin.error != null && <ErrorState error={verifyCupsAdmin.error} />}
+                    {verifyCupsAdmin.result != null && (verifyCupsAdmin.result.ok ? (
+                      <Alert tone="success">{t('page.printers.cupsAdminVerified')}</Alert>
+                    ) : (
+                      <Alert tone="error" title={t('page.printers.cupsAdminVerifyFailedTitle')}>
+                        {verifyCupsAdmin.result.configured
+                          ? t('page.printers.cupsAdminVerifyFailedBody')
+                            .replace('{message}', verifyCupsAdmin.result.message ?? '')
+                          : t('page.printers.cupsAdminVerifyMissing')}
                       </Alert>
-                    ) : <ErrorState error={saveCupsAdmin.error} />)}
-                    {saveCupsAdmin.result && <Alert tone="success">{t('page.printers.cupsAdminSaved')}</Alert>}
+                    ))}
+                    {verifyCupsAdmin.result != null && !verifyCupsAdmin.result.ok && adminManaged && (
+                      <Text tone="muted" wrap>{t('page.printers.cupsAdminVerifyManagedHint')}</Text>
+                    )}
                   </Fieldset>
                 </Stack>
               </TabPanel>

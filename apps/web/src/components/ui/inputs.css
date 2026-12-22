@@ -119,7 +119,6 @@
   align-items: center;
   gap: var(--spacing-xs);
   color: var(--neutral-text);
-  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -130,8 +129,12 @@
   white-space: nowrap;
 }
 
+/* The label is the only thing that says what the toggle switches. It used to be
+   display:none, which left a bare "on/off" pill on screens that have no Fieldset
+   legend (Printer Detail → command language). */
 .ui-switch__label {
-  display: none;
+  display: block;
+  overflow-wrap: anywhere;
 }
 .ui-switch > input {
   position: absolute;
@@ -176,10 +179,19 @@
 }
 .ui-switch__copy { display: grid; min-width: 0; gap: 0.1rem; }
 .ui-switch__label { font-size: var(--font-body-size); font-weight: 600; line-height: 1.4; }
-.ui-switch__state { font-size: var(--font-label-size); font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; }
+.ui-switch__state { font-size: var(--font-label-size); font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; white-space: nowrap; }
 .ui-switch__state--on { color: var(--state-success-text); }
 .ui-switch__state--off { color: var(--state-danger-text); }
-.ui-switch__description { color: var(--neutral-text-muted); font-size: var(--font-label-size); line-height: 1.4; }
+/* Thai copy has no spaces between words, so it only breaks with an explicit
+   overflow-wrap; without white-space:normal the inherited nowrap (removed above,
+   but kept here for safety) pushed the description out of the panel. */
+.ui-switch__description {
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .ui-switch:hover:not(.is-disabled) .ui-switch__track { border-color: var(--primary); }
 .ui-switch > input:focus-visible + .ui-switch__track { outline: 2px solid var(--primary); outline-offset: 2px; }
 .ui-switch.is-disabled { cursor: not-allowed; }

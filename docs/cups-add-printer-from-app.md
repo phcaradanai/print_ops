@@ -18,13 +18,77 @@ This works for two kinds of device:
 
 1. CUPS is reachable from the app and saved on the Printers page
    (`PUT /printers/cups-server`).
-2. The **CUPS administrator account** is saved once on the Printers page
+2. The **CUPS administrator account** exists on the CUPS host and is known to the
+   app (see [The account comes from the deployment](#the-account-comes-from-the-deployment)
+   for stations deployed from the stack file, or save it once on the Printers page
    (`PUT /printers/cups-admin`). CUPS requires `@SYSTEM` credentials for queue
    management, so without it the API answers `403 CUPS_ADMIN_REQUIRED`.
 3. The CUPS server has the driver you want. For Epson TM thermal printers the
    `registry.pg.xenex.io/cups:epson-thermal-*` image ships
    `EPSON/tm-ba-thermal-rastertotmtr-203.ppd` (203 dpi) and the `escposack://`
    backend. `GET /printers/cups-ppds` lists what the scheduler actually has.
+
+## The account comes from the deployment
+
+`403 CUPS_ADMIN_REQUIRED` with *"CUPS rejected the administrator credentials
+(HTTP 401)"* means CUPS does not recognise the account — and the PrintOps
+dashboard login can never be that account. CUPS authorizes queue management with
+a **system user on the CUPS host** that belongs to its administrator group
+(`SystemGroup lpadmin`, referenced as `@SYSTEM` in `cupsd.conf`). A dashboard
+account such as `sysadmin@printerops.local` is a row in PrintOps' own database;
+CUPS answers 401 for it no matter which role the user has in the app. Nothing in
+the web UI can create that system user, because it lives in the CUPS container's
+`/etc/passwd`, not in a volume.
+
+So the station's deployment provisions it. `infra/docker/cups/bootstrap.sh` runs
+as the CUPS service's entrypoint (`docker-compose.server.stack.yml`,
+`docker-compose.swarm.yml`), creates or repairs the account from the stack
+environment, and then starts the image's normal command:
+
+```yaml
+  cups:
+    entrypoint: ["/bin/sh", "/opt/printops/cups-bootstrap"]
+    environment:
+      CUPS_ADMIN_USER: "${CUPS_ADMIN_USER:-printops}"
+      CUPS_ADMIN_PASSWORD: "${CUPS_ADMIN_PASSWORD:-printops-cups-2026}"
+      CUPS_ADMIN_GROUP: "${CUPS_ADMIN_GROUP:-lpadmin}"
+    configs:
+      - source: cups_bootstrap
+        target: /opt/printops/cups-bootstrap
+        mode: 0555
+```
+
+The app service receives the **same two variables**, so the account becomes
+*deployment managed*:
+
+- `GET /printers/cups-admin` reports `{ configured: true, source: "env", managed: true }`.
+- The CUPS dialog shows the account read-only ("CUPS account provided by this
+  station") — no user name or password is typed anywhere.
+- `PUT`/`DELETE /printers/cups-admin` answer `409 CUPS_ADMIN_MANAGED`: the
+  environment wins, so a stale `data/cups-admin.json` from an earlier build can
+  never shadow the deployment account.
+- **Test the account** (`POST /printers/cups-admin/verify`) proves the account
+  against CUPS' `@SYSTEM`-protected `/admin/conf/cupsd.conf` without saving
+  anything, so an operator can tell a rejected account from a scheduler that is
+  down — without a terminal on the CUPS host.
+
+Change the password by editing `CUPS_ADMIN_PASSWORD` in the stack `.env` and
+redeploying; the bootstrap is idempotent and repairs an existing user (group
+membership and password included) on every start. Keep `CUPS_ADMIN_PASSWORD_FILE`
+free for a Docker secret: the app reads the same file when
+`CUPS_ADMIN_PASSWORD_FILE` is set.
+
+The script is shipped as a compose `config`, which `docker stack deploy` and
+Compose v2 both mount for you. A `docker-compose` v1 or an old Portainer release
+cannot mount `configs` from a `file:` source; on those, use the bind mount the
+compose file leaves commented right under the `configs` block.
+
+**When this does not apply:** a station whose CUPS runs on the *host* rather than
+in the stack (the desktop/app stack mounts `/run/cups/cups.sock`) still needs a
+host user, because a unix-socket peer credential from the app container is not a
+CUPS user. Create it once on that host
+(`useradd -m -G lpadmin <user>`, then save it in the dialog) — that is the path
+below.
 
 ## Operator flow (Printers page)
 
@@ -118,11 +182,14 @@ checks the queue's device URI on the CUPS side.
 means the app sent the saved account and **CUPS rejected it**. The network and
 the queue request are fine; the credential is not. Common causes:
 
-1. Wrong password, or the password was changed on the CUPS host after it was saved.
-2. The user exists but is **not in the scheduler's administrator group**
+1. The account is the **PrintOps dashboard login** (an email such as
+   `sysadmin@printerops.local`) instead of a CUPS system user — the most common
+   cause by far. See [The account comes from the deployment](#the-account-comes-from-the-deployment).
+2. Wrong password, or the password was changed on the CUPS host after it was saved.
+3. The user exists but is **not in the scheduler's administrator group**
    (`lpadmin`, referenced as `@SYSTEM` in `cupsd.conf`). CUPS answers 401, not 403.
-3. The saved account belongs to a different CUPS server than the one now selected.
-4. The account is locked/expired in the host's PAM configuration.
+4. The saved account belongs to a different CUPS server than the one now selected.
+5. The account is locked/expired in the host's PAM configuration.
 
 Check the credential from the App container (replace `<app>` and `printops-cups`):
 
@@ -148,4 +215,3 @@ with the same guidance, so a rejected account is never stored. Older builds
 store it silently and only fail when a printer is added. The dialog also shows
 this guidance with a direct **Go to connection settings** action when an add
 fails with that code.
-

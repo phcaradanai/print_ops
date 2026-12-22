@@ -66,7 +66,13 @@ function fakeRenderer(result?: NativeRasterResult): FakeRenderer {
     renderer: {
       async render(input: NativeRasterInput): Promise<NativeRasterResult> {
         calls.push(input);
-        return result ?? { ok: true, image: IMAGE, sourceKind: 'html', renderer: 'chromium+pdftoppm' };
+        return result ?? {
+          ok: true,
+          image: IMAGE,
+          pages: [IMAGE],
+          sourceKind: 'html',
+          renderer: 'chromium+pdftoppm',
+        };
       },
     },
   };

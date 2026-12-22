@@ -129,8 +129,11 @@ describe('explainApiError', () => {
         code: 'NATIVE_PAYLOAD_REQUIRED',
       }),
     );
-    expect(refused.causeKey).toBe('errorAdvice.spooler.advice');
-    expect(refused.actionKey).toBe('errorAdvice.spooler.action');
+    // The spooler group used to cover every NATIVE_* code, which told operators
+    // to check the runner daemon and spooler queue. A payload that never left
+    // the app is a document/conversion problem, so it has its own group.
+    expect(refused.causeKey).toBe('errorAdvice.nativeRender.advice');
+    expect(refused.actionKey).toBe('errorAdvice.nativeRender.action');
     expectTranslated(refused.causeKey);
     expectTranslated(refused.actionKey);
 

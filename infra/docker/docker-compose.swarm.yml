@@ -30,11 +30,31 @@ services:
     # name makes a second project (or a previous stack) fail with
     # "container name is already in use". The alias below gives the stable DNS
     # name instead. Logs: docker compose -p <project> logs cups
+    #
+    # CUPS authorizes queue changes with a *system* account in its administrator
+    # group (SystemGroup lpadmin / @SYSTEM), never with a PrintOps dashboard
+    # account. This bootstrap creates that account from the stack environment and
+    # then starts the image's own command, so adding a printer in the app needs no
+    # typing and no useradd/lpadmin on the host.
+    entrypoint: ["/bin/sh", "/opt/printops/cups-bootstrap"]
+    environment:
+      CUPS_ADMIN_USER: "${CUPS_ADMIN_USER:-printops}"
+      # Change this in .env for a station that is reachable from other hosts.
+      CUPS_ADMIN_PASSWORD: "${CUPS_ADMIN_PASSWORD:-printops-cups-2026}"
+      CUPS_ADMIN_GROUP: "${CUPS_ADMIN_GROUP:-lpadmin}"
     ports:
       - "${PRINTOPS_CUPS_BIND_ADDRESS:-127.0.0.1}:${PRINTOPS_CUPS_PORT:-631}:631"
     volumes:
       - cups_etc:/etc/cups
       - cups_spool:/var/spool/cups
+    configs:
+      - source: cups_bootstrap
+        target: /opt/printops/cups-bootstrap
+        mode: 0555
+    # Older `docker-compose` v1 / Portainer releases do not understand `configs`
+    # with a `file:` source. On those, replace the block above with a bind mount:
+    #   - volumes: [ ..., "./cups/bootstrap.sh:/opt/printops/cups-bootstrap:ro" ]
+    # (the path must exist next to this file on the host that starts the stack).
     networks:
       nginx_net:
       printops_net:
@@ -62,7 +82,7 @@ services:
         window: 120s
 
   app:
-    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.78}
+    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.85}
     init: true
     environment:
       PRINTOPS_DEV_SEED: "${PRINTOPS_DEV_SEED:-true}"
@@ -78,6 +98,11 @@ services:
       # Must stay below stop_grace_period below.
       PRINTOPS_SHUTDOWN_TIMEOUT_MS: "${PRINTOPS_SHUTDOWN_TIMEOUT_MS:-20000}"
       CUPS_SERVER: "printops-cups:631"
+      # The same account the CUPS service provisions at start-up, so the account
+      # is deployment managed: the CUPS dialog shows it read-only and queue
+      # creation never asks the operator for a CUPS password.
+      CUPS_ADMIN_USER: "${CUPS_ADMIN_USER:-printops}"
+      CUPS_ADMIN_PASSWORD: "${CUPS_ADMIN_PASSWORD:-printops-cups-2026}"
     ports:
       # Swarm has no per-port host_ip binding (the service PortConfig has no
       # HostIP field), so on Swarm this is published on the node's interfaces.
@@ -131,7 +156,7 @@ services:
       # > PRINTOPS_SHUTDOWN_TIMEOUT_MS so SIGTERM draining can finish.
 
   runner:
-    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.78}
+    image: registry.pg.xenex.io/printops-app:${PRINTOPS_APP_VERSION:-0.1.85}
     command: ["/usr/local/bin/printops-runner", "run"]
     healthcheck:
       disable: true
@@ -196,6 +221,12 @@ networks:
     # `driver: overlay` here made the whole file fail outside Swarm
     # ("This node is not a swarm manager"), which is why it is omitted.
     attachable: true
+
+configs:
+  # Provisions the CUPS administrator account before cupsd starts. A config (not
+  # a bind mount) so `docker stack deploy` ships the file to the station node.
+  cups_bootstrap:
+    file: ./cups/bootstrap.sh
 
 volumes:
   app_data:

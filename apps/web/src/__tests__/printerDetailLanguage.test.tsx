@@ -219,3 +219,37 @@ describe('Printer detail page: native language editor', () => {
       .toBe(false);
   });
 });
+
+/**
+ * Operators could not tell why printing worked straight to a label printer but
+ * failed through CUPS, so the language panel states what each choice can print.
+ */
+describe('Printer detail page: what the chosen language can print', () => {
+  it('warns that HTML/text jobs fail while no language is declared', async () => {
+    await renderDetail();
+
+    expect(document.body.textContent).toContain(t('en', 'page.printerDetail.language.capability.unset'));
+  });
+
+  it('explains what ZPL unlocks and that TSPL cannot take HTML/text jobs', async () => {
+    await renderDetail();
+    const select = controlForLabel(document.body, t('en', 'page.printerDetail.language.label'));
+    if (!(select instanceof HTMLSelectElement)) throw new Error('language select is missing');
+
+    await setSelectValue(select, 'zpl');
+    await flush();
+    expect(document.body.textContent).toContain(t('en', 'page.printerDetail.language.capability.zpl'));
+
+    await setSelectValue(select, 'tspl');
+    await flush();
+    expect(document.body.textContent).toContain(t('en', 'page.printerDetail.language.capability.tspl'));
+    expect(document.body.textContent).not.toContain(t('en', 'page.printerDetail.language.capability.zpl'));
+  });
+
+  it('tells a CUPS printer that this setting does not apply to it', async () => {
+    printerState = { ...printerState, protocol: 'cups', connectionUri: 'cups://queue-1' };
+    await renderDetail();
+
+    expect(document.body.textContent).toContain(t('en', 'page.printerDetail.language.capability.cups'));
+  });
+});

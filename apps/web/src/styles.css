@@ -4627,6 +4627,9 @@ td > .state-panel--empty {
   font-size: var(--font-label-size);
   line-height: var(--font-label-line-height);
   color: var(--neutral-text-muted);
+  /* Thai has no inter-word spaces: without this, one long Thai run overflows the
+     field (and its panel) instead of wrapping. */
+  overflow-wrap: anywhere;
 }
 
 .ui-field-error {
@@ -4635,6 +4638,7 @@ td > .state-panel--empty {
   line-height: var(--font-label-line-height);
   color: var(--danger-action);
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 .ui-field input:not(:where(.ui-input, .ui-select, .ui-textarea)),

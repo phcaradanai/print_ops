@@ -113,6 +113,34 @@ export default function PrinterDetail() {
 
   const languageDirty = draftLanguage !== serverLanguage || draftProbe !== serverProbe;
 
+  /**
+   * What this printer can actually print with the selected command language.
+   *
+   * An operator had no way to answer "why does printing work straight to the
+   * printer but not through CUPS?", so the panel now states the capability of
+   * each choice instead of only naming it. The CUPS branch matters most: the
+   * command language is a *direct* (TCP) setting, and a raw CUPS queue cannot
+   * translate PDF/HTML at all — it only forwards bytes.
+   */
+  const languageCapability = (() => {
+    if (printer?.protocol === 'cups') {
+      return t('page.printerDetail.language.capability.cups');
+    }
+    if (printer?.protocol !== 'raw-tcp-9100' && printer?.protocol !== 'raw_tcp_9100') {
+      return t('page.printerDetail.language.capability.other');
+    }
+    if (draftLanguage === 'zpl') return t('page.printerDetail.language.capability.zpl');
+    if (draftLanguage === 'escpos') return t('page.printerDetail.language.capability.escpos');
+    if (draftLanguage === 'tspl') return t('page.printerDetail.language.capability.tspl');
+    return t('page.printerDetail.language.capability.unset');
+  })();
+  // Warning only where the current choice cannot print the station's HTML/text
+  // templates; a working choice must not look like a problem.
+  const languageCapabilityTone: 'info' | 'warning' = printer?.protocol !== 'cups'
+    && (draftLanguage === 'tspl' || draftLanguage === '')
+    ? 'warning'
+    : 'info';
+
   const saveLanguage = useApiAction(async () => {
     const updated = await apiFetch<Printer>(`/printers/${id}/metadata`, {
       method: 'PUT',
@@ -289,7 +317,7 @@ export default function PrinterDetail() {
 
         <Panel title={t('page.printerDetail.language.title')}>
           <Stack gap="md">
-            <Text tone="muted">
+            <Text tone="muted" wrap>
               {t('page.printerDetail.language.description')}
             </Text>
             <FormField label={t('page.printerDetail.language.label')}>
@@ -307,6 +335,9 @@ export default function PrinterDetail() {
                 </Select>
               )}
             </FormField>
+            <Alert tone={languageCapabilityTone}>
+              {languageCapability}
+            </Alert>
             <Switch
               label={t('page.printerDetail.language.probe')}
               onLabel={t('status.enabled')}

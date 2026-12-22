@@ -1,2 +1,5 @@
 # CUPS runs these inside Linux containers; a CRLF shebang breaks them.
 cups-epson/backend/* text eol=lf
+# Mounted as the CUPS service entrypoint, so it must stay LF too: a stack
+# deployed from a Windows checkout must not ship a CRLF script.
+infra/docker/cups/*.sh text eol=lf

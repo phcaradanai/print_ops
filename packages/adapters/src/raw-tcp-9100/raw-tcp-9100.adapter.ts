@@ -471,21 +471,39 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
       });
     }
 
-    // 5. Encode copies inside the native stream, then write the buffer once.
-    const payload = encodeNativeRaster(rendered.image, language, copies);
+    // 5. Encode copies inside the native stream, then write the buffer once. A
+    //    multi-page document becomes one label per page in the same stream, so
+    //    the operator gets every page instead of a refusal — and nothing is
+    //    silently dropped.
+    // An injected renderer may only report the first page; treat that as one label.
+    const labels = rendered.pages && rendered.pages.length > 0 ? rendered.pages : [rendered.image];
+    const payload = Buffer.concat(labels.map((page) => encodeNativeRaster(page, language, copies)));
     const evidence = {
       sourceMime,
       language,
       widthDots: rendered.image.widthDots,
       heightDots: rendered.image.heightDots,
       copies,
+      labels: labels.length,
+      ...(rendered.combinedPages ? { combinedPages: rendered.combinedPages } : {}),
+      ...(rendered.scale !== undefined && rendered.scale < 1
+        ? { fitScale: Number(rendered.scale.toFixed(2)) }
+        : {}),
     };
+    const labelsNote = rendered.combinedPages && rendered.combinedPages > 1
+      ? `the document was ${rendered.combinedPages} pages and was combined onto one label`
+      : rendered.scale !== undefined && rendered.scale < 1
+        ? `the document was scaled to ${Math.round(rendered.scale * 100)}% so it fits one label`
+        : labels.length > 1
+          ? `the document was ${labels.length} pages, so ${labels.length} labels were sent (one per page)`
+          : undefined;
     return this.deliver(
       connectionUri,
       payload,
       cmd.jobId,
       { language, ...(snmp ? { snmp } : {}) },
       { nativeFallback: evidence, ...(languageProbeUsed ? { languageProbeUsed: true } : {}) },
+      labelsNote,
     );
   }
 
@@ -632,6 +650,8 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
     verify?: DeliveryVerification,
     /** Extra job evidence merged into `raw` (e.g. how a bitmap was produced). */
     extraEvidence?: Record<string, unknown>,
+    /** What the operator should know beyond the byte count (e.g. label count). */
+    messageSuffix?: string,
   ): Promise<PrinterAdapterResult> {
     let target: RawTcpTarget;
     try {
@@ -678,7 +698,8 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
       deviceConfirmation: 'raw-tcp-socket-delivery',
       ...extraEvidence,
     };
-    const sentMessage = `Sent ${bytesWritten} bytes to ${target.host}:${target.port}`;
+    const sentMessage = `Sent ${bytesWritten} bytes to ${target.host}:${target.port}`
+      + (messageSuffix ? `; ${messageSuffix}` : '');
     if (!verify) return { success: true, jobId, message: sentMessage, raw };
     return this.verifyDelivery(sentMessage, raw, target, verify, jobId);
   }

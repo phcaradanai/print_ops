@@ -1,3 +1,409 @@
+# PrintOps App 0.1.85
+
+Published for `linux/amd64` from `c8db2ca` plus the working tree on 2026-12-21.
+0.1.84 still printed two labels for a design that fits one: the HTML template lays
+out over two pages at the 100 × 75 mm media, and the renderer printed one label per
+page. A label job must produce one label that shows the whole design.
+
+- **Pages are combined onto one label** (`packages/adapters/src/raw-tcp-9100/native-fallback.ts`)
+  — when the layout needs more than one page (up to the 8-page cap) every page is
+  downscaled and stacked into one media-sized label, centred horizontally and spread
+  over its full height. Nothing is dropped and no CSS is re-flowed (the `zoom` pass
+  that clipped a header is gone). The job message and `raw.nativeFallback` report
+  `combinedPages`, e.g. "the document was 2 pages and was combined onto one label".
+- **Downscale keeps thin strokes** — `scalePbm` OR-s each source box into one
+  destination dot instead of point sampling, which at 50% dropped every second
+  source column and broke small text.
+- Carries 0.1.84 unchanged otherwise: the turned layout (turned page, bitmap turned
+  back to media size), native-failure advice groups, raw-queue warning,
+  per-language capability copy and the Thai layout fixes.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.85` | `sha256:0410dae09758396c65ede0f12a040886f5173dec3f852bd8f9f630a71dc87de0` | `sha256:ab96a1b42d7f73c91952964e64b4c120dcc71f6b6c8185e15f2e0e994020b6b4` |
+
+Verified for this publish:
+
+- Built with `--platform linux/amd64 --build-arg APP_VERSION=0.1.85
+  --build-arg SOURCE_REVISION=c8db2ca-dirty`; the in-image gate passed.
+- `docker push` reported `0.1.85: digest: sha256:ab96a1b4…`; the OCI index lists
+  `linux/amd64` at `sha256:0410dae0…`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.85` →
+  **PASS**.
+- `packages/adapters` native-fallback 60 tests pass, including "combines a
+  multi-page document onto the one label a label job prints" and "stacks the pages
+  of a document onto one media-sized label"; `npm run typecheck` (TypeScript + Go)
+  is clean.
+- Not verified here: the label on paper. The combined label should carry both
+  header and footer, turned like the design.
+- Trade-off to know: a document-sized template combined onto a 100 × 75 mm label is
+  ~50% smaller per page. Laying the template out for the label itself prints it at
+  full size.
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.85
+docker stack deploy -c <stack file> <stack name>   # or: docker compose ... up -d
+```
+
+Still pending: the guard that refuses a PDF/HTML job submitted to a raw CUPS
+queue, a language-aware test print, and a clearer `socket-only` status line.
+
+---
+
+# PrintOps App 0.1.84
+
+Published for `linux/amd64` from `c8db2ca` plus the working tree on 2026-12-21.
+With 0.1.83, the same job printed **three** labels where it used to print two.
+
+- **A turned design is now laid out on the turned page** — 0.1.83 applied the
+  profile rotation to the finished bitmap, which swapped its dimensions: the media
+  is 100 × 75 mm (800 × 600 dots), but the encoded label became 600 × 800 dots, so
+  it ran past the end of the label and the printer fed extra stock (two pages × the
+  overrun = three labels). The renderer now lays the document out on the turned page
+  (75 × 100 mm for a 90/270 degree design — `@page{size:25mm 50mm}` in the written
+  HTML for the test profile) and then turns the raster back to media orientation, so
+  the encoded label is exactly media-sized again.
+- Carries 0.1.83 unchanged otherwise: rotation honoured at all, document printed
+  exactly as laid out (one label per page, capped at 8, trailing blank page
+  dropped), native-failure advice groups, raw-queue warning, per-language
+  capability copy and the Thai layout fixes.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.84` | `sha256:df462ae84aa4a8e427286da679a14e103a8b244bf4dcf4859f1478ed93aa151f` | `sha256:c5ba8883b9b906ebaabccb4bbb5d3ae2e84f72d5520155905e83ce5ca22be14f` |
+
+Verified for this publish:
+
+- Built with `--platform linux/amd64 --build-arg APP_VERSION=0.1.84
+  --build-arg SOURCE_REVISION=c8db2ca-dirty`; the in-image gate passed.
+- `docker push` reported `0.1.84: digest: sha256:c5ba8883…`; the OCI index lists
+  `linux/amd64` at `sha256:df462ae8…`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.84` →
+  **PASS**.
+- `packages/adapters` native-fallback 59 tests pass, including the new "lays a
+  turned design out on the turned page, then turns the bitmap back" (asserts the
+  turned `@page` size and the media-oriented raster); `npm run typecheck`
+  (TypeScript + Go) is clean.
+- Not verified here: the label on paper. After deploy the job message should report
+  one label per page again, and the printed content must be turned like the design.
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.84
+docker stack deploy -c <stack file> <stack name>   # or: docker compose ... up -d
+```
+
+Still pending: the guard that refuses a PDF/HTML job submitted to a raw CUPS
+queue, a language-aware test print, and a clearer `socket-only` status line.
+
+---
+
+# PrintOps App 0.1.83
+
+Published for `linux/amd64` from `c8db2ca` plus the working tree on 2026-12-21.
+The label printed on a station did not match the paper profile shown in the app:
+the design says 100 × 75 mm **rotated 270°** with `header`/`footer` fields, while
+the paper carried only the word `footer`. Two real defects were behind it.
+
+- **The 9100 raster path ignored the profile rotation** — the CUPS and Windows
+  HTML paths apply `profile.rotation` to the document, but the direct raster path
+  never did, so a rotated design printed upright. `resolveNativePageGeometry` now
+  carries `rotationDeg` (`normalizeRotation`, quarter turns only) and the renderer
+  turns the finished bitmap with `rotatePbm` (90/270 swap the dimensions).
+- **0.1.82's fit-to-one-label was removed again** — CSS `zoom` re-flows the page,
+  and an absolutely positioned template then lands outside it and is clipped: the
+  printed photo showed only `footer` because the fitted label had lost the header.
+  The renderer now prints the document **exactly as laid out**, one label per page
+  (still capped at 8), and drops only a trailing blank page. Losing half a label is
+  never acceptable; a template that must fit one label has to be laid out for that
+  media. The job advice says so.
+- Carries 0.1.82 unchanged otherwise (native-failure advice groups, raw-queue
+  warning, per-language capability copy, Thai layout fixes).
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.83` | `sha256:0be9ad94a26a3b2bdc9161ae2558ffb205c85dc58c59b1f470f1a0eb0a1264fc` | `sha256:56e5e439d7d17d5a36195c3d1567faef7844590f8d725634dcc493fd6ea0c560` |
+
+Verified for this publish:
+
+- Built with `--platform linux/amd64 --build-arg APP_VERSION=0.1.83
+  --build-arg SOURCE_REVISION=c8db2ca-dirty`; the in-image gate passed.
+- `docker push` reported `0.1.83: digest: sha256:56e5e439…`; the OCI index lists
+  `linux/amd64` at `sha256:0be9ad94…`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.83` →
+  **PASS**.
+- `packages/adapters` raw-tcp suites 112 tests pass, including rotation
+  (`rotates a design by whole quarter turns`, `ignores a rotation that is not a
+  quarter turn`, `carries the profile rotation into the page geometry`) and the
+  "layout is never shrunk" case; `npm run typecheck` (TypeScript + Go) is clean.
+- Not verified here: the actual turned label on paper (no printer attached to the
+  build host).
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.83
+docker stack deploy -c <stack file> <stack name>   # or: docker compose ... up -d
+```
+
+Still pending: the guard that refuses a PDF/HTML job submitted to a raw CUPS
+queue, a language-aware test print, and a clearer `socket-only` status line.
+
+---
+# PrintOps App 0.1.82
+
+Published for `linux/amd64` from `c8db2ca` plus the working tree on 2026-12-21.
+0.1.81 printed a document-shaped HTML template as two labels (the printed photos
+read `footer` on one and `header` on the other) on a 100 × 75 mm label, when the
+operator expected one. Refusing the job or dropping a page are both worse, so the
+renderer now fits the document onto one label first.
+
+- **Fit-to-one-label** (`packages/adapters/src/raw-tcp-9100/native-fallback.ts`,
+  `raw-tcp-9100.adapter.ts`) — an HTML/text document that lays out over more than
+  one page is re-rendered with `body{zoom: scale}` (`zoom`, not `transform`: only
+  zoom re-flows pagination) using `scale = 1/pages`, up to three attempts and
+  never below `MIN_FIT_SCALE = 0.35`. The result carries `scale`, the adapter
+  records `raw.nativeFallback.fitScale`, and the job message says e.g. "scaled to
+  50% so it fits one label". Only when the floor still cannot fit does the job
+  print one label per page (0.1.81 behaviour, capped at `MAX_LABEL_PAGES = 8`).
+- **Copy** (`apps/web/src/i18n/translations.ts`, EN + TH) — the render-failure
+  advice describes the fit pass and tells the operator to switch to a label-sized
+  template when the fitted text is too small, instead of implying every document
+  is split.
+- Carries 0.1.81/0.1.80 unchanged: one-label-per-page fallback with the 8-label
+  cap, native-failure advice groups, raw-queue warning, per-language capability
+  copy, and the Thai wrap/switch-label layout fixes.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.82` | `sha256:c3316ed7e23b9b57165e0fa6ab7c4c023f75bb1ccc19e602cc52f201db589573` | `sha256:daf32bf99b9d56ad4b6b740d6d7661a107ba6fece8adde4c2ae5b16c0afcfa69` |
+
+Verified for this publish:
+
+- Built with `--platform linux/amd64 --build-arg APP_VERSION=0.1.82
+  --build-arg SOURCE_REVISION=c8db2ca-dirty`; the in-image gate passed.
+- `docker push` reported `0.1.82: digest: sha256:daf32bf9…`; the OCI index lists
+  `linux/amd64` at `sha256:c3316ed7…`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.82` →
+  **PASS**.
+- `packages/adapters` raw-tcp suites 109 tests pass, including the new
+  fit-to-one-label case (two chromium renders, one raster) and the 8-page cap;
+  `apps/web` advice tests pass; `npm run typecheck` (TypeScript + Go) is clean.
+- Not verified here: a real Chromium fit run against the station's template (the
+  build host has no Chromium/CUPS round trip). Watch the first fitted job's
+  message for the reported scale.
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.82
+docker stack deploy -c <stack file> <stack name>   # or: docker compose ... up -d
+```
+
+Still pending: the guard that refuses a PDF/HTML job submitted to a raw CUPS
+queue, a language-aware test print, and a clearer `socket-only` status line.
+
+---
+# PrintOps App 0.1.81
+
+Published for `linux/amd64` from `c8db2ca` plus the working tree on 2026-12-21.
+A label job for an HTML template failed with `NATIVE_RENDER_FAILED` ("renders to 2
+pages, but raw 9100 label printing is single-page") on a 100 × 75 mm profile, and
+the job advice blamed the runner daemon and the spooler queue — both healthy. This
+release makes the document print, and makes the advice match the real cause.
+
+- **One label per document page** (`packages/adapters/src/raw-tcp-9100/`) — the
+  native raster renderer now rasterises every page (`pdftoppm -f N -l N`) and
+  returns `pages[]`; the adapter concatenates one encoded label per page into a
+  single stream. A 2-page document prints 2 labels with no template edit and
+  nothing silently dropped. The job message says how many labels were sent and
+  `raw.nativeFallback.labels` records the count. `MAX_LABEL_PAGES = 8` refuses a
+  page-sized document that would otherwise feed most of the roll, naming the
+  label-template and CUPS alternatives.
+- **Job advice groups the native failures by cause** (`apps/web/src/lib/jobErrorAdvice.ts`,
+  EN + TH) — every `NATIVE_*` code used to map to the spooler group ("check runner
+  daemon connectivity and spooler queue"). They now split into unknown command
+  language → set ZPL/ESC-POS on the printer, missing paper profile → attach the
+  real label size, and render failure → how multi-page behaves and what the cap
+  means. `socket-only` delivery wording is unchanged.
+- Carries 0.1.80 unchanged: raw-queue warning in the CUPS dialog, per-language
+  capability copy on Printer Detail, and the Thai wrap/switch-label layout fixes.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.81` | `sha256:77ce8f692e0351fe2182ad748d429c9d2113aa9ca7a0b38c0859b455f7f55359` | `sha256:36c7bb53bb8d08175f80bfa954f1de940477976ebfd13873c0fb220567ad71f2` |
+
+Verified for this publish:
+
+- Built with `--platform linux/amd64 --build-arg APP_VERSION=0.1.81
+  --build-arg SOURCE_REVISION=c8db2ca-dirty`; the in-image gate passed.
+- `docker push` reported `0.1.81: digest: sha256:36c7bb53…`; the OCI index lists
+  `linux/amd64` at `sha256:77ce8f69…`.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.81` →
+  **PASS**.
+- `packages/adapters` 308 tests pass, including the new multi-page render and the
+  label-cap refusal; `apps/web` 1048 tests pass (`jobErrorAdvice.test.ts` is new,
+  the native-payload advice case was updated); `npm run typecheck` is clean.
+- Not run for this publish: `scripts/cups-integration-check.mjs` (no CUPS-side
+  code changed) and Playwright.
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.81
+docker stack deploy -c <stack file> <stack name>   # or: docker compose ... up -d
+```
+
+Still pending: the guard that refuses a PDF/HTML job submitted to a raw CUPS
+queue, a language-aware test print, and a clearer `socket-only` status line.
+
+---
+# PrintOps App 0.1.80
+
+Published for `linux/amd64` from `c8db2ca` plus the working tree on 2026-12-21.
+A station printed the same job two ways on a Honeywell PC42E-T: through a raw
+CUPS queue and straight to TCP 9100. Both reported success, only the direct path
+produced paper, and nothing in the UI explained why. The same screenshots showed
+Thai copy running out of its panel and a switch whose label was invisible.
+
+- **The app now states what each path can print.** The CUPS add-printer dialog
+  warns, before the queue exists, when a `socket://` / `escposack://` / `lpd://` /
+  `usb://` address would create a **raw** queue (no PPD chosen or uploaded): CUPS
+  forwards those bytes untouched, so the HTML/text templates PrintOps turns into a
+  PDF reach the printer as `%PDF-…`, print nothing and the job still reports
+  completed. The warning names the two working routes — the direct TCP printer
+  path, or a manufacturer PPD — and disappears once a real PPD is selected.
+- **Printer Detail states the capability of the selected command language**: ZPL
+  (native templates + HTML/text rasterised to ZPL, state verified with `~HS`),
+  ESC/POS (same for receipts), TSPL (native only; HTML/text fail with
+  `NATIVE_LANGUAGE_UNSUPPORTED`), unset (HTML/text fail with
+  `NATIVE_LANGUAGE_UNKNOWN` and the `~HI` probe stays off), and CUPS printers
+  (this setting does not apply; a raw queue prints native ZPL/EPL/DPL only). The
+  warning tone is used only where the current choice cannot print the station's
+  templates.
+- **Thai layout fixes** — Thai has no inter-word spaces, so `.ui-field-hint`,
+  `.ui-field-error` and `.ui-switch__description` now set `overflow-wrap: anywhere`;
+  `white-space: nowrap` is gone from `.ui-switch` (kept on the state label) so the
+  description wraps inside its panel instead of bleeding out of it, and the switch
+  label is visible again (`display: block`) so a toggle is not a bare on/off pill.
+- Carries 0.1.79 unchanged: deployment-provisioned CUPS administrator account,
+  `409 CUPS_ADMIN_MANAGED`, `POST /printers/cups-admin/verify`, env-over-file
+  credentials.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.80` | `sha256:557340da2fe32430f97b31b0309a7374403cee1394dfe93a8036cc438cdb6cf3` | `sha256:9fb965b0d0d81425cb817ec3bdacc0d3b1070e1398b1583c0b32a2a1fbbbabf0` |
+
+Verified for this publish:
+
+- Built with `--platform linux/amd64 --build-arg APP_VERSION=0.1.80
+  --build-arg SOURCE_REVISION=c8db2ca-dirty` from `infra/docker/Dockerfile.app`;
+  the in-image gate (`scripts/verify-compiled-cups-adapter.mjs`) passed.
+- `docker push` reported `0.1.80: digest: sha256:9fb965b0…`; `docker buildx
+  imagetools inspect` returns the amd64 manifest and OCI index digests above.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.80` →
+  **PASS** (health/version, SPA + deep links, owner/login, SQLite persistence,
+  runner binary, single API worker).
+- `apps/web` 106 files / **1043 tests** pass, including the new capability copy
+  (`printerDetailLanguage.test.tsx`), the raw-queue warning
+  (`cupsPpdUpload.test.tsx`) and the CSS guards in `switchLayout.test.ts`;
+  `npm run typecheck` (TypeScript + Go) and `npm run build -w apps/web` pass.
+- Not re-run for this publish: `scripts/cups-integration-check.mjs` (0.1.79 was
+  20/20 and no CUPS-side code changed) and Playwright (no browser run here).
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.80
+docker stack deploy -c <stack file> <stack name>   # or: docker compose ... up -d
+```
+
+Still pending (not in this image): the guard that refuses a PDF/HTML job submitted
+to a raw CUPS queue, a language-aware test print, and a clearer `socket-only`
+delivery status. That was deliberately kept out of this publish.
+
+---
+# PrintOps App 0.1.79
+
+Published for `linux/amd64` from `c8db2ca` plus the uncommitted CUPS-account
+working tree on 2026-12-21. Adding a CUPS printer on a station whose operator was
+signed in as `OWNER` still failed with `403 CUPS_ADMIN_REQUIRED`, because the CUPS
+dialog had been filled with the PrintOps dashboard login
+(`sysadmin@printerops.local`) — and CUPS authorizes queue management with a
+**system user on the CUPS host** in its administrator group (`lpadmin` / `@SYSTEM`),
+never with an application account. No UI action can create that user: it lives in
+the CUPS container's `/etc/passwd`, not in a volume. The station's deployment now
+provisions it, so the dialog asks for nothing at all, while the manual path stays
+unchanged for stations whose account is managed by hand.
+
+- **The CUPS account is provisioned by the deployment** —
+  `infra/docker/cups/bootstrap.sh` is the CUPS service entrypoint in
+  `docker-compose.server.stack.yml` and `docker-compose.swarm.yml`. It creates or
+  repairs `CUPS_ADMIN_USER` in `CUPS_ADMIN_GROUP` (default `lpadmin`) from
+  `CUPS_ADMIN_PASSWORD` (or `CUPS_ADMIN_PASSWORD_FILE`), idempotently and without
+  ever keeping CUPS from starting, then hands over to the image's own entrypoint.
+  It ships as a compose `config` (a bind mount is left commented for
+  `docker-compose` v1 / older Portainer) and `.gitattributes` pins it to LF.
+- **Deployment-managed credentials** — `CUPS_ADMIN_USER` / `CUPS_ADMIN_PASSWORD`
+  now win over `data/cups-admin.json`, so a stale file (exactly the dashboard login
+  above) cannot shadow the provisioned account. `GET /printers/cups-admin` reports
+  `source: "env", managed: true`; `PUT` / `DELETE` answer
+  `409 CUPS_ADMIN_MANAGED` instead of saving a value that would be ignored, and the
+  new `POST /printers/cups-admin/verify` proves the account against CUPS'
+  `@SYSTEM`-protected `/admin/conf/cupsd.conf` without changing anything.
+- **Dialog** — a managed station renders the account read-only with
+  **ทดสอบบัญชี / Test the account** (acceptance, CUPS' rejection message, or the
+  deployment hint). Stations without the deployment account keep the existing
+  user/password form and the `lpadmin` guidance, and are otherwise untouched.
+- Unchanged: discovery, queue creation, driver/PPD selection, the uploaded-PPD
+  path and readiness warnings.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.79` | `sha256:3a2b7718cca56cdbfa60abfc13976e30d0bee4055d3cb158e719fef3846fd9bf` | `sha256:d83046ef6a09a4b68eaf5bce28a20fa06121bb7164cacea66cda4067d024452e` |
+
+Verified for this publish:
+
+- Built with `--platform linux/amd64 --build-arg APP_VERSION=0.1.79
+  --build-arg SOURCE_REVISION=c8db2ca-dirty` from `infra/docker/Dockerfile.app`;
+  the in-image gate (`scripts/verify-compiled-cups-adapter.mjs`) passed, so the
+  compiled adapter and the route build agree on the CUPS control contract.
+- `docker push` reported `0.1.79: digest: sha256:d83046ef…`; `docker buildx
+  imagetools inspect` returns the amd64 manifest and OCI index digests above.
+- `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.79` →
+  **PASS** (health/version, SPA + deep links, owner/login, SQLite persistence,
+  runner binary, single API worker); the image reports `0.1.79 c8db2ca-dirty`.
+- `node scripts/cups-integration-check.mjs --image
+  registry.pg.xenex.io/printops-app:0.1.79` → **20/20 PASS** against a real CUPS
+  with zero queues, including the hand-managed account path that must keep
+  working: a wrong account is refused with `403 CUPS_ADMIN_REQUIRED` before any
+  queue work, a valid account verifies `verified: true`, and the Epson TM queue
+  lands on `escposack://` with the vendor PPD.
+- Tests: `npm run typecheck` (TypeScript + Go); `apps/api` 872 passed / 1 skipped
+  (`printer-cups-server.test.ts` 46, new `cups-admin-settings.test.ts` 6);
+  `apps/web` 1037 passed across 106 files (new `cupsAdminManaged.test.tsx`) plus a
+  production web build. The bootstrap script passes `dash -n` and was simulated
+  for four station shapes (new user, existing user missing the group, secret
+  file, no password).
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.79
+# station stack: also take the compose update (CUPS entrypoint/configs + app env)
+export CUPS_ADMIN_USER=printops                     # optional, this is the default
+export CUPS_ADMIN_PASSWORD='<a real password>'      # do not keep the default
+docker stack deploy -c <stack file> <stack name>
+docker logs printops-cups 2>&1 | grep cups-bootstrap   # account provisioned
+```
+
+The CUPS service restarts once to run the bootstrap; printing resumes with it. A
+station that manages the CUPS account by hand needs nothing beyond the image bump.
+
+---
 # PrintOps App 0.1.78 & Control Plane 1.0.33
 
 Published for `linux/amd64` from `35079f3` on 2026-12-04. Follow-up to 0.1.77 /

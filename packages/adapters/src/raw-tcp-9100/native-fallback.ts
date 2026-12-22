@@ -91,6 +91,13 @@ const MM_PER_INCH = 25.4;
 /** Print resolutions a thermal 9100 device actually exposes (203/300 dpi typical). */
 export const MIN_NATIVE_DPI = 72;
 export const MAX_NATIVE_DPI = 600;
+/**
+ * Most labels one job may print. A raw 9100 device has no job protocol, so a
+ * multi-page document is rasterised to one label per page; past this cap the
+ * document is almost certainly a page template on the wrong printer, and feeding
+ * a whole roll from one click is worse than a clear refusal.
+ */
+export const MAX_LABEL_PAGES = 8;
 
 /**
  * Sanity ceiling for one rasterized page (~2 MB of packed dots, ~4 MB of ZPL
@@ -178,6 +185,12 @@ export interface NativePageGeometry {
   orientation: 'portrait' | 'landscape';
   /** True when the stored profile dimensions were swapped to reach `orientation`. */
   rotated: boolean;
+  /**
+   * Quarter turns the design is printed with (`profile.rotation`). The CUPS and
+   * Windows HTML paths apply it to the document; the raster path turns the
+   * finished bitmap so the label matches the preview.
+   */
+  rotationDeg?: 0 | 90 | 180 | 270;
   /** Device resolution the bitmap is rendered at. */
   dpi: number;
   /** Die-cut gap between labels, when the profile records it. */
@@ -225,7 +238,25 @@ export interface NativeRasterInput {
 }
 
 export type NativeRasterResult =
-  | { ok: true; image: PbmImage; sourceKind: NativeRasterSourceKind; renderer: 'chromium+pdftoppm' | 'pdftoppm' }
+  | {
+      ok: true;
+      /** First page; kept for callers that print exactly one label. */
+      image: PbmImage;
+      /**
+       * One raster per document page: a 9100 label job prints one label per page.
+       * Optional so an injected renderer can report only the first page.
+       */
+      pages?: PbmImage[];
+      sourceKind: NativeRasterSourceKind;
+      renderer: 'chromium+pdftoppm' | 'pdftoppm';
+      /** Scale used to fit the document onto one label; 1 when no shrink was needed. */
+      scale?: number;
+      /**
+       * How many document pages were combined onto the single returned label.
+       * Set when the layout needed more pages than the media is tall.
+       */
+      combinedPages?: number;
+    }
   | {
       ok: false;
       errorCode: NativeFallbackErrorCode;
@@ -315,20 +346,39 @@ export function createNativeFallbackRenderer(
         let renderer: 'chromium+pdftoppm' | 'pdftoppm' = 'pdftoppm';
         let chromiumOutcome: NativeCommandOutcome | undefined;
 
-        if (sourceKind !== 'pdf') {
-          renderer = 'chromium+pdftoppm';
-          const htmlPath = join(workDir, 'page.html');
+        const htmlPath = join(workDir, 'page.html');
+        // A 90/270 degree design is laid out on the turned page and turned back
+        // into media orientation afterwards. Laying it out at media size and then
+        // turning the bitmap swapped its dimensions (800x600 became 600x800), so
+        // the taller image ran over the end of the label and the printer fed extra
+        // labels — three sheets for a two-page document. Layout turned, then turn
+        // the finished bitmap back to the media.
+        const rotation = input.page.rotationDeg ?? 0;
+        const renderPage: NativePageGeometry = rotation === 90 || rotation === 270
+          ? {
+              ...input.page,
+              widthMm: input.page.heightMm,
+              heightMm: input.page.widthMm,
+              printableWidthMm: input.page.printableHeightMm,
+              printableHeightMm: input.page.printableWidthMm,
+              widthDots: input.page.heightDots,
+              heightDots: input.page.widthDots,
+            }
+          : input.page;
+        const writeDocument = async (scale: number): Promise<void> => {
           const html = sourceKind === 'html'
-            ? htmlDocumentForContent(input.bytes.toString('utf8'), input.page)
-            : htmlDocumentForText(input.bytes.toString('utf8'), input.page);
+            ? htmlDocumentForContent(input.bytes.toString('utf8'), renderPage, scale)
+            : htmlDocumentForText(input.bytes.toString('utf8'), renderPage, scale);
           await writeFile(htmlPath, html, 'utf8');
-          chromiumOutcome = await run('chromium', [
+        };
+        const printDocument = async (): Promise<NativeCommandOutcome> => {
+          const outcome = await run('chromium', [
             '--headless',
             '--no-sandbox',
             '--disable-gpu',
             '--disable-dev-shm-usage',
             '--no-pdf-header-footer',
-            `--user-data-dir=${join(workDir, 'chromium')}`,
+            `--user-data-dir=${join(workDir!, 'chromium')}`,
             // No script switch here: JavaScript is blocked by the document's
             // Content-Security-Policy meta (see withScriptBlockedMeta), because
             // the CLI switch is not honoured consistently across builds.
@@ -342,14 +392,40 @@ export function createNativeFallbackRenderer(
             `--print-to-pdf=${pdfPath}`,
             pathToFileURL(htmlPath).href,
           ], timeoutMs);
-          const failure = rendererFailure(chromiumOutcome, 'chromium');
+          chromiumOutcome = outcome;
+          return outcome;
+        };
+        const readPdf = async (): Promise<Buffer | undefined> => {
+          const pdf = await readFile(pdfPath).catch(() => undefined);
+          return pdf && pdf.subarray(0, 5).toString('latin1') === '%PDF-' ? pdf : undefined;
+        };
+        /** Page count of the current PDF, or a typed failure. */
+        const countPages = async (): Promise<{ ok: true; pages: number } | NativeRasterFailure> => {
+          const info = await run('pdfinfo', [pdfPath], timeoutMs);
+          const pages = parsePdfPageCount(info);
+          if (pages !== undefined) return { ok: true, pages };
+          const failure = rendererFailure(info, 'pdfinfo');
+          if (failure) return failure;
+          return {
+            ok: false,
+            errorCode: 'NATIVE_RENDER_FAILED',
+            reason: 'pdfinfo-unreadable',
+            message: 'pdfinfo could not report the page count of the rendered PDF.',
+          };
+        };
+
+        let scale = 1;
+        if (sourceKind !== 'pdf') {
+          renderer = 'chromium+pdftoppm';
+          await writeDocument(scale);
+          const failure = rendererFailure(await printDocument(), 'chromium');
           if (failure) return failure;
         } else {
           await writeFile(pdfPath, input.bytes);
         }
 
-        const pdf = await readFile(pdfPath).catch(() => undefined);
-        if (!pdf || pdf.subarray(0, 5).toString('latin1') !== '%PDF-') {
+        let pdf = await readPdf();
+        if (!pdf) {
           const stderrHint = lastUsefulStderrLine(chromiumOutcome);
           return {
             ok: false,
@@ -364,65 +440,93 @@ export function createNativeFallbackRenderer(
           };
         }
 
-        // A label printer has no paged job protocol: refuse a multi-page
-        // document instead of silently printing (and reporting SUCCESS for) the
-        // first page only.
-        const info = await run('pdfinfo', [pdfPath], timeoutMs);
-        const pageCount = parsePdfPageCount(info);
-        if (pageCount === undefined) {
-          const failure = rendererFailure(info, 'pdfinfo');
-          if (failure) return failure;
+        const counted = await countPages();
+        if (!counted.ok) return counted;
+        let pageCount = counted.pages;
+        if (pageCount > MAX_LABEL_PAGES) {
           return {
             ok: false,
             errorCode: 'NATIVE_RENDER_FAILED',
-            reason: 'pdfinfo-unreadable',
-            message: 'pdfinfo could not report the page count of the rendered PDF.',
-          };
-        }
-        if (pageCount > 1) {
-          return {
-            ok: false,
-            errorCode: 'NATIVE_RENDER_FAILED',
-            reason: 'multi-page-unsupported',
+            reason: 'multi-page-too-large',
             message:
-              `The document renders to ${pageCount} pages, but raw 9100 label printing is single-page. ` +
-              'Print it through CUPS or the Windows spooler, or split it into one job per label.',
+              `The document renders to ${pageCount} pages, so it would print ${pageCount} labels, but one ` +
+              `9100 label job prints at most ${MAX_LABEL_PAGES}. Use a label-sized template, or print this ` +
+              'document through CUPS or the Windows spooler.',
             detail: { pages: pageCount },
           };
         }
 
-        const prefix = join(workDir, 'page');
-        const raster = await run('pdftoppm', [
-          '-r', String(input.page.dpi),
-          '-mono',
-          '-singlefile',
-          pdfPath,
-          prefix,
-        ], timeoutMs);
-        const rasterFailure = rendererFailure(raster, 'pdftoppm');
-        if (rasterFailure) return rasterFailure;
+        /** Rasterise the current PDF: one PBM per page, turned to the profile. */
+        const rasterize = async (total: number): Promise<PbmImage[] | NativeRasterFailure> => {
+          const images: PbmImage[] = [];
+          for (let page = 1; page <= total; page += 1) {
+            const prefix = join(workDir!, `page-${page}`);
+            const raster = await run('pdftoppm', [
+              '-r', String(input.page.dpi),
+              '-mono',
+              ...(total > 1 ? ['-f', String(page), '-l', String(page)] : []),
+              '-singlefile',
+              pdfPath,
+              prefix,
+            ], timeoutMs);
+            const failure = rendererFailure(raster, 'pdftoppm');
+            if (failure) return failure;
+            const pbmBytes = await readFile(`${prefix}.pbm`).catch(() => undefined);
+            if (!pbmBytes) {
+              return {
+                ok: false,
+                errorCode: 'NATIVE_RENDER_FAILED',
+                reason: 'pbm-missing',
+                message: `pdftoppm reported success but wrote no PBM raster for page ${page}.`,
+              };
+            }
+            try {
+              images.push(rotatePbm(parsePbm(pbmBytes), rotation));
+            } catch (error) {
+              return {
+                ok: false,
+                errorCode: 'NATIVE_RENDER_FAILED',
+                reason: 'pbm-invalid',
+                message: `pdftoppm produced an unreadable PBM raster: ${safeMessage(error)}`,
+              };
+            }
+          }
+          return images;
+        };
 
-        const pbmBytes = await readFile(`${prefix}.pbm`).catch(() => undefined);
-        if (!pbmBytes) {
-          return {
-            ok: false,
-            errorCode: 'NATIVE_RENDER_FAILED',
-            reason: 'pbm-missing',
-            message: 'pdftoppm reported success but wrote no PBM raster for this page.',
-          };
-        }
-        let image: PbmImage;
-        try {
-          image = parsePbm(pbmBytes);
-        } catch (error) {
-          return {
-            ok: false,
-            errorCode: 'NATIVE_RENDER_FAILED',
-            reason: 'pbm-invalid',
-            message: `pdftoppm produced an unreadable PBM raster: ${safeMessage(error)}`,
-          };
-        }
-        return { ok: true, image, sourceKind, renderer };
+        // The document as laid out: every page becomes one label.
+        const asLaidOut = await rasterize(pageCount);
+        if (!Array.isArray(asLaidOut)) return asLaidOut;
+        let chosen = asLaidOut;
+
+        // Why the document is printed as laid out, one label per page, instead of
+        // being shrunk onto one label: CSS `zoom` re-flows the document, and an
+        // absolutely positioned design then lands outside the page and is clipped
+        // away. A printed photo of a 2-page template showed only "footer" when the
+        // shrink was applied — the header had silently disappeared. Losing half a
+        // clinical label is worse than printing its second page on its own label,
+        // so the layout is never altered here; the template has to fit the media.
+        //
+        // A trailing blank page is not a label: drop it rather than feeding blank
+        // stock (the common "one line short" overflow ends with an empty page).
+        while (chosen.length > 1 && inkOf(chosen[chosen.length - 1]!) === 0) chosen.pop();
+
+        // A label job prints ONE label: a document that needs more pages than the
+        // media is tall is combined onto that label instead of feeding one label
+        // per page. Nothing is dropped and no CSS is re-flowed (which is what
+        // clipped content earlier); every page is scaled down and stacked.
+        const oneLabel = chosen.length > 1 && chosen.length <= MAX_LABEL_PAGES
+          ? composePbmPages(chosen, input.page.widthDots, input.page.heightDots)
+          : undefined;
+        return {
+          ok: true,
+          image: oneLabel ?? chosen[0]!,
+          pages: oneLabel ? [oneLabel] : chosen,
+          sourceKind,
+          renderer,
+          scale,
+          ...(oneLabel ? { combinedPages: chosen.length } : {}),
+        };
       } catch (error) {
         return {
           ok: false,
@@ -514,6 +618,14 @@ export function resolveNativePageGeometry(
     declaredOrientation === 'portrait' || declaredOrientation === 'landscape'
       ? declaredOrientation
       : widthMm > heightMm ? 'landscape' : 'portrait';
+  // The paper profile can turn the design 90/180/270 degrees, and the CUPS and
+  // Windows paths apply that turn to the HTML. The 9100 raster path used to
+  // ignore it, so a station whose design said 270 printed an upright page — the
+  // label did not match the preview. The turn is applied to the finished bitmap.
+  const rotationDeg = normalizeRotation(
+    positiveNumber(profileValue(profile, 'rotation') ?? metadata?.['rotation'])
+    ?? positiveNumber(profileValue(profile, 'rotate') ?? metadata?.['rotate']),
+  );
 
   const geometry = getOrientedPaperGeometry({
     widthMm,
@@ -544,6 +656,7 @@ export function resolveNativePageGeometry(
       marginLeftMm: geometry.marginLeftMm,
       orientation,
       rotated: geometry.rotated,
+      rotationDeg,
       dpi,
       gapMm: nonNegative(profileValue(profile, 'gapMm') ?? metadata?.['gapMm']),
       widthDots: mmToDots(geometry.widthMm, dpi),
@@ -551,6 +664,132 @@ export function resolveNativePageGeometry(
     },
   };
 }
+
+/** Whole-quarter turns only: a design rotated 45 degrees has no label meaning. */
+export function normalizeRotation(value: number | undefined): 0 | 90 | 180 | 270 {
+  if (value === undefined || !Number.isFinite(value)) return 0;
+  if (value % 90 !== 0) return 0;
+  const normalized = ((value % 360) + 360) % 360;
+  return normalized === 90 || normalized === 180 || normalized === 270 ? normalized : 0;
+}
+
+/**
+ * Turn a packed 1-bit raster by whole quarter turns.
+ *
+ * A 90 or 270 degree turn swaps the dimensions, so the caller must use the
+ * returned width/height for the encoded label.
+ */
+export function rotatePbm(image: PbmImage, degrees: number): PbmImage {
+  const turn = normalizeRotation(degrees);
+  if (turn === 0) return image;
+  const rows = image.heightDots;
+  const columns = image.widthDots;
+  const readBit = (x: number, y: number): number =>
+    (image.data[y * image.bytesPerRow + (x >> 3)]! >> (7 - (x & 7))) & 1;
+
+  const width = turn === 180 ? columns : rows;
+  const height = turn === 180 ? rows : columns;
+  const bytesPerRow = Math.ceil(width / 8);
+  const data = Buffer.alloc(bytesPerRow * height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const source = turn === 90
+        ? readBit(y, rows - 1 - x)
+        : turn === 180
+          ? readBit(columns - 1 - x, rows - 1 - y)
+          : readBit(columns - 1 - y, x);
+      if (!source) continue;
+      const at = y * bytesPerRow + (x >> 3);
+      data[at] = data[at]! | (0x80 >> (x & 7));
+    }
+  }
+  return { widthDots: width, heightDots: height, bytesPerRow, data };
+}
+
+/** Printed (black) dots in a raster, used to compare a fitted page with the layout. */
+export function inkOf(image: PbmImage): number {
+  let ink = 0;
+  for (const byte of image.data) ink += POPCOUNT[byte]!;
+  return ink;
+}
+
+/** Read one pixel of a packed 1-bit raster (0 = paper, 1 = printed). */
+function pixelAt(image: PbmImage, x: number, y: number): number {
+  return (image.data[y * image.bytesPerRow + (x >> 3)]! >> (7 - (x & 7))) & 1;
+}
+
+function setPixel(image: PbmImage, x: number, y: number): void {
+  const at = y * image.bytesPerRow + (x >> 3);
+  image.data[at] = image.data[at]! | (0x80 >> (x & 7));
+}
+
+/**
+ * Downscale a 1-bit raster by OR-ing each source box into one destination dot.
+ *
+ * Plain point sampling drops thin strokes — at 50% every second source column is
+ * ignored, which breaks small text into unreadable fragments. OR-ing the box
+ * keeps a stroke that exists anywhere in it, at the cost of slightly bolder text.
+ */
+export function scalePbm(image: PbmImage, scale: number): PbmImage {
+  if (scale >= 1) return image;
+  const width = Math.max(1, Math.round(image.widthDots * scale));
+  const height = Math.max(1, Math.round(image.heightDots * scale));
+  const bytesPerRow = Math.ceil(width / 8);
+  const data = Buffer.alloc(bytesPerRow * height);
+  const target: PbmImage = { widthDots: width, heightDots: height, bytesPerRow, data };
+  for (let y = 0; y < height; y += 1) {
+    const top = Math.floor(y / scale);
+    const bottom = Math.min(image.heightDots, Math.max(top + 1, Math.ceil((y + 1) / scale)));
+    for (let x = 0; x < width; x += 1) {
+      const left = Math.floor(x / scale);
+      const right = Math.min(image.widthDots, Math.max(left + 1, Math.ceil((x + 1) / scale)));
+      let ink = 0;
+      for (let sourceY = top; sourceY < bottom && ink === 0; sourceY += 1) {
+        for (let sourceX = left; sourceX < right; sourceX += 1) {
+          if (pixelAt(image, sourceX, sourceY)) { ink = 1; break; }
+        }
+      }
+      if (ink) setPixel(target, x, y);
+    }
+  }
+  return target;
+}
+
+/**
+ * Fit several document pages onto one label by scaling each page down and
+ * stacking them, so a two-page design prints one label with both halves.
+ */
+export function composePbmPages(pages: PbmImage[], widthDots: number, heightDots: number): PbmImage {
+  const width = Math.max(1, Math.round(widthDots));
+  const height = Math.max(1, Math.round(heightDots));
+  const bytesPerRow = Math.ceil(width / 8);
+  const label: PbmImage = { widthDots: width, heightDots: height, bytesPerRow, data: Buffer.alloc(bytesPerRow * height) };
+  if (pages.length === 0) return label;
+
+  const count = pages.length;
+  // Scale so every page fits side by side in the label's width and the whole
+  // stack fits its height.
+  const scale = Math.min(
+    1 / count,
+    width / Math.max(...pages.map((page) => page.widthDots)),
+    height / (count * Math.max(...pages.map((page) => page.heightDots))),
+  );
+  pages.forEach((page, index) => {
+    const scaled = scalePbm(page, Math.max(scale, 1 / Math.max(width, height)));
+    const left = Math.max(0, Math.floor((width - scaled.widthDots) / 2));
+    const top = Math.floor((index * height) / count)
+      + Math.max(0, Math.floor((height / count - scaled.heightDots) / 2));
+    for (let y = 0; y < scaled.heightDots && top + y < height; y += 1) {
+      for (let x = 0; x < scaled.widthDots && left + x < width; x += 1) {
+        if (pixelAt(scaled, x, y)) setPixel(label, left + x, top + y);
+      }
+    }
+  });
+  return label;
+}
+
+const POPCOUNT = new Uint8Array(256);
+for (let value = 1; value < 256; value += 1) POPCOUNT[value] = (value & 1) + POPCOUNT[value >> 1]!;
 
 /** Convert a millimetre length to whole printer dots at `dpi`. */
 export function mmToDots(mm: number, dpi: number): number {
@@ -733,18 +972,24 @@ function escPosRasterBand(image: PbmImage, startRow: number, rowCount: number): 
   return Buffer.concat([header, image.data.subarray(start, start + rowCount * image.bytesPerRow)]);
 }
 
-/** The stylesheet shared with the CUPS/Windows HTML path, so a label looks the same. */
-function pageStyleSheet(page: NativePageGeometry): string {
+/**
+ * The stylesheet shared with the CUPS/Windows HTML path, so a label looks the same.
+ *
+ * `scale` is the fit-to-one-label shrink factor: `zoom` (not `transform`) is used
+ * because only `zoom` re-flows the document, which is what changes pagination.
+ */
+function pageStyleSheet(page: NativePageGeometry, scale = 1): string {
   return `<style>@page{size:${cssMm(page.widthMm)}mm ${cssMm(page.heightMm)}mm;margin:0}` +
     'html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
     'html{contain:paint}' +
     `body{position:relative;left:${cssMm(page.marginLeftMm)}mm;top:${cssMm(page.marginTopMm)}mm}` +
+    (scale < 1 ? `body{zoom:${scale}}` : '') +
     '</style>';
 }
 
 /** HTML content (already laid out at paper size) plus the print page rules. */
-function htmlDocumentForContent(html: string, page: NativePageGeometry): string {
-  return withScriptBlockedMeta(withPrintFontFace(`${html}${pageStyleSheet(page)}`));
+function htmlDocumentForContent(html: string, page: NativePageGeometry, scale = 1): string {
+  return withScriptBlockedMeta(withPrintFontFace(`${html}${pageStyleSheet(page, scale)}`));
 }
 
 /**
@@ -752,7 +997,7 @@ function htmlDocumentForContent(html: string, page: NativePageGeometry): string 
  * embedded PrintOps font (Thai included) and inset by the paper margins so the
  * text stays inside the printable area.
  */
-function htmlDocumentForText(text: string, page: NativePageGeometry): string {
+function htmlDocumentForText(text: string, page: NativePageGeometry, scale = 1): string {
   const margin = [
     cssMm(page.marginTopMm),
     cssMm(page.marginRightMm),
@@ -763,6 +1008,7 @@ function htmlDocumentForText(text: string, page: NativePageGeometry): string {
     'html,body{margin:0;padding:0;background:#fff}' +
     `pre{margin:${margin};font-family:${PRINT_FONT_FAMILY};font-size:10pt;line-height:${PRINT_LINE_HEIGHT};` +
     'white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden}' +
+    (scale < 1 ? `body{zoom:${scale}}` : '') +
     '</style>';
   // Keep the font `<style>` hoisted in front of our own rules.
   return withScriptBlockedMeta(withPrintFontFace(`${style}<pre>${escapeHtml(text)}</pre>`));
