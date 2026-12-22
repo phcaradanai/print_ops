@@ -28,16 +28,31 @@
  *     dimensions. The shared renderer pins `@page` to the media, so this module
  *     composes the document shell itself while still using the shared page
  *     composer for the transformed layer.
+ *
+ * The pattern is not a drawing exercise. The Code128 and QR marks are produced
+ * by the same vector renderer the print path uses (`renderBarcodeDataUriSync`),
+ * embedded at the field model's exact physical size, with the quiet zone a
+ * scanner needs printed *outside* the symbol box. The logo is a real PNG encoded
+ * in-process, and the typography ladder, the filled/outlined reference shapes
+ * and the logo itself are emitted by the shared static-field renderer
+ * (`renderFieldHtml`) — the same function a paper profile prints through. A test
+ * decodes both symbols and the PNG back out of the document it produces.
  */
 
+import { deflateSync } from 'node:zlib';
+
+import type { BarcodeSymbology } from '@printerops/domain';
 import {
   PRINT_FONT_FAMILY,
+  qrQuietZoneUpperBoundMm,
+  renderFieldHtml,
   resolveLabelGeometry,
   toLabelOutputPolicy,
   toQuarterTurn,
   withPrintFontFace,
   wrapInLabelPage,
   type LabelCalibrationDots,
+  type LabelDesignField,
   type LabelDesignProfile,
   type LabelGeometry,
   type LabelGeometryIssue,
@@ -45,6 +60,11 @@ import {
   type LabelOutputPolicy,
   type QuarterTurn,
 } from '@printerops/shared';
+import {
+  linearBarcodeModules,
+  qrGeometry,
+  renderBarcodeDataUriSync,
+} from '../infra/template/barcode-renderer.js';
 
 /** The one length conversion this module needs; kept local so the fixture is independent. */
 export const FIDELITY_LAB_MM_PER_INCH = 25.4;
@@ -53,7 +73,40 @@ export const FIDELITY_LAB_MM_PER_INCH = 25.4;
 export const FIDELITY_LAB_TEXT_SAMPLES = {
   thai: 'ทดสอบ ๑๒๓ ABC xyz',
   english: 'ABC xyz 0123456789 English sample',
-  barcode: 'FIDELITY-203',
+  /**
+   * A known value, not a checksum and not a timestamp: the same sheet has to
+   * scan to the same string on every print, so a mismatch is the printer's
+   * fault and never the data's.
+   */
+  barcode: 'FID-100X75-203',
+  qrcode: 'https://printops.local/fidelity/100x75/203',
+  /** Short samples for the 8 / 10 / 12 pt typography ladder. */
+  thaiShort: 'ทดสอบ ๑๒๓',
+  englishShort: 'ABC 123',
+} as const;
+
+/**
+ * Quiet zone each symbology needs on every side, in modules: ten narrow
+ * elements for Code128 (ISO/IEC 15417) and four for QR (ISO/IEC 18004). The
+ * zone is printed outside the configured symbol box, never inside it.
+ */
+export const FIDELITY_LAB_BARCODE_QUIET_ZONE_MODULES = 10;
+export const FIDELITY_LAB_QR_QUIET_ZONE_MODULES = 4;
+
+/** The two columns of the typography ladder, in design millimetres. */
+const FIDELITY_LAB_TYPE_COLUMNS = {
+  thai: { xMm: 54, widthMm: 24 },
+  english: { xMm: 79, widthMm: 18 },
+} as const;
+
+/**
+ * Boxes for the printed samples that are *not* measured marks: the captions
+ * under each symbol and the outlined reference shape.
+ */
+const FIDELITY_LAB_SAMPLE_BOXES = {
+  barcodeCaption: { xMm: 12, yMm: 63.4, widthMm: 40, heightMm: 5.6 },
+  qrcodeCaption: { xMm: 54, yMm: 63.4, widthMm: 34, heightMm: 5.6 },
+  outlinedShape: { xMm: 72, yMm: 51.2, widthMm: 10, heightMm: 8 },
 } as const;
 
 /** A mark's geometry in the *design* coordinate system (millimetres from the design origin). */
@@ -91,6 +144,14 @@ interface FidelityLabMarkSpec extends Omit<FidelityLabMarkGeometry, 'dots'> {
   text?: string;
   /** Exact size printed on the mark, e.g. `20 × 10 mm`. */
   sizeLabel?: string;
+  /** Production text field: point size, weight and alignment of a type sample. */
+  fontPt?: number;
+  bold?: boolean;
+  align?: 'left' | 'center' | 'right';
+  /** Production static shape: filled (black fill and border) or outlined. */
+  filled?: boolean;
+  /** Production machine-readable mark: the field model's symbology. */
+  symbology?: BarcodeSymbology;
 }
 
 export interface FidelityLabMedia {
@@ -98,6 +159,38 @@ export interface FidelityLabMedia {
   heightMm: number;
   widthDots: number;
   heightDots: number;
+}
+
+/**
+ * One machine-readable mark as it prints: the symbol box from the field model,
+ * the module geometry measured off the vector that will print, and the quiet
+ * zone that is printed outside that box.
+ */
+export interface FidelityLabCodeGeometry {
+  id: string;
+  kind: 'barcode' | 'qrcode';
+  symbology: string;
+  /** The value the symbol encodes; a scanner must return exactly this string. */
+  value: string;
+  /** The field model's symbol box, in design millimetres. */
+  xMm: number;
+  yMm: number;
+  widthMm: number;
+  heightMm: number;
+  /** Modules across the symbol. */
+  modules: number;
+  /** `widthMm / modules`: the printed width of one module. */
+  moduleMm: number;
+  /** Quiet zone required on every side, in modules. */
+  quietZoneModules: number;
+  /** That same quiet zone in printed millimetres. */
+  quietZoneMm: number;
+  /** The element actually printed: the symbol plus one quiet zone on each side. */
+  element: { xMm: number; yMm: number; widthMm: number; heightMm: number };
+  /** The vector the production renderer produced, or null when it could not encode. */
+  dataUri: string | null;
+  /** Why the value could not be encoded; the sheet still prints the reason. */
+  error: string | null;
 }
 
 /** What the printed page physically is, and what the pattern expects from it. */
@@ -126,6 +219,8 @@ export interface FidelityLabDiagnostics {
   variants: string[];
   /** Expected geometry of every mark, in design millimetres and whole dots. */
   marks: FidelityLabMarkGeometry[];
+  /** The barcode and QR as printed, with their measured module width and quiet zone. */
+  codes: FidelityLabCodeGeometry[];
 }
 
 export interface FidelityLabInput {
@@ -222,8 +317,8 @@ export const FIDELITY_LAB_MARKS: readonly FidelityLabMarkGeometry[] = Object.fre
   { id: 'transform-indicator', xMm: 52, yMm: 18, widthMm: 44, heightMm: 6, dots: { x: 416, y: 144 } },
   { id: 'text-thai', xMm: 8, yMm: 28, widthMm: 44, heightMm: 4, dots: { x: 64, y: 224 } },
   { id: 'text-english', xMm: 8, yMm: 33, widthMm: 44, heightMm: 4, dots: { x: 64, y: 264 } },
-  { id: 'barcode-code128', xMm: 52, yMm: 28, widthMm: 34, heightMm: 10, dots: { x: 416, y: 224 } },
-  { id: 'qrcode', xMm: 88, yMm: 28, widthMm: 10, heightMm: 10, dots: { x: 703, y: 224 } },
+  { id: 'barcode-code128', xMm: 8, yMm: 51.2, widthMm: 34, heightMm: 10, dots: { x: 64, y: 409 } },
+  { id: 'qrcode', xMm: 58, yMm: 51.2, widthMm: 10, heightMm: 10, dots: { x: 464, y: 409 } },
   { id: 'filled-shape', xMm: 12, yMm: 40, widthMm: 10, heightMm: 8, dots: { x: 96, y: 320 } },
   { id: 'image-placeholder', xMm: 24, yMm: 40, widthMm: 20, heightMm: 8, dots: { x: 192, y: 320 } },
   { id: 'page-indicator', xMm: 46, yMm: 40, widthMm: 42, heightMm: 6, dots: { x: 368, y: 320 } },
@@ -234,6 +329,12 @@ function clean(value: number): number {
   if (!Number.isFinite(value)) return 0;
   const rounded = Math.round(value * 1e6) / 1e6;
   return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/** Rounded up to micrometres: a printed quiet zone may be wider than required, never narrower. */
+function cleanUp(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.ceil(value * 1e6) / 1e6;
 }
 
 /** Handwritten dot conversion: the fixture must not round through the production helper. */
@@ -340,24 +441,25 @@ function labMarkSpecs(designWidthMm: number, designHeightMm: number, columns: nu
     {
       id: 'transform-indicator', kind: 'indicator', xMm: 52, yMm: 18, widthMm: 44, heightMm: 6,
     },
-    { id: 'text-thai', kind: 'text', xMm: 8, yMm: 28, widthMm: 44, heightMm: 4, text: FIDELITY_LAB_TEXT_SAMPLES.thai },
+    { id: 'text-thai', kind: 'text', xMm: 8, yMm: 28, widthMm: 44, heightMm: 4, fontPt: 7, bold: false, align: 'left', text: FIDELITY_LAB_TEXT_SAMPLES.thai },
     {
       id: 'text-english', kind: 'text', xMm: 8, yMm: 33, widthMm: 44, heightMm: 4,
-      text: FIDELITY_LAB_TEXT_SAMPLES.english,
+      fontPt: 7, bold: false, align: 'left', text: FIDELITY_LAB_TEXT_SAMPLES.english,
+    },
+    // The machine-readable marks live in the clear band under the known-size
+    // references: a Code128 needs ten narrow elements of quiet zone on each
+    // side, which the row they used to share with the text samples could not
+    // give them (2 mm between neighbours is under 1.8 mm of bars).
+    {
+      id: 'barcode-code128', kind: 'barcode', xMm: 8, yMm: 51.2, widthMm: 34, heightMm: 10,
+      symbology: 'code128', text: FIDELITY_LAB_TEXT_SAMPLES.barcode,
     },
     {
-      id: 'barcode-code128', kind: 'barcode', xMm: 52, yMm: 28, widthMm: 34, heightMm: 10,
-      sizeLabel: 'Code128 34 × 10 mm',
+      id: 'qrcode', kind: 'qrcode', xMm: 58, yMm: 51.2, widthMm: 10, heightMm: 10,
+      text: FIDELITY_LAB_TEXT_SAMPLES.qrcode,
     },
-    {
-      id: 'qrcode', kind: 'qrcode', xMm: 88, yMm: 28, widthMm: 10, heightMm: 10,
-      sizeLabel: 'QR 10 × 10 mm',
-    },
-    { id: 'filled-shape', kind: 'shape', xMm: 12, yMm: 40, widthMm: 10, heightMm: 8 },
-    {
-      id: 'image-placeholder', kind: 'image', xMm: 24, yMm: 40, widthMm: 20, heightMm: 8,
-      sizeLabel: 'IMAGE 20 × 8 mm',
-    },
+    { id: 'filled-shape', kind: 'shape', xMm: 12, yMm: 40, widthMm: 10, heightMm: 8, filled: true },
+    { id: 'image-placeholder', kind: 'image', xMm: 24, yMm: 40, widthMm: FIDELITY_LAB_LOGO.widthMm, heightMm: FIDELITY_LAB_LOGO.heightMm },
     { id: 'page-indicator', kind: 'indicator', xMm: 46, yMm: 40, widthMm: 42, heightMm: 6 },
   ];
   if (columns > 1) {
@@ -430,6 +532,316 @@ function fidelityAttrs(spec: FidelityLabMarkSpec): string {
   return ` data-fidelity-mark="${escapeHtml(spec.id)}" data-fidelity-kind="${spec.kind}"`;
 }
 
+/** Typography, captions and the outlined reference shape are addressable, but they are not measured marks. */
+function sampleAttrs(id: string): string {
+  return ` data-fidelity-sample="${escapeHtml(id)}"`;
+}
+
+/** Every mark is authored in design millimetres, so a production field needs no printable-space mapping. */
+function designSpacePoint(xMm: number, yMm: number): { xMm: number; yMm: number } {
+  return { xMm, yMm };
+}
+
+interface FidelityLabTextBox {
+  id: string;
+  xMm: number;
+  yMm: number;
+  widthMm: number;
+  heightMm: number;
+  text: string;
+  fontPt?: number;
+  bold?: boolean;
+  align?: 'left' | 'center' | 'right';
+  maxLines?: number;
+}
+
+/**
+ * One field printed by the production text renderer.
+ *
+ * `renderFieldHtml` anchors centre/right aligned fields on their anchor point,
+ * so the box's left edge is translated into the field's own `xMm`; everything
+ * else — point sizing, weight, alignment, the embedded print font inherited
+ * from the page — is exactly what a paper profile field prints.
+ */
+function textFieldHtml(geometry: LabelGeometry, box: FidelityLabTextBox, attributes: string): string {
+  const align = box.align ?? 'left';
+  const anchorX = align === 'center'
+    ? box.xMm + box.widthMm / 2
+    : align === 'right' ? box.xMm + box.widthMm : box.xMm;
+  const field: LabelDesignField = {
+    id: box.id,
+    key: box.id,
+    type: 'text',
+    xMm: clean(anchorX),
+    yMm: box.yMm,
+    fontSize: box.fontPt ?? 7,
+    bold: box.bold ?? false,
+    color: '#000',
+    align,
+    displayWidthMm: box.widthMm,
+    ...(box.maxLines !== undefined ? { maxLines: box.maxLines } : {}),
+    defaultValue: box.text,
+  };
+  return `<div${attributes}>${renderFieldHtml(field, geometry.design, {}, designSpacePoint)}</div>`;
+}
+
+/** A production static shape field: filled (black fill and border) or outlined. */
+function shapeFieldHtml(
+  geometry: LabelGeometry,
+  box: { id: string; xMm: number; yMm: number; widthMm: number; heightMm: number; filled: boolean },
+  attributes: string,
+): string {
+  const field: LabelDesignField = {
+    id: box.id,
+    key: box.id,
+    type: 'shape',
+    xMm: box.xMm,
+    yMm: box.yMm,
+    fontSize: 8,
+    bold: false,
+    color: '#000',
+    align: 'left',
+    boxWidthMm: box.widthMm,
+    boxHeightMm: box.heightMm,
+    borderMm: box.filled ? 0.3 : 0.4,
+    ...(box.filled ? { bgColor: '#000' } : {}),
+  };
+  return `<div${attributes}>${renderFieldHtml(field, geometry.design, undefined, designSpacePoint)}</div>`;
+}
+
+/** A production image field, printing a real raster logo at the field model's box size. */
+function imageFieldHtml(geometry: LabelGeometry, spec: FidelityLabMarkSpec, attributes: string): string {
+  const field: LabelDesignField = {
+    id: spec.id,
+    key: spec.id,
+    type: 'image',
+    xMm: spec.xMm,
+    yMm: spec.yMm,
+    fontSize: 8,
+    bold: false,
+    color: '#000',
+    align: 'left',
+    boxWidthMm: spec.widthMm,
+    boxHeightMm: spec.heightMm,
+    imageDataUri: fidelityLabLogoDataUri(),
+  };
+  // `image-rendering` is inherited, so the raster prints as hard pixels instead
+  // of being resampled by the browser's smoothing filter.
+  return `<div${attributes} style="image-rendering:pixelated">${renderFieldHtml(field, geometry.design, undefined, designSpacePoint)}</div>`;
+}
+
+// ── The generated logo ───────────────────────────────────────────────────
+
+/** Raster logo: the printed box, and the pixels it is generated at. */
+export const FIDELITY_LAB_LOGO = { widthMm: 20, heightMm: 8, pixelWidth: 16, pixelHeight: 8 } as const;
+
+/**
+ * The logo pixels: a deliberately asymmetric pattern — a solid spine on the
+ * left and top, a 2 × 2-block checkerboard, and a white notch in the
+ * bottom-right corner. No rotation and no mirror of it prints the same, which
+ * is the point of a fidelity mark. Generated here so the sheet needs neither a
+ * network fetch nor an image asset on disk.
+ */
+export function fidelityLabLogoPixels(
+  width: number = FIDELITY_LAB_LOGO.pixelWidth,
+  height: number = FIDELITY_LAB_LOGO.pixelHeight,
+): boolean[] {
+  const pixels: boolean[] = [];
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const spine = x < 2 || y < 2;
+      const checker = (Math.floor(x / 2) + Math.floor(y / 2)) % 2 === 0;
+      const notch = x >= width - 2 && y >= height - 2;
+      pixels.push(notch ? false : spine || checker);
+    }
+  }
+  return pixels;
+}
+
+const PNG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let index = 0; index < 256; index += 1) {
+    let value = index;
+    for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+    table[index] = value >>> 0;
+  }
+  return table;
+})();
+
+function pngCrc32(bytes: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = (PNG_CRC_TABLE[(crc ^ byte) & 0xff] ?? 0) ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length, 0);
+  const typed = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(pngCrc32(typed), 0);
+  return Buffer.concat([length, typed, crc]);
+}
+
+/**
+ * A minimal PNG encoder: greyscale, 8 bit, one `IDAT` — no dependency, no
+ * network, and byte-for-byte deterministic so the printed image and the test
+ * that decodes it cannot drift apart.
+ */
+export function pngDataUri(width: number, height: number, pixels: readonly boolean[]): string {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8; // bit depth
+  header[9] = 0; // colour type: greyscale
+  header[10] = 0; // compression: deflate
+  header[11] = 0; // filter method: adaptive
+  header[12] = 0; // interlace: none
+  const raw = Buffer.alloc(height * (width + 1));
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (width + 1);
+    raw[rowStart] = 0; // per-row filter type: none
+    for (let x = 0; x < width; x += 1) raw[rowStart + 1 + x] = pixels[y * width + x] === true ? 0 : 255;
+  }
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const png = Buffer.concat([
+    signature,
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+  return `data:image/png;base64,${png.toString('base64')}`;
+}
+
+let fidelityLabLogoCache: string | undefined;
+
+/** The generated logo as a `data:image/png` URI, encoded once per process. */
+export function fidelityLabLogoDataUri(): string {
+  fidelityLabLogoCache ??= pngDataUri(
+    FIDELITY_LAB_LOGO.pixelWidth,
+    FIDELITY_LAB_LOGO.pixelHeight,
+    fidelityLabLogoPixels(),
+  );
+  return fidelityLabLogoCache;
+}
+
+// ── The machine-readable marks ───────────────────────────────────────────
+
+const SYMBOLOGY_LABELS: Record<string, string> = {
+  code128: 'Code128',
+  code39: 'Code39',
+  ean13: 'EAN-13',
+  datamatrix: 'DataMatrix',
+};
+
+/**
+ * One machine-readable mark, rendered by the production vector renderer and
+ * measured off the very vector that will print.
+ *
+ * The quiet zone is *added*, never scaled in: a field model's width is the dark
+ * symbol, and a scanner needs the white margin outside it (the production HTML
+ * renderer does the same with a padding span around the QR).
+ */
+function renderFidelityCode(spec: FidelityLabMarkSpec, values: Record<string, unknown> | undefined): FidelityLabCodeGeometry {
+  const kind: 'barcode' | 'qrcode' = spec.kind === 'qrcode' ? 'qrcode' : 'barcode';
+  const fallback = spec.text ?? (kind === 'qrcode'
+    ? FIDELITY_LAB_TEXT_SAMPLES.qrcode
+    : FIDELITY_LAB_TEXT_SAMPLES.barcode);
+  const value = sampleText(values, kind === 'qrcode' ? 'qrPayload' : 'barcodePayload', fallback);
+  const symbology: BarcodeSymbology = spec.symbology ?? 'code128';
+  const quietZoneModules = kind === 'qrcode'
+    ? FIDELITY_LAB_QR_QUIET_ZONE_MODULES
+    : FIDELITY_LAB_BARCODE_QUIET_ZONE_MODULES;
+  const elementOf = (quietZoneMm: number) => ({
+    xMm: clean(spec.xMm - quietZoneMm),
+    yMm: clean(spec.yMm - quietZoneMm),
+    widthMm: clean(spec.widthMm + quietZoneMm * 2),
+    heightMm: clean(spec.heightMm + quietZoneMm * 2),
+  });
+  const base = {
+    id: spec.id,
+    kind,
+    symbology: kind === 'qrcode' ? 'qrcode' : String(symbology),
+    value,
+    xMm: spec.xMm,
+    yMm: spec.yMm,
+    widthMm: spec.widthMm,
+    heightMm: spec.heightMm,
+    quietZoneModules,
+  };
+  try {
+    const dataUri = renderBarcodeDataUriSync(value, kind, symbology, {
+      heightMm: spec.heightMm,
+      qrSizeMm: spec.widthMm,
+    });
+    const modules = kind === 'qrcode'
+      ? qrGeometry(value, spec.widthMm).modules
+      : linearBarcodeModules(dataUri);
+    if (!Number.isFinite(modules) || modules <= 0) throw new Error('renderer reported no modules');
+    const moduleMm = clean(spec.widthMm / modules);
+    const quietZoneMm = cleanUp((spec.widthMm / modules) * quietZoneModules);
+    return {
+      ...base,
+      modules,
+      moduleMm,
+      quietZoneMm,
+      element: elementOf(quietZoneMm),
+      dataUri,
+      error: null,
+    };
+  } catch (error) {
+    // The lab never throws: a value the symbology cannot encode still prints,
+    // with the reason on the sheet instead of an empty box.
+    const quietZoneMm = kind === 'qrcode' ? clean(qrQuietZoneUpperBoundMm(spec.widthMm)) : 0;
+    return {
+      ...base,
+      modules: 0,
+      moduleMm: 0,
+      quietZoneMm,
+      element: elementOf(quietZoneMm),
+      dataUri: null,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/** What an operator reads under a symbol: the value, the symbology, the nominal size, the module width. */
+function fidelityLabCodeCaption(code: FidelityLabCodeGeometry): string {
+  const label = code.kind === 'qrcode' ? 'QR' : SYMBOLOGY_LABELS[code.symbology] ?? code.symbology;
+  const size = `${clean(code.widthMm)} × ${clean(code.heightMm)} mm`;
+  if (code.error !== null) return `${code.value} · ${label} ${size} — unrenderable: ${code.error}`;
+  return `${code.value} · ${label} ${size} · ${code.moduleMm} mm/module · ${code.modules} modules`;
+}
+
+/**
+ * The printed symbol: the production `<img>` (bars fill the field width, QR is
+ * square) inside a white span whose padding is the quiet zone, so the symbol
+ * lands on the field model's exact box and the margin is printed around it.
+ */
+function renderCodeMarkHtml(spec: FidelityLabMarkSpec, code: FidelityLabCodeGeometry): string {
+  const attributes = fidelityAttrs(spec)
+    + ` data-fidelity-symbology="${escapeHtml(code.symbology)}"`
+    + ` data-fidelity-value="${escapeHtml(code.value)}"`
+    + ` data-fidelity-symbol-mm="${clean(code.widthMm)}x${clean(code.heightMm)}"`
+    + ` data-fidelity-modules="${code.modules}"`
+    + ` data-fidelity-module-mm="${code.moduleMm}"`
+    + ` data-fidelity-quiet-zone-modules="${code.quietZoneModules}"`
+    + ` data-fidelity-quiet-zone-mm="${code.quietZoneMm}"`;
+  const { element } = code;
+  const box = `position:absolute;left:${cssMm(element.xMm)};top:${cssMm(element.yMm)};`
+    + `width:${cssMm(element.widthMm)};height:${cssMm(element.heightMm)};`
+    + `padding:${cssMm(code.quietZoneMm)};box-sizing:border-box;background:#fff;line-height:0;display:block;overflow:hidden`;
+  if (code.dataUri === null) {
+    return `<span${attributes} data-fidelity-state="unrenderable" style="${box};`
+      + 'border:0.2mm dashed #000;padding:0.5mm;font:1.3mm Arial,sans-serif;line-height:1.3">'
+      + `${escapeHtml(code.value)} — ${escapeHtml(code.error ?? 'not renderable')}</span>`;
+  }
+  const image = spec.kind === 'qrcode'
+    ? `<img src="${code.dataUri}" alt="qrcode" style="display:block;height:${cssMm(spec.heightMm)};width:${cssMm(spec.widthMm)};max-width:none" />`
+    : `<img src="${code.dataUri}" alt="barcode" style="display:block;height:${cssMm(spec.heightMm)};width:${cssMm(spec.widthMm)};max-width:none;object-fit:fill;image-rendering:crisp-edges" />`;
+  return `<span${attributes} style="${box}">${image}</span>`;
+}
+
 function renderRuler(spec: FidelityLabMarkSpec, originX: number, originY: number): string {
   const horizontal = spec.widthMm > spec.heightMm;
   const lengthMm = horizontal ? spec.widthMm : spec.heightMm;
@@ -456,6 +868,7 @@ function renderMark(
   spec: FidelityLabMarkSpec,
   geometry: LabelGeometry,
   values: Record<string, unknown> | undefined,
+  codes: readonly FidelityLabCodeGeometry[],
 ): string {
   const originX = geometry.design.xMm;
   const originY = geometry.design.yMm;
@@ -467,37 +880,33 @@ function renderMark(
       return `<span${fidelityAttrs(spec)} style="${style};font-family:Arial,sans-serif;font-size:${cssMm(spec.heightMm * 0.9)};`
         + `line-height:${cssMm(spec.heightMm)};text-align:center;color:#000">${escapeHtml(spec.text ?? '')}</span>`;
     case 'crosshair':
-    case 'shape':
       return `<span${fidelityAttrs(spec)} style="${style};background:#000"></span>`;
     case 'rectangle':
       return `<div${fidelityAttrs(spec)} data-nominal-size="${escapeHtml(spec.sizeLabel ?? '')}" style="${style};`
         + 'border:0.3mm solid #000;display:flex;align-items:center;justify-content:center;'
         + `font:2.2mm Arial,sans-serif;text-align:center">${escapeHtml(spec.sizeLabel ?? '')}</div>`;
     case 'text': {
-      const sample = spec.id === 'text-thai'
+      const text = spec.id === 'text-thai'
         ? sampleText(values, 'thaiSample', spec.text ?? FIDELITY_LAB_TEXT_SAMPLES.thai)
         : sampleText(values, 'englishSample', spec.text ?? FIDELITY_LAB_TEXT_SAMPLES.english);
-      return `<div${fidelityAttrs(spec)} style="${style};font-size:${cssMm(spec.heightMm * 0.8)};`
-        + 'line-height:1.2;color:#000;white-space:nowrap;overflow:hidden">'
-        + `${escapeHtml(sample)}</div>`;
+      return textFieldHtml(geometry, { ...spec, text }, fidelityAttrs(spec));
     }
     case 'barcode':
-      return `<div${fidelityAttrs(spec)} data-nominal-size="${escapeHtml(spec.sizeLabel ?? '')}" style="${style};`
-        + 'border:0.2mm solid #000;background:repeating-linear-gradient(90deg,#000 0 0.35mm,#fff 0.35mm 0.7mm)">'
-        + '<span style="position:absolute;left:0;right:0;bottom:0;background:#fff;font:1.4mm Arial,sans-serif;'
-        + `text-align:center">${escapeHtml(spec.sizeLabel ?? '')}</span></div>`;
-    case 'qrcode':
-      return `<div${fidelityAttrs(spec)} data-nominal-size="${escapeHtml(spec.sizeLabel ?? '')}" style="${style};`
-        + 'border:0.3mm solid #000">'
-        + `<span style="position:absolute;left:0.7mm;top:0.7mm;width:2.4mm;height:2.4mm;border:0.5mm solid #000;box-sizing:border-box"></span>`
-        + `<span style="position:absolute;right:0.7mm;top:0.7mm;width:2.4mm;height:2.4mm;border:0.5mm solid #000;box-sizing:border-box"></span>`
-        + `<span style="position:absolute;left:0.7mm;bottom:0.7mm;width:2.4mm;height:2.4mm;border:0.5mm solid #000;box-sizing:border-box"></span>`
-        + '<span style="position:absolute;left:0;right:0;bottom:0;background:#fff;font:1.2mm Arial,sans-serif;'
-        + `text-align:center">${escapeHtml(spec.sizeLabel ?? '')}</span></div>`;
+    case 'qrcode': {
+      const code = codes.find((candidate) => candidate.id === spec.id);
+      return code ? renderCodeMarkHtml(spec, code) : '';
+    }
+    case 'shape':
+      return shapeFieldHtml(geometry, {
+        id: spec.id,
+        xMm: spec.xMm,
+        yMm: spec.yMm,
+        widthMm: spec.widthMm,
+        heightMm: spec.heightMm,
+        filled: spec.filled ?? false,
+      }, fidelityAttrs(spec));
     case 'image':
-      return `<div${fidelityAttrs(spec)} data-nominal-size="${escapeHtml(spec.sizeLabel ?? '')}" style="${style};`
-        + 'border:0.3mm dashed #000;display:flex;align-items:center;justify-content:center;'
-        + `font:1.7mm Arial,sans-serif;text-align:center">${escapeHtml(spec.sizeLabel ?? '')}</div>`;
+      return imageFieldHtml(geometry, spec, fidelityAttrs(spec));
     case 'variant':
       return `<div${fidelityAttrs(spec)} style="${style};border:0.3mm solid #000;display:flex;align-items:center;`
         + `justify-content:center;font:2mm Arial,sans-serif">${escapeHtml(spec.text ?? '')}</div>`;
@@ -526,12 +935,117 @@ function pageIndicatorText(geometry: LabelGeometry): string {
     + `${geometry.output.widthDots} × ${geometry.output.heightDots} dots · ${geometry.dpi} dpi`;
 }
 
+// ── Printed samples (not measured marks) ─────────────────────────────────
+
+function renderCodeCaptionHtml(
+  geometry: LabelGeometry,
+  code: FidelityLabCodeGeometry,
+  box: { xMm: number; yMm: number; widthMm: number; heightMm: number },
+): string {
+  return textFieldHtml(geometry, {
+    id: 'caption-' + code.id,
+    xMm: box.xMm,
+    yMm: box.yMm,
+    widthMm: box.widthMm,
+    heightMm: box.heightMm,
+    fontPt: 4,
+    bold: false,
+    align: 'left',
+    maxLines: 3,
+    text: fidelityLabCodeCaption(code),
+  }, sampleAttrs('caption-' + code.id));
+}
+
+/**
+ * Thai and English at 8, 10 and 12 pt, bold and regular, left, centre and
+ * right — all through the production text-field renderer, so the ladder shows
+ * the embedded print font at the sizes a profile actually asks for.
+ */
+function renderTypographySamplesHtml(geometry: LabelGeometry): string {
+  const ladder: ReadonlyArray<{
+    id: string;
+    pt: number;
+    yMm: number;
+    thaiAlign: 'left' | 'center' | 'right';
+    thaiBold: boolean;
+    englishAlign: 'left' | 'center' | 'right';
+    englishBold: boolean;
+  }> = [
+    { id: '12pt', pt: 12, yMm: 26.6, thaiAlign: 'left', thaiBold: true, englishAlign: 'center', englishBold: false },
+    { id: '10pt', pt: 10, yMm: 32.0, thaiAlign: 'center', thaiBold: false, englishAlign: 'right', englishBold: true },
+    { id: '8pt', pt: 8, yMm: 36.4, thaiAlign: 'right', thaiBold: true, englishAlign: 'left', englishBold: false },
+  ];
+  return ladder.map((row) => {
+    const heightMm = clean((row.pt * 25.4 * 1.2) / 72);
+    const thaiId = 'type-' + row.id + '-thai';
+    const englishId = 'type-' + row.id + '-english';
+    return textFieldHtml(geometry, {
+      id: thaiId,
+      xMm: FIDELITY_LAB_TYPE_COLUMNS.thai.xMm,
+      yMm: row.yMm,
+      widthMm: FIDELITY_LAB_TYPE_COLUMNS.thai.widthMm,
+      heightMm,
+      fontPt: row.pt,
+      bold: row.thaiBold,
+      align: row.thaiAlign,
+      text: FIDELITY_LAB_TEXT_SAMPLES.thaiShort,
+    }, sampleAttrs(thaiId)) + textFieldHtml(geometry, {
+      id: englishId,
+      xMm: FIDELITY_LAB_TYPE_COLUMNS.english.xMm,
+      yMm: row.yMm,
+      widthMm: FIDELITY_LAB_TYPE_COLUMNS.english.widthMm,
+      heightMm,
+      fontPt: row.pt,
+      bold: row.englishBold,
+      align: row.englishAlign,
+      text: FIDELITY_LAB_TEXT_SAMPLES.englishShort,
+    }, sampleAttrs(englishId));
+  }).join('');
+}
+
+/** Everything under the marks: the two captions, the outlined reference shape and the type ladder. */
+function renderSamplesHtml(geometry: LabelGeometry, codes: readonly FidelityLabCodeGeometry[]): string {
+  const captions = codes.map((code) => {
+    const box = code.id === 'barcode-code128'
+      ? FIDELITY_LAB_SAMPLE_BOXES.barcodeCaption
+      : code.id === 'qrcode' ? FIDELITY_LAB_SAMPLE_BOXES.qrcodeCaption : undefined;
+    return box ? renderCodeCaptionHtml(geometry, code, box) : '';
+  }).join('');
+  const outlined = FIDELITY_LAB_SAMPLE_BOXES.outlinedShape;
+  // The outlined twin of the filled reference shape, with its own caption so an
+  // empty frame on the sheet cannot be mistaken for an unfilled placeholder.
+  const outlinedCaption = textFieldHtml(geometry, {
+    id: 'caption-outlined-shape',
+    xMm: outlined.xMm,
+    yMm: clean(outlined.yMm + outlined.heightMm + 0.8),
+    widthMm: 16,
+    heightMm: 3.2,
+    fontPt: 4,
+    bold: false,
+    align: 'left',
+    maxLines: 2,
+    text: `outlined ${clean(outlined.widthMm)} × ${clean(outlined.heightMm)} mm`,
+  }, sampleAttrs('caption-outlined-shape'));
+  return captions
+    + shapeFieldHtml(geometry, {
+      id: 'outlined-shape',
+      xMm: outlined.xMm,
+      yMm: outlined.yMm,
+      widthMm: outlined.widthMm,
+      heightMm: outlined.heightMm,
+      filled: false,
+    }, sampleAttrs('outlined-shape'))
+    + outlinedCaption
+    + renderTypographySamplesHtml(geometry);
+}
+
 function renderMarksHtml(
   specs: FidelityLabMarkSpec[],
   geometry: LabelGeometry,
   values: Record<string, unknown> | undefined,
+  codes: readonly FidelityLabCodeGeometry[],
 ): string {
-  return specs.map((spec) => renderMark(spec, geometry, values)).join('');
+  return specs.map((spec) => renderMark(spec, geometry, values, codes)).join('');
 }
 
 /**
@@ -558,6 +1072,7 @@ function diagnosticsOf(
   geometry: LabelGeometry,
   specs: FidelityLabMarkSpec[],
   columns: number,
+  codes: FidelityLabCodeGeometry[],
 ): FidelityLabDiagnostics {
   const marks = specs.map((spec) => ({
     id: spec.id,
@@ -603,6 +1118,7 @@ function diagnosticsOf(
     columns,
     variants: specs.filter((spec) => spec.kind === 'variant').map((spec) => spec.text ?? ''),
     marks,
+    codes,
   };
 }
 
@@ -617,7 +1133,12 @@ export function buildFidelityLabSheet(input: FidelityLabInput): FidelityLabSheet
   const geometry = fidelityLabGeometry(input.paperProfile, { policy, calibration: input.calibration });
   const columns = fidelityLabColumns(input.paperProfile);
   const specs = labMarkSpecs(geometry.design.widthMm, geometry.design.heightMm, columns);
-  const body = renderMarksHtml(specs, geometry, input.values);
+  // The machine-readable marks are rendered once: the printed symbol, the
+  // caption under it and the diagnostics all quote the same measurement.
+  const codes = specs
+    .filter((spec) => spec.kind === 'barcode' || spec.kind === 'qrcode')
+    .map((spec) => renderFidelityCode(spec, input.values));
+  const body = renderMarksHtml(specs, geometry, input.values, codes) + renderSamplesHtml(geometry, codes);
   // One composer applies the profile transform to the mark layer, exactly once.
   const pageHtml = withPrintFontFace(wrapInLabelPage(body, geometry, {
     className: 'printops-fidelity-sheet',
@@ -629,7 +1150,7 @@ export function buildFidelityLabSheet(input: FidelityLabInput): FidelityLabSheet
   }));
   return {
     html: fidelityLabDocumentHtml(geometry, pageHtml, input.paperProfile),
-    diagnostics: diagnosticsOf(input.paperProfile, geometry, specs, columns),
+    diagnostics: diagnosticsOf(input.paperProfile, geometry, specs, columns, codes),
   };
 }
 

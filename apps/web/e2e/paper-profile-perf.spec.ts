@@ -1,79 +1,165 @@
-﻿/**
- * Paper Profile Studio — measured interaction performance.
+/**
+ * Paper Profile Studio — interaction performance acceptance matrix.
  *
- * This spec is a *measurement harness*, not a regression gate. It drives the real
- * operator interactions against the production bundle (drag a field, resize it
- * from the corner grip, ctrl+wheel zoom, wheel pan, type into the inspector),
- * samples frame timings with `requestAnimationFrame` inside the page, and writes
- * the numbers to `artifacts/browser/perf-editor.json` plus a compact table on
- * stdout. Budget misses are reported, never asserted: the point of the run is the
- * number, and a red test would hide it.
+ * This is a *measurement harness*, not a gate. It drives the real operator
+ * interactions against the production bundle (`apps/web/dist`, served
+ * statically) with profiles of 10 / 50 / 100 / 250 / 500 dynamic fields, samples
+ * `requestAnimationFrame` frame intervals inside the page, and reports — for
+ * every (element count x interaction) cell — p50 / p95 / p99 frame intervals,
+ * FPS derived from the mean interval, dropped frames, long tasks, heap before /
+ * after, and a render-count proxy.
  *
- * Why rAF and not the Performance timeline: the question is "does the canvas keep
- * up with a hand on the pointer", which is exactly the frame cadence the
- * compositor produces. A frame interval above 32 ms means two 60 Hz frames were
- * missed, so that is the long-frame threshold. The product budget for this surface
- * is p95 <= 20 ms (50 fps) and a live-output refresh under 250 ms.
+ * Why rAF and not the Performance timeline: the question is "does the canvas
+ * keep up with a hand on the pointer", which is exactly the frame cadence the
+ * compositor produces. The product budget for this surface is p95 <= 16.7 ms
+ * (one 60 Hz frame) for drag / resize / zoom / pan / selection / edit up to 250
+ * fields, and a live-output refresh (production preview) under 100 ms. A budget
+ * miss is reported as a verdict, never thrown: on the pre-optimisation tree the
+ * expected state *is* a miss, and a red test would hide the number.
  *
- * Three numbers are reported per interaction, and they answer different questions:
- *   - frame stats (p50/p95/max, long frames) — did the browser keep painting?
- *   - `interactionMs` / `steps` — how long the scripted interaction really took
- *     (a pointer event is acknowledged only after the renderer handles it, so this
- *     is also a blocked-input metric);
- *   - `pointerLatency` (drag only) — in-page timestamp of each `pointermove` minus
- *     the timestamp at which the dragged field's style actually changed. That is
- *     the per-event cost of the editor's React work, free of Playwright overhead.
- * An idle `baseline` sample per element count gives the environment floor: frames
- * dropped with no interaction at all cannot be attributed to the editor.
+ * Cell anatomy:
+ *   - `frame`            the frame cadence of the interaction window; p95 is the
+ *                        graded number for drag/resize/zoom/pan/edit.
+ *   - `droppedFrames`    intervals > 16.7 ms (one 60 Hz frame), `severeDropped`
+ *                        > 33.4 ms (two).
+ *   - `longTasks`        `PerformanceObserver('longtask')` entries (> 50 ms main
+ *                        thread blocks) plus a frame-interval proxy (frames
+ *                        > 50 ms) that is always computed, so the column means
+ *                        something even where the entry type is unavailable.
+ *   - `memory`           `performance.memory.usedJSHeapSize` before/after the
+ *                        window and `performance.measureUserAgentSpecificMemory`
+ *                        when the context allows it (it requires cross-origin
+ *                        isolation; a browser context that is not COI reports
+ *                        `uaSpecificError` and that is a fact, not a failure).
+ *   - `renders`          component-render proxy. The app exposes **no** render
+ *                        counter and no `[data-pp-field]` hook (see
+ *                        `appRenderCounter` in the JSON: we enumerate `window`
+ *                        for one), so this counts `MutationObserver` records on
+ *                        the canvas / inspector / layer-rail / modal containers
+ *                        and, inside them, on the actual field nodes — the canvas
+ *                        fields carry `[data-field-id]` (class `.pp-canvas-field`)
+ *                        and the inspector cards carry `id="paper-field-<id>"`
+ *                        (class `.pp-field-row`). A MutationObserver callback
+ *                        batch is one React commit, so `commits` is a commit
+ *                        count and `records` is a DOM-write count.
+ *
+ * Latency probes answer the two questions frame intervals cannot:
+ *   - selection  pointerdown -> selection ring committed (MutationObserver on the
+ *                field's `aria-pressed`/`style`); the editor commits the ring on
+ *                pointerdown, before the click event, so that is the anchor. The
+ *                paint latency is measured too, as "first frame in which the ring
+ *                is observable", and is frame-quantised by construction (the ideal
+ *                is 16.7 ms = the very next frame), so the commit number is the
+ *                graded one and the paint number is reported beside it.
+ *   - edit       keystroke -> inspector input value updated, and keystroke ->
+ *                canvas value updated, measured separately per keystroke (the
+ *                numeric input keeps a local draft, so one of the two can move
+ *                while the other does not: typing "." changes the input and
+ *                commits nothing).
+ *   - preview    every keystroke -> live-output `srcdoc` repaint (the production
+ *                document) and -> iframe load; each repaint is attributed to the
+ *                keystroke that caused it, so the metric survives a final
+ *                keystroke the 0.01 mm document rounding makes invisible.
+ *
+ * Document integrity (the 500-field stress case only): after every interaction
+ * the design canvas must still hold 500 field nodes, and a save round-trip must
+ * PUT a body whose `fields` array still has every field with its coordinates —
+ * the PUT is intercepted and the posted JSON is compared against the seeded
+ * document, not against the app's own idea of it.
  *
  * Seeding: `/api/v1/paper-profiles` is mocked through `page.route` exactly like
- * `paper-profile-ux.spec.ts` does (same synthetic-auth harness from `support.ts`),
- * one profile per element count, with N fields laid out on a fixed 120 x 120 mm
- * sheet so the DOM cost — not the paper size — is what changes between rows. The
- * first field is a deliberately isolated barcode: it is the drag / resize / edit
- * target, and every other field starts 15 mm lower, so no sibling ever covers its
- * pointer targets while it moves during a run.
+ * the other paper-profile suites (synthetic auth from `support.ts`). One profile
+ * per element count, fields laid out on a fixed 120 x 120 mm sheet with the first
+ * field a deliberately isolated barcode: it is the drag / resize / edit target,
+ * and every other field starts 15 mm lower, so no sibling covers its pointer
+ * targets while it moves. The 500-field case packs 20 columns x 25 rows inside
+ * the printable area so the document is still *valid* (anchors on the paper) and
+ * the save round-trip is a real save, not a validation rejection.
  *
- * Sampled window = the interaction itself, with no idle padding, so p95 describes
- * the interaction and not the silence around it. `frames` and `longFrames` are
- * reported next to every stat so the sample size is visible.
+ * Pacing is a fixed cadence, not cumulative sleeps: each step aims at
+ * `start + n * stepMs`, so a step the app answers late does not push the whole
+ * interaction further behind — when the app is slower than the cadence the
+ * deadline resets and the interaction simply takes as long as the app needs. The
+ * sampled window is the interaction itself, with no idle padding.
  *
- * Run it alone: `npx playwright test apps/web/e2e/paper-profile-perf.spec.ts --workers=1`.
+ * Run it alone (serial, one page, no screenshots, ~12 min budget):
+ *
+ *   npm run build -w apps/web
+ *   npx playwright test apps/web/e2e/paper-profile-perf.spec.ts --workers=1 --reporter=line
+ *
+ * Writes `artifacts/browser/perf-matrix.json` (stable, versioned schema) and
+ * `artifacts/browser/perf-matrix.md` (environment block first, then the tables),
+ * and prints the tables to stdout. Set `PERF_RUN_LABEL=before|after` to tag the
+ * run; `PERF_BASELINE_JSON=<path>` (or an `after` run with
+ * `perf-matrix.before.json` next to the output) adds the before/after delta
+ * tables. `PERF_BUILD_MS` is recorded in the environment block when the caller
+ * timed the bundle build.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import * as os from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import { installHarness } from './support.js';
 
-test.setTimeout(300_000);
-test.describe.configure({ mode: 'serial' });
+test.setTimeout(900_000);
+// Benchmark, not a correctness gate: it needs an idle machine and a serial
+// worker, so it is opt-in. Run it with PERF_MATRIX=1 (see docs/runbooks).
+test.skip(!process.env.PERF_MATRIX, 'benchmark: set PERF_MATRIX=1 to run the performance matrix');
 
-const ELEMENT_COUNTS = [10, 50, 100, 250];
-const LARGEST_COUNT = ELEMENT_COUNTS[ELEMENT_COUNTS.length - 1];
-/** 40 pointer steps x 36 ms ~= 1.5 s of continuous dragging. */
-const POINTER_STEPS = 40;
-const POINTER_STEP_MS = 36;
-/** 12 wheel events x 115 ms ~= 1.4 s. */
-const WHEEL_EVENTS = 12;
-const WHEEL_GAP_MS = 115;
-/** 10 keystrokes x 140 ms ~= 1.4 s. */
-const KEYSTROKES = 10;
-const KEY_GAP_MS = 140;
-const BASELINE_MS = 1500;
-const BUDGET = { p95FrameMs: 20, previewLatencyMs: 250 };
-const LONG_FRAME_MS = 32;
+test.describe.configure({ mode: 'serial', timeout: 900_000 });
+
+// ── the matrix ────────────────────────────────────────────────────────────────
+
+const ELEMENT_COUNTS = [10, 50, 100, 250, 500] as const;
+/** Counts the operator's budget applies to; 500 is the stress case (reported, not gated). */
+const GATED_COUNTS = new Set<number>([10, 50, 100, 250]);
 const VIEWPORT = { width: 1440, height: 900 };
 const TARGET_FIELD_ID = 'f-perf-target';
+const STRESS_COUNT = 500;
+
+/** 56 pointer steps x 36 ms ~= 2.0 s of continuous dragging. */
+const POINTER_STEPS = 56;
+const POINTER_STEP_MS = 36;
+/** 16 wheel events x 115 ms ~= 1.8 s. */
+const WHEEL_EVENTS = 16;
+const WHEEL_GAP_MS = 115;
+/** 2 rounds x 10 keystrokes x 110 ms ~= 2.2 s (20 keystrokes -> a usable p99). */
+const EDIT_ROUNDS = 2;
+const KEYS_PER_ROUND = 10;
+const KEY_GAP_MS = 110;
+/** Round 2 ends inside the printable area so the 500-field save is valid. */
+const TYPED_VALUES = ['12.3456789', '11.7654321'];
+const BASELINE_MS = 1500;
+const SELECTION_SAMPLES = 6;
+const PREVIEW_SETTLE_MS = 1200;
 const DRAG_DX_PX = 24;
 const DRAG_DY_PX = 12;
 const RESIZE_DX_PX = 18;
 const RESIZE_DY_PX = 8;
-const TYPED_VALUE = '12.3456789';
-const RESULT_PATH = join(process.cwd(), 'artifacts', 'browser', 'perf-editor.json');
+
+const BUDGET = { interactionP95Ms: 16.7, previewMs: 100 };
+const DROPPED_FRAME_MS = 16.7;
+const SEVERE_FRAME_MS = 33.4;
+const LONG_FRAME_MS = 50;
+
+const INTERACTION_ORDER = ['drag', 'resize', 'zoom', 'pan', 'edit', 'selection'] as const;
+type InteractionKey = (typeof INTERACTION_ORDER)[number];
+type WindowedKey = Exclude<InteractionKey, 'selection'>;
+
+const SCHEMA_VERSION = 'perf-matrix/1';
+const RESULT_DIR = join(process.cwd(), 'artifacts', 'browser');
+const RESULT_JSON = join(RESULT_DIR, 'perf-matrix.json');
+const RESULT_MD = join(RESULT_DIR, 'perf-matrix.md');
+const RUN_LABEL = (process.env.PERF_RUN_LABEL ?? 'current').trim() || 'current';
+const UNSET_BASELINE = join(RESULT_DIR, 'perf-matrix.before.json');
+const BASELINE_PATH = (process.env.PERF_BASELINE_JSON ?? (RUN_LABEL === 'after' && existsSync(UNSET_BASELINE) ? UNSET_BASELINE : '')).trim();
+
+// ── seeding ───────────────────────────────────────────────────────────────────
 
 const round2 = (value: number): number => Math.round(value * 100) / 100;
 
-type SeededField = {
+interface SeededField {
   id: string;
   key: string;
   label: string;
@@ -88,13 +174,44 @@ type SeededField = {
   bold: boolean;
   color: string;
   align: 'left' | 'center' | 'right';
-};
+}
+
+interface SeedLayout {
+  columns: number;
+  colStepMm: number;
+  rowStepMm: number;
+  firstRowMm: number;
+  sheetWidthMm: number;
+  sheetHeightMm: number;
+}
 
 /**
- * The interaction target: one barcode, alone in the top-left band of the sheet.
+ * One constant sheet size for every element count, so the DOM/field count is
+ * what changes between rows of the matrix, never the paper. Up to 250 fields the
+ * layout is the one the earlier harness used (10 columns, 3.9 mm rows); the
+ * 500-field stress case packs 20 columns x 25 rows, which still leaves every
+ * anchor inside the printable area so the profile stays saveable.
+ */
+function seedLayout(count: number): SeedLayout {
+  if (count > 250) {
+    return { columns: 20, colStepMm: 5.7, rowStepMm: 3.8, firstRowMm: 18, sheetWidthMm: 120, sheetHeightMm: 120 };
+  }
+  return { columns: 10, colStepMm: 11.4, rowStepMm: 3.9, firstRowMm: 18, sheetWidthMm: 120, sheetHeightMm: 120 };
+}
+
+/**
+ * The interaction target: one barcode near the middle of the sheet.
+ *
  * A barcode (rather than text) is used because a corner-handle drag changes its
  * width AND height in millimetres, so the resize measurement has an unambiguous
  * visible effect; its canvas box is also the box that prints.
+ *
+ * It sits at the sheet's centre and the seed appends it LAST, so it is painted
+ * above every other field (equal z-index, later DOM order wins hit-testing).
+ * That is what keeps one target reachable in both canvas layouts: the
+ * pre-optimisation canvas shows the whole 120 mm sheet, while the optimised one
+ * opens at 1:1 inside a smaller scroll viewport that shows the middle band only —
+ * a field in the top-left corner is clipped behind the canvas toolbar there.
  */
 function targetField(): SeededField {
   return {
@@ -106,8 +223,8 @@ function targetField(): SeededField {
     barcodeSymbology: 'code128',
     barcodeWidthMm: 25,
     barcodeHeightMm: 8,
-    xMm: 3,
-    yMm: 3,
+    xMm: 55,
+    yMm: 55,
     fontSize: 10,
     bold: false,
     color: '#000000',
@@ -115,10 +232,9 @@ function targetField(): SeededField {
   };
 }
 
-/** N fields on a 120 x 120 mm sheet: 10 columns, rows from y = 18 mm down. */
 function seedFields(count: number): SeededField[] {
-  const fields: SeededField[] = [targetField()];
-  const columns = 10;
+  const layout = seedLayout(count);
+  const fields: SeededField[] = [];
   for (let index = 0; index < count - 1; index += 1) {
     fields.push({
       id: `f-perf-${index}`,
@@ -126,24 +242,27 @@ function seedFields(count: number): SeededField[] {
       label: `Perf field ${index}`,
       defaultValue: `Value ${index}`,
       type: 'text',
-      xMm: round2(3 + (index % columns) * 11.4),
-      yMm: round2(18 + Math.floor(index / columns) * 3.9),
+      xMm: round2(3 + (index % layout.columns) * layout.colStepMm),
+      yMm: round2(layout.firstRowMm + Math.floor(index / layout.columns) * layout.rowStepMm),
       fontSize: 8,
       bold: false,
       color: '#000000',
       align: 'left',
     });
   }
+  // Last in the array = last in the DOM = on top of the fields it overlaps.
+  fields.push(targetField());
   return fields;
 }
 
 function profileFor(count: number): Record<string, unknown> {
+  const layout = seedLayout(count);
   return {
     id: `pp-perf-${count}`,
     code: `perf_${count}_fields`,
     name: `Perf ${count} fields`,
-    widthMm: 120,
-    heightMm: 120,
+    widthMm: layout.sheetWidthMm,
+    heightMm: layout.sheetHeightMm,
     marginTopMm: 2,
     marginRightMm: 2,
     marginBottomMm: 2,
@@ -157,14 +276,23 @@ function profileFor(count: number): Record<string, unknown> {
   };
 }
 
-/** The profile the mocked list endpoint currently serves (swapped per element count). */
-const harness = { profile: null as Record<string, unknown> | null };
+// ── API mock ──────────────────────────────────────────────────────────────────
+
+interface CapturedRequest {
+  method: string;
+  path: string;
+  body: unknown;
+}
 
 /**
- * Synthetic auth + document serving + API mocking. Mirrors the harness in
- * `paper-profile-ux.spec.ts`; the list payload is a mutable module binding so one
- * installed route can serve every element count.
+ * The profile the mocked list endpoint currently serves (swapped per element
+ * count) plus every captured write, so the save round-trip can be inspected.
  */
+const harness: { profile: Record<string, unknown> | null; writes: CapturedRequest[] } = {
+  profile: null,
+  writes: [],
+};
+
 async function installEditorHarness(page: Page): Promise<void> {
   await installHarness(page, {
     locale: 'en',
@@ -180,10 +308,16 @@ async function installEditorHarness(page: Page): Promise<void> {
         return true;
       }
       if (path === '/v1/paper-profiles' && method === 'POST') {
+        let body: unknown = null;
+        try { body = route.request().postDataJSON(); } catch { body = null; }
+        harness.writes.push({ method, path, body });
         route.fulfill({ status: 201, json: harness.profile ?? {} });
         return true;
       }
       if (/^\/v1\/paper-profiles\/[^/]+$/.test(path) && method === 'PUT') {
+        let body: unknown = null;
+        try { body = route.request().postDataJSON(); } catch { body = null; }
+        harness.writes.push({ method, path, body });
         route.fulfill({ status: 200, json: harness.profile ?? {} });
         return true;
       }
@@ -200,53 +334,261 @@ async function installEditorHarness(page: Page): Promise<void> {
   });
 }
 
-// ── frame sampling ────────────────────────────────────────────────────────────
-
-interface RawFrames {
-  frames: number[];
-  t0: number;
-  t1: number;
+/**
+ * Serves the bundle under test from a private snapshot directory
+ * (`PERF_BUNDLE_DIR`).
+ *
+ * `apps/web/dist` is shared with every other suite and with anyone rebuilding the
+ * app: a rebuild landing inside a four-minute matrix swaps the JavaScript under
+ * the measurement, and because Vite empties the output directory the hashed file
+ * the in-memory `index.html` points at disappears, so the next navigation loads a
+ * blank page. With a private snapshot the documents and the assets this run
+ * measures cannot be replaced while it runs. Registered *after* the shared
+ * harness, so it takes precedence over that harness's document route; anything
+ * that is not a document or an asset falls through to the API mocks.
+ */
+async function serveBundle(page: Page, directory: string): Promise<void> {
+  const indexHtml = readFileSync(join(directory, 'index.html'), 'utf8');
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (request.resourceType() === 'document') {
+      return route.fulfill({ contentType: 'text/html', body: indexHtml });
+    }
+    if (url.pathname.startsWith('/assets/') || url.pathname === '/favicon.ico') {
+      const file = join(directory, url.pathname.replace(/^\//, ''));
+      if (!existsSync(file)) return route.fulfill({ status: 404, contentType: 'text/plain', body: 'missing ' + url.pathname });
+      const contentType = file.endsWith('.js') ? 'text/javascript'
+        : file.endsWith('.css') ? 'text/css'
+          : file.endsWith('.woff2') ? 'font/woff2'
+            : 'application/octet-stream';
+      return route.fulfill({ contentType, body: readFileSync(file) });
+    }
+    return route.fallback();
+  });
 }
 
-interface PerfStat {
+// ── page-side instrumentation ─────────────────────────────────────────────────
+
+interface FrameStats {
   frames: number;
   intervals: number;
   windowMs: number;
-  interactionMs: number;
   meanMs: number;
   p50Ms: number;
   p95Ms: number;
+  p99Ms: number;
   maxMs: number;
   fps: number;
-  longFrames: number;
-  over20msFrames: number;
 }
 
-type Measurement = PerfStat & { evidence: Record<string, unknown> };
+interface WindowResult {
+  windowMs: number;
+  interactionMs: number;
+  frame: FrameStats;
+  droppedFrames: number;
+  droppedPct: number;
+  severeDroppedFrames: number;
+  longTasks: {
+    source: string;
+    count: number;
+    totalMs: number;
+    maxMs: number;
+    frameProxyCount: number;
+    frameProxyMaxMs: number;
+  };
+  memory: {
+    heapBeforeBytes: number | null;
+    heapAfterBytes: number | null;
+    heapDeltaBytes: number | null;
+    jsHeapLimitBytes: number | null;
+    uaSpecificBytes: number | null;
+    uaSpecificError: string | null;
+  };
+  renders: {
+    commits: number;
+    records: number;
+    fieldRecords: number;
+    cardRecords: number;
+    containerRecords: number;
+    fieldNodesTouched: number;
+    framesWithFieldRenders: number;
+    recordsPerCommit: { mean: number; max: number };
+    byContainer: Record<string, { records: number; commits: number }>;
+  };
+}
 
-async function startFrameSampler(page: Page): Promise<void> {
+interface HeapSample {
+  used: number;
+  total: number;
+  limit: number;
+}
+
+interface UaMemoryProbe {
+  bytes: number | null;
+  error: string | null;
+  available: boolean;
+}
+
+/**
+ * Installs the always-on page instrumentation: a rAF frame timeline, a
+ * long-task observer, and the containers' render-counter state. Run once per
+ * page load (the editor mounts after a real navigation).
+ */
+async function installInstrumentation(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const store = { frames: [] as number[], t0: performance.now(), running: true };
-    (window as unknown as { __perfFrames?: typeof store }).__perfFrames = store;
+    const scope = window as unknown as { __ppMatrix?: Record<string, unknown> };
+    if (scope.__ppMatrix) return;
+    const state: Record<string, any> = {
+      installedAt: performance.now(),
+      frames: [] as number[],
+      longTasks: [] as Array<{ start: number; duration: number }>,
+      longTaskSource: 'frame-interval-proxy',
+      render: { timeline: [] as Array<[number, number, number, number, string]>, observers: {} as Record<string, MutationObserver>, commits: 0, records: 0 },
+      fieldTouched: {} as Record<string, number>,
+      observers: [] as Array<MutationObserver | PerformanceObserver>,
+    };
+    scope.__ppMatrix = state;
     const tick = (timestamp: number) => {
-      if (!store.running) return;
-      store.frames.push(timestamp);
+      state.frames.push(timestamp);
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
+    try {
+      const supported = (PerformanceObserver as unknown as { supportedEntryTypes?: string[] }).supportedEntryTypes;
+      if (!supported || supported.indexOf('longtask') >= 0) {
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            state.longTasks.push({ start: entry.startTime, duration: entry.duration });
+          }
+        });
+        observer.observe({ type: 'longtask', buffered: true } as PerformanceObserverInit);
+        state.longTaskSource = 'performance-observer';
+        state.observers.push(observer);
+      }
+    } catch {
+      state.longTaskSource = 'frame-interval-proxy';
+    }
+    // Does the app expose a render counter anywhere on `window`? If it did, we
+    // would read it instead of inferring renders from mutations.
+    const keys: string[] = [];
+    for (const key of Object.keys(window)) {
+      if (/render|re-render|commit|profil|devtools/i.test(key)) keys.push(key);
+    }
+    (window as unknown as { __ppRenderCounterKeys?: string[] }).__ppRenderCounterKeys = keys;
   });
 }
 
-async function stopFrameSampler(page: Page): Promise<RawFrames> {
+/**
+ * Observes one canvas-ish container and appends `[t, records, fieldRecords,
+ * cardRecords, container]` per MutationObserver callback (one React commit).
+ *
+ * `force` re-attaches: switching Design -> Split re-mounts the design pane, so
+ * the previous node is detached and its observer would silently stop counting.
+ */
+async function observeCanvas(page: Page, selector: string, force = false): Promise<boolean> {
+  return page.evaluate(([sel, shouldForce]) => {
+    const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
+    if (!state) return false;
+    const render = state.render;
+    const existing = render.observers[sel] as MutationObserver | undefined;
+    if (existing && !shouldForce) return true;
+    if (existing) existing.disconnect();
+    const container = document.querySelector(sel);
+    if (!container) return false;
+    const observer = new MutationObserver((records) => {
+      const now = performance.now();
+      let fieldRecords = 0;
+      let cardRecords = 0;
+      for (const record of records) {
+        const target = record.target as Node;
+        const element = target instanceof Element ? target : (target.parentElement as Element | null);
+        if (!element || typeof element.closest !== 'function') continue;
+        if (element.closest('[data-field-id]')) fieldRecords += 1;
+        else if (element.closest('.pp-field-row')) cardRecords += 1;
+      }
+      render.timeline.push([now, records.length, fieldRecords, cardRecords, sel]);
+      render.commits += 1;
+      render.records += records.length;
+    });
+    observer.observe(container, { subtree: true, attributes: true, childList: true, characterData: true });
+    render.observers[sel] = observer;
+    state.observers.push(observer);
+    return true;
+  }, [selector, force] as const);
+}
+
+interface WindowHandle {
+  t0: number;
+  heap: HeapSample | null;
+}
+
+/** Opens a measurement window: resets the per-window render bookkeeping and samples the heap. */
+async function beginWindow(page: Page): Promise<WindowHandle> {
   return page.evaluate(() => {
-    const store = (window as unknown as {
-      __perfFrames?: { frames: number[]; t0: number; running: boolean };
-    }).__perfFrames;
-    if (!store) throw new Error('frame sampler was not started');
-    store.running = false;
-    return { frames: store.frames, t0: store.t0, t1: performance.now() };
+    const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
+    if (!state) throw new Error('instrumentation was not installed');
+    state.fieldTouched = {};
+    const memory = (performance as unknown as { memory?: { usedJSHeapSize: number; totalJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
+    return {
+      t0: performance.now(),
+      heap: memory ? { used: memory.usedJSHeapSize, total: memory.totalJSHeapSize, limit: memory.jsHeapSizeLimit } : null,
+    };
   });
 }
+
+interface RawWindow {
+  t1: number;
+  windowMs: number;
+  frames: number[];
+  longTasks: Array<{ start: number; duration: number }>;
+  renders: Array<[number, number, number, number, string]>;
+  fieldsTouched: string[];
+  heap: HeapSample | null;
+  longTaskSource: string;
+}
+
+async function endWindow(page: Page, handle: WindowHandle): Promise<RawWindow> {
+  return page.evaluate((start) => {
+    const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
+    if (!state) throw new Error('instrumentation was not installed');
+    const t1 = performance.now();
+    const frames = (state.frames as number[]).filter((timestamp) => timestamp >= start && timestamp <= t1);
+    const longTasks = (state.longTasks as Array<{ start: number; duration: number }>)
+      .filter((entry) => entry.start + entry.duration >= start && entry.start <= t1)
+      .map((entry) => ({ start: entry.start, duration: entry.duration }));
+    const renders = (state.render.timeline as Array<[number, number, number, number, string]>)
+      .filter((entry) => entry[0] >= start && entry[0] <= t1);
+    const memory = (performance as unknown as { memory?: { usedJSHeapSize: number; totalJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
+    return {
+      t1,
+      windowMs: t1 - start,
+      frames,
+      longTasks,
+      renders,
+      fieldsTouched: Object.keys(state.fieldTouched as Record<string, number>),
+      heap: memory ? { used: memory.usedJSHeapSize, total: memory.totalJSHeapSize, limit: memory.jsHeapSizeLimit } : null,
+      longTaskSource: state.longTaskSource as string,
+    };
+  }, handle.t0);
+}
+
+async function probeUaSpecificMemory(page: Page): Promise<UaMemoryProbe> {
+  return page.evaluate(async () => {
+    const measure = (performance as unknown as { measureUserAgentSpecificMemory?: () => Promise<{ bytes: number }> }).measureUserAgentSpecificMemory;
+    if (typeof measure !== 'function') {
+      return { available: false, bytes: null, error: 'measureUserAgentSpecificMemory is not implemented in this browser' };
+    }
+    try {
+      const result = await measure.call(performance);
+      return { available: true, bytes: typeof result?.bytes === 'number' ? result.bytes : null, error: null };
+    } catch (error) {
+      return { available: false, bytes: null, error: String(error) };
+    }
+  });
+}
+
+// ── statistics ────────────────────────────────────────────────────────────────
 
 function nearestRank(sorted: number[], percentile: number): number {
   if (sorted.length === 0) return 0;
@@ -254,49 +596,128 @@ function nearestRank(sorted: number[], percentile: number): number {
   return sorted[index];
 }
 
-function summarize(sample: RawFrames, interactionMs: number): PerfStat {
+function summarizeFrames(frames: number[], windowMs: number): FrameStats {
   const intervals: number[] = [];
-  for (let index = 1; index < sample.frames.length; index += 1) {
-    intervals.push(sample.frames[index] - sample.frames[index - 1]);
-  }
+  for (let index = 1; index < frames.length; index += 1) intervals.push(frames[index] - frames[index - 1]);
   const sorted = [...intervals].sort((a, b) => a - b);
   const total = intervals.reduce((sum, value) => sum + value, 0);
   const mean = intervals.length > 0 ? total / intervals.length : 0;
   return {
-    frames: sample.frames.length,
+    frames: frames.length,
     intervals: intervals.length,
-    windowMs: round2(sample.t1 - sample.t0),
-    interactionMs,
+    windowMs: round2(windowMs),
     meanMs: round2(mean),
     p50Ms: round2(nearestRank(sorted, 0.5)),
     p95Ms: round2(nearestRank(sorted, 0.95)),
+    p99Ms: round2(nearestRank(sorted, 0.99)),
     maxMs: round2(sorted.length > 0 ? sorted[sorted.length - 1] : 0),
     fps: mean > 0 ? Math.round((1000 / mean) * 10) / 10 : 0,
-    longFrames: intervals.filter((value) => value > LONG_FRAME_MS).length,
-    over20msFrames: intervals.filter((value) => value > BUDGET.p95FrameMs).length,
   };
 }
 
-/** Sample frames around one scripted interaction; the window is the interaction. */
-async function sampleInteraction(
-  page: Page,
-  body: () => Promise<Record<string, unknown>>,
-): Promise<Measurement> {
-  await startFrameSampler(page);
-  const startedAt = Date.now();
-  const evidence = await body();
-  const interactionMs = Date.now() - startedAt;
-  const raw = await stopFrameSampler(page);
-  return { ...summarize(raw, interactionMs), evidence };
+/** Index of the last rAF frame at or before `time`. */
+function frameIndexAt(frames: number[], time: number): number {
+  let low = 0;
+  let high = frames.length - 1;
+  let index = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (frames[mid] <= time) {
+      index = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return index;
 }
 
-/** Frames with nothing happening: the environment floor, not the editor's cost. */
-async function sampleIdleBaseline(page: Page): Promise<PerfStat> {
-  await page.waitForTimeout(400);
-  await startFrameSampler(page);
-  await page.waitForTimeout(BASELINE_MS);
-  const raw = await stopFrameSampler(page);
-  return summarize(raw, raw.t1 - raw.t0);
+function buildWindowResult(raw: RawWindow, handle: WindowHandle, interactionMs: number, uaMemory: UaMemoryProbe): WindowResult {
+  const frame = summarizeFrames(raw.frames, raw.windowMs);
+  const intervals: number[] = [];
+  for (let index = 1; index < raw.frames.length; index += 1) intervals.push(raw.frames[index] - raw.frames[index - 1]);
+  const dropped = intervals.filter((value) => value > DROPPED_FRAME_MS).length;
+  const severe = intervals.filter((value) => value > SEVERE_FRAME_MS).length;
+  const longFrameIntervals = intervals.filter((value) => value > LONG_FRAME_MS);
+  const longTotal = raw.longTasks.reduce((sum, entry) => sum + entry.duration, 0);
+  const longMax = raw.longTasks.reduce((max, entry) => Math.max(max, entry.duration), 0);
+
+  let records = 0;
+  let fieldRecords = 0;
+  let cardRecords = 0;
+  const byContainer: Record<string, { records: number; commits: number }> = {};
+  const fieldFrames = new Set<number>();
+  for (const [time, recordCount, fieldCount, cardCount, container] of raw.renders) {
+    records += recordCount;
+    fieldRecords += fieldCount;
+    cardRecords += cardCount;
+    byContainer[container] ??= { records: 0, commits: 0 };
+    byContainer[container].records += recordCount;
+    byContainer[container].commits += 1;
+    if (fieldCount > 0) {
+      const index = frameIndexAt(raw.frames, time);
+      if (index >= 0) fieldFrames.add(index);
+    }
+  }
+  const commits = raw.renders.length;
+  const heapBefore = handle.heap?.used ?? null;
+  const heapAfter = raw.heap?.used ?? null;
+  return {
+    windowMs: round2(raw.windowMs),
+    interactionMs,
+    frame,
+    droppedFrames: dropped,
+    droppedPct: intervals.length > 0 ? round2((dropped / intervals.length) * 100) : 0,
+    severeDroppedFrames: severe,
+    longTasks: {
+      source: raw.longTaskSource,
+      count: raw.longTasks.length,
+      totalMs: round2(longTotal),
+      maxMs: round2(longMax),
+      frameProxyCount: longFrameIntervals.length,
+      frameProxyMaxMs: round2(longFrameIntervals.length > 0 ? Math.max(...longFrameIntervals) : 0),
+    },
+    memory: {
+      heapBeforeBytes: heapBefore,
+      heapAfterBytes: heapAfter,
+      heapDeltaBytes: heapBefore !== null && heapAfter !== null ? heapAfter - heapBefore : null,
+      jsHeapLimitBytes: raw.heap?.limit ?? handle.heap?.limit ?? null,
+      uaSpecificBytes: uaMemory.bytes,
+      uaSpecificError: uaMemory.error,
+    },
+    renders: {
+      commits,
+      records,
+      fieldRecords,
+      cardRecords,
+      containerRecords: records - fieldRecords - cardRecords,
+      fieldNodesTouched: raw.fieldsTouched.length,
+      framesWithFieldRenders: fieldFrames.size,
+      recordsPerCommit: {
+        mean: commits > 0 ? round2(records / commits) : 0,
+        max: raw.renders.reduce((max, entry) => Math.max(max, entry[1]), 0),
+      },
+      byContainer,
+    },
+  };
+}
+
+interface LatencySummary {
+  matched: number;
+  p50Ms: number;
+  p95Ms: number;
+  maxMs: number;
+}
+
+/** p50/p95/max of `timestamp - anchor` pairs, using only non-negative deltas. */
+function latencySummary(samples: number[]): LatencySummary {
+  const sorted = [...samples].sort((a, b) => a - b);
+  return {
+    matched: samples.length,
+    p50Ms: round2(nearestRank(sorted, 0.5)),
+    p95Ms: round2(nearestRank(sorted, 0.95)),
+    maxMs: round2(sorted.length > 0 ? sorted[sorted.length - 1] : 0),
+  };
 }
 
 /**
@@ -317,7 +738,7 @@ function createPacer(stepMs: number): () => Promise<void> {
   };
 }
 
-// ── interactions ─────────────────────────────────────────────────────────────
+// ── interactions ───────────────────────────────────────────────────────────────
 
 interface DragProbe {
   moves: number[];
@@ -358,8 +779,8 @@ async function dragField(page: Page): Promise<Record<string, unknown>> {
   // Per-event probe: when does the dragged field actually move?
   await page.evaluate((id) => {
     const target = document.querySelector(`[data-field-id="${id}"]`);
-    const probe: DragProbe = { moves: [], renders: [], mutationRecords: 0 };
-    (window as unknown as { __dragProbe?: DragProbe }).__dragProbe = probe;
+    const probe = { moves: [] as number[], renders: [] as number[], mutationRecords: 0 };
+    (window as unknown as { __dragProbe?: typeof probe }).__dragProbe = probe;
     document.addEventListener('pointermove', () => { probe.moves.push(performance.now()); }, true);
     const observer = new MutationObserver((records) => {
       probe.mutationRecords += records.length;
@@ -478,12 +899,9 @@ async function zoomWithCtrlWheel(page: Page): Promise<Record<string, unknown>> {
   };
 }
 
-async function panPreviewStage(page: Page): Promise<Record<string, unknown>> {
+/** Panning needs something to pan: zoom (outside the measured window) until the sheet overflows. */
+async function ensureStageOverflows(page: Page): Promise<number> {
   const stage = page.locator('.paper-preview-modal__sheet-stage');
-  const stageBox = await stage.boundingBox();
-  if (!stageBox) throw new Error('preview sheet stage has no box');
-  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
-  // Panning needs something to pan: zoom until the sheet overflows the stage.
   let extraZoomClicks = 0;
   for (;;) {
     const metrics = await stage.evaluate((element) => ({
@@ -495,6 +913,14 @@ async function panPreviewStage(page: Page): Promise<Record<string, unknown>> {
     await page.waitForTimeout(WHEEL_GAP_MS);
     extraZoomClicks += 1;
   }
+  return extraZoomClicks;
+}
+
+async function panPreviewStage(page: Page): Promise<Record<string, unknown>> {
+  const stage = page.locator('.paper-preview-modal__sheet-stage');
+  const stageBox = await stage.boundingBox();
+  if (!stageBox) throw new Error('preview sheet stage has no box');
+  await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
   const metricsBefore = await stage.evaluate((element) => ({
     scrollTop: element.scrollTop,
     scrollLeft: element.scrollLeft,
@@ -509,7 +935,6 @@ async function panPreviewStage(page: Page): Promise<Record<string, unknown>> {
     scrollLeft: element.scrollLeft,
   }));
   return {
-    extraZoomClicks,
     scrollTopBefore: metricsBefore.scrollTop,
     scrollTopAfter: metricsAfter.scrollTop,
     scrollLeftBefore: metricsBefore.scrollLeft,
@@ -521,22 +946,255 @@ async function typeIntoInspectorX(page: Page): Promise<Record<string, unknown>> 
   const input = page.locator('.pp-props input[aria-label="X (mm)"]').first();
   await expect(input).toBeVisible();
   const valueBefore = await input.inputValue();
-  await input.click();
-  await page.keyboard.press('Control+a');
-  // 10 keystrokes; the decimal point is one of them. A number input reports an
-  // empty value mid-token, so that keystroke commits nothing — by design.
-  const typed = TYPED_VALUE.slice(0, KEYSTROKES);
   const pace = createPacer(KEY_GAP_MS);
-  for (let index = 0; index < typed.length; index += 1) {
-    await page.keyboard.type(typed[index]);
-    await pace();
+  let keystrokes = 0;
+  for (let roundIndex = 0; roundIndex < EDIT_ROUNDS; roundIndex += 1) {
+    await input.click();
+    await page.keyboard.press('Control+a');
+    // A number input reports an empty value mid-token, so the decimal point
+    // commits nothing — by design; that keystroke is why the two edit latencies
+    // (input value vs canvas value) are measured separately.
+    const typed = TYPED_VALUES[roundIndex % TYPED_VALUES.length].slice(0, KEYS_PER_ROUND);
+    for (let index = 0; index < typed.length; index += 1) {
+      await page.keyboard.type(typed[index]);
+      keystrokes += 1;
+      await pace();
+    }
   }
   const valueAfter = await input.inputValue();
-  return { keystrokes: typed.length, valueBefore, valueAfter };
+  return { keystrokes, valueBefore, valueAfter, rounds: EDIT_ROUNDS };
 }
-// ── live-output (preview) latency probe ───────────────────────────────────────
 
-interface PreviewProbe {
+// ── selection probe ────────────────────────────────────────────────────────────
+
+interface SelectionSample {
+  /** Pointerdown of the click gesture: the editor selects on pointerdown. */
+  downAt: number;
+  /** The click event of the same gesture, recorded as evidence only. */
+  clickAt: number | null;
+  commitAt: number | null;
+  ringAt: number | null;
+  mutations: number;
+}
+
+/**
+ * The editor commits the selection ring on `pointerdown` — `startDrag` calls
+ * `selectField` before the drag starts — so the gesture anchor is the
+ * pointerdown of the click; the `click` event arrives ~30 ms later and is kept as
+ * evidence of the gesture length. Commit attribution reads the newest sample,
+ * never a "pending" flag that the frame loop could clear first, so the ordering
+ * of the MutationObserver microtask and the rAF callback cannot lose a sample.
+ */
+async function installSelectionProbe(page: Page): Promise<void> {
+  await page.evaluate((fieldId) => {
+    const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
+    if (!state) throw new Error('instrumentation was not installed');
+    const selector = `[data-field-id="${CSS.escape(fieldId)}"]`;
+    const field = document.querySelector(selector);
+    if (!field) throw new Error('selection target field is missing');
+    const probe: Record<string, any> = { samples: [] as SelectionSample[], pending: null, running: true };
+    state.selection = probe;
+    const ringVisible = () => {
+      const element = document.querySelector(selector);
+      if (!element) return false;
+      if (element.getAttribute('aria-pressed') !== 'true') return false;
+      const style = getComputedStyle(element);
+      return style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0;
+    };
+    field.addEventListener('pointerdown', () => {
+      const sample = {
+        downAt: performance.now(),
+        clickAt: null as number | null,
+        commitAt: null as number | null,
+        ringAt: null as number | null,
+        mutations: 0,
+      };
+      probe.samples.push(sample);
+      probe.pending = sample;
+    }, true);
+    field.addEventListener('click', () => {
+      const last = probe.samples[probe.samples.length - 1];
+      if (last && last.clickAt === null) last.clickAt = performance.now();
+    }, true);
+    const observer = new MutationObserver((records) => {
+      const last = probe.samples[probe.samples.length - 1];
+      if (!last || last.commitAt !== null || records.length === 0) return;
+      last.commitAt = performance.now();
+      last.mutations += records.length;
+    });
+    observer.observe(field, { attributes: true, attributeFilter: ['aria-pressed', 'style'] });
+    state.observers.push(observer);
+    const loop = () => {
+      if (!probe.running) return;
+      const pending = probe.pending;
+      if (pending && pending.ringAt === null && ringVisible()) pending.ringAt = performance.now();
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }, TARGET_FIELD_ID);
+}
+
+async function readSelectionProbe(page: Page): Promise<SelectionSample[]> {
+  return page.evaluate(() => {
+    const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
+    if (!state?.selection) throw new Error('selection probe was not installed');
+    state.selection.running = false;
+    return (state.selection.samples as SelectionSample[]).map((sample) => ({
+      downAt: sample.downAt,
+      clickAt: sample.clickAt,
+      commitAt: sample.commitAt,
+      ringAt: sample.ringAt,
+      mutations: sample.mutations,
+    }));
+  });
+}
+
+/**
+ * Gesture -> selection ring, repeated. Each sample clears the selection with
+ * Escape — the stage's keyboard contract, which works on every canvas layout,
+ * unlike the deselect pill that a clipped viewport can hide — and then clicks the
+ * target field, so the ring really has to be committed and painted every time.
+ */
+async function measureSelection(page: Page): Promise<{ samples: SelectionSample[]; deselects: number }> {
+  let deselects = 0;
+  for (let index = 0; index < SELECTION_SAMPLES; index += 1) {
+    await page.keyboard.press('Escape');
+    deselects += 1;
+    await page.waitForTimeout(70);
+    await page.evaluate(() => {
+      const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
+      if (state?.selection) state.selection.pending = null;
+    });
+    await page.locator(`[data-field-id="${TARGET_FIELD_ID}"]`).click();
+    await page.waitForTimeout(70);
+  }
+  const samples = await readSelectionProbe(page);
+  return { samples, deselects };
+}
+
+// ── edit + preview probes ───────────────────────────────────────────────────────
+
+interface EditProbe {
+  keydowns: number[];
+  inputs: Array<[number, string]>;
+  canvas: number[];
+  frames: Array<[number, string, string]>;
+  initial: { value: string; position: string };
+}
+
+async function installEditProbe(page: Page): Promise<void> {
+  await page.evaluate((fieldId) => {
+    const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
+    if (!state) throw new Error('instrumentation was not installed');
+    const fieldSelector = `[data-field-id="${CSS.escape(fieldId)}"]`;
+    const inputSelector = '.pp-props input[aria-label="X (mm)"]';
+    const field = document.querySelector(fieldSelector) as HTMLElement | null;
+    const input = document.querySelector(inputSelector) as HTMLInputElement | null;
+    if (!field || !input) throw new Error('edit probe targets are missing');
+    const probe: Record<string, any> = {
+      keydowns: [] as number[],
+      inputs: [] as Array<[number, string]>,
+      canvas: [] as number[],
+      frames: [] as Array<[number, string, string]>,
+      running: true,
+      initial: { value: input.value, position: `${field.style.left}|${field.style.top}` },
+    };
+    state.edit = probe;
+    const isTarget = (element: EventTarget | null) => element instanceof HTMLElement && element.getAttribute('aria-label') === 'X (mm)';
+    document.addEventListener('keydown', (event) => {
+      if (isTarget(event.target)) probe.keydowns.push(performance.now());
+    }, true);
+    document.addEventListener('input', (event) => {
+      if (isTarget(event.target)) probe.inputs.push([performance.now(), (event.target as HTMLInputElement).value]);
+    }, true);
+    const observer = new MutationObserver((records) => {
+      if (records.length > 0) probe.canvas.push(performance.now());
+    });
+    observer.observe(field, { attributes: true, childList: true, characterData: true, subtree: true });
+    state.observers.push(observer);
+    const loop = () => {
+      if (!probe.running) return;
+      const element = document.querySelector(fieldSelector) as HTMLElement | null;
+      const box = document.querySelector(inputSelector) as HTMLInputElement | null;
+      probe.frames.push([
+        performance.now(),
+        box ? box.value : '',
+        element ? `${element.style.left}|${element.style.top}` : '',
+      ]);
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }, TARGET_FIELD_ID);
+}
+
+async function readEditProbe(page: Page): Promise<EditProbe> {
+  return page.evaluate(() => {
+    const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
+    if (!state?.edit) throw new Error('edit probe was not installed');
+    state.edit.running = false;
+    return {
+      keydowns: state.edit.keydowns as number[],
+      inputs: state.edit.inputs as Array<[number, string]>,
+      canvas: state.edit.canvas as number[],
+      frames: state.edit.frames as Array<[number, string, string]>,
+      initial: state.edit.initial,
+    } as EditProbe;
+  });
+}
+
+interface EditLatency {
+  keystrokes: number;
+  inputValue: LatencySummary;
+  inputEvent: LatencySummary;
+  canvasCommit: LatencySummary;
+  canvasFrame: LatencySummary;
+}
+
+/**
+ * Per keystroke, four separate deltas:
+ *   inputEvent  keydown -> the input event (the DOM value already changed);
+ *   inputValue  keydown -> the first frame in which the input displays the new draft;
+ *   canvasCommit keydown -> the canvas field's first mutation (the app's render work);
+ *   canvasFrame keydown -> the first frame in which the canvas field moved.
+ * A keystroke that commits nothing (the decimal point) matches the first two and
+ * not the last two, which is exactly the distinction this probe exists for.
+ */
+function editLatencyStats(probe: EditProbe): EditLatency {
+  const stateAt = (time: number): { value: string; position: string } => {
+    let value = probe.initial.value;
+    let position = probe.initial.position;
+    for (const [frameTime, frameValue, framePosition] of probe.frames) {
+      if (frameTime > time) break;
+      value = frameValue;
+      position = framePosition;
+    }
+    return { value, position };
+  };
+  const inputValueSamples: number[] = [];
+  const inputEventSamples: number[] = [];
+  const canvasCommitSamples: number[] = [];
+  const canvasFrameSamples: number[] = [];
+  for (const keydown of probe.keydowns) {
+    const before = stateAt(keydown);
+    const valueEvent = probe.inputs.find(([time, value]) => time >= keydown && value !== before.value);
+    if (valueEvent) inputEventSamples.push(valueEvent[0] - keydown);
+    const valueFrame = probe.frames.find(([time, value]) => time >= keydown && value !== before.value);
+    if (valueFrame) inputValueSamples.push(valueFrame[0] - keydown);
+    const mutation = probe.canvas.find((time) => time >= keydown);
+    if (mutation !== undefined) canvasCommitSamples.push(mutation - keydown);
+    const positionFrame = probe.frames.find(([time, , position]) => time >= keydown && position !== before.position);
+    if (positionFrame) canvasFrameSamples.push(positionFrame[0] - keydown);
+  }
+  return {
+    keystrokes: probe.keydowns.length,
+    inputValue: latencySummary(inputValueSamples),
+    inputEvent: latencySummary(inputEventSamples),
+    canvasCommit: latencySummary(canvasCommitSamples),
+    canvasFrame: latencySummary(canvasFrameSamples),
+  };
+}
+
+interface PreviewProbeResult {
   srcdoc: number[];
   loads: number[];
   inputs: number[];
@@ -555,7 +1213,7 @@ async function installPreviewProbe(page: Page): Promise<void> {
       srcdocBefore: (iframe.getAttribute('srcdoc') ?? '').length,
       srcdocAfter: null as number | null,
     };
-    (window as unknown as { __previewProbe?: unknown }).__previewProbe = probe;
+    (window as unknown as { __previewProbe?: typeof probe }).__previewProbe = probe;
     const observer = new MutationObserver((records) => {
       for (const record of records) {
         if (record.type === 'attributes') probe.srcdoc.push(performance.now());
@@ -575,9 +1233,9 @@ async function installPreviewProbe(page: Page): Promise<void> {
   });
 }
 
-async function readPreviewProbe(page: Page): Promise<PreviewProbe> {
+async function readPreviewProbe(page: Page): Promise<PreviewProbeResult> {
   return page.evaluate(() => {
-    const probe = (window as unknown as { __previewProbe?: PreviewProbe }).__previewProbe;
+    const probe = (window as unknown as { __previewProbe?: PreviewProbeResult }).__previewProbe;
     if (!probe) throw new Error('preview probe was not installed');
     (window as unknown as { __previewProbeStop?: () => void }).__previewProbeStop?.();
     const iframe = document.querySelector('iframe[data-printops-preview-html]');
@@ -591,18 +1249,67 @@ async function readPreviewProbe(page: Page): Promise<PreviewProbe> {
   });
 }
 
-function previewLatency(probe: PreviewProbe): Record<string, number | null> {
-  const lastInput = probe.inputs.length > 0 ? probe.inputs[probe.inputs.length - 1] : null;
-  const firstAfter = (times: number[]): number | undefined => {
-    if (lastInput === null) return undefined;
-    return times.find((time) => time >= lastInput);
+/**
+ * Live-output latency: keystroke -> `srcdoc` mutation (the production document a
+ * printer receives), measured over every repaint instead of only the last one.
+ *
+ * Each repaint is attributed to the latest keystroke at or before it: React
+ * renders the deferred state, so the repaint a keystroke causes is the first one
+ * after it, and a repaint that coalesces several keystrokes still belongs to the
+ * last of them. `srcdocMs` is the p95 of those pairs (the graded number).
+ * `lastKeystrokeMs` keeps the earlier harness's single-sample anchor, which is
+ * null whenever the final keystroke changes nothing the document renders — the
+ * preview rounds geometry to 0.01 mm, so the last digit of a typed number can be
+ * invisible. `documentMs` is the p95 keystroke -> iframe load.
+ */
+function previewLatency(probe: PreviewProbeResult): {
+  keystrokes: number;
+  matched: number;
+  repaints: number;
+  srcdocMs: number | null;
+  srcdocP50Ms: number | null;
+  srcdocP95Ms: number | null;
+  srcdocMaxMs: number | null;
+  lastKeystrokeMs: number | null;
+  documentMs: number | null;
+  srcdocMutations: number;
+  documentLoads: number;
+  srcdocBytesBefore: number;
+  srcdocBytesAfter: number | null;
+} {
+  const inputs = [...probe.inputs].sort((a, b) => a - b);
+  const latestInputBefore = (time: number): number | null => {
+    let latest: number | null = null;
+    for (const input of inputs) {
+      if (input > time) break;
+      latest = input;
+    }
+    return latest;
   };
-  const srcdocAt = firstAfter(probe.srcdoc);
-  const loadAt = firstAfter(probe.loads);
+  const repaintDeltas: number[] = [];
+  for (const mutation of [...probe.srcdoc].sort((a, b) => a - b)) {
+    const anchor = latestInputBefore(mutation);
+    if (anchor !== null) repaintDeltas.push(mutation - anchor);
+  }
+  const loadDeltas: number[] = [];
+  for (const load of [...probe.loads].sort((a, b) => a - b)) {
+    const anchor = latestInputBefore(load);
+    if (anchor !== null) loadDeltas.push(load - anchor);
+  }
+  const repaints = latencySummary(repaintDeltas);
+  const loads = latencySummary(loadDeltas);
+  const lastInput = inputs.length > 0 ? inputs[inputs.length - 1] : null;
+  const afterLast = lastInput === null ? undefined : probe.srcdoc.find((time) => time >= lastInput);
   return {
     keystrokes: probe.inputs.length,
-    srcdocMs: lastInput !== null && srcdocAt !== undefined ? round2(srcdocAt - lastInput) : null,
-    documentMs: lastInput !== null && loadAt !== undefined ? round2(loadAt - lastInput) : null,
+    matched: repaints.matched,
+    repaints: probe.srcdoc.length,
+    srcdocMs: repaints.matched > 0 ? repaints.p95Ms : null,
+    srcdocP50Ms: repaints.matched > 0 ? repaints.p50Ms : null,
+    srcdocP95Ms: repaints.matched > 0 ? repaints.p95Ms : null,
+    srcdocMaxMs: repaints.matched > 0 ? repaints.maxMs : null,
+    lastKeystrokeMs: lastInput !== null && afterLast !== undefined ? round2(afterLast - lastInput) : null,
+    documentMs: loads.matched > 0 ? loads.p95Ms : null,
     srcdocMutations: probe.srcdoc.length,
     documentLoads: probe.loads.length,
     srcdocBytesBefore: probe.srcdocBefore,
@@ -610,273 +1317,880 @@ function previewLatency(probe: PreviewProbe): Record<string, number | null> {
   };
 }
 
-// ── reporting ─────────────────────────────────────────────────────────────────
+// ── environment ────────────────────────────────────────────────────────────────
 
-const INTERACTION_ORDER = ['drag', 'resize', 'zoom', 'pan', 'edit'] as const;
+function walkTree(dir: string, visit: (file: string, bytes: number) => void): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) walkTree(full, visit);
+    else visit(full, statSync(full).size);
+  }
+}
 
-interface RunResult {
+function bundleInfo(): Record<string, unknown> {
+  const dist = (process.env.PERF_BUNDLE_DIR ?? '').trim() || join(process.cwd(), 'apps', 'web', 'dist');
+  const indexPath = join(dist, 'index.html');
+  const html = existsSync(indexPath) ? readFileSync(indexPath, 'utf8') : '';
+  const entryPaths = [...html.matchAll(/(?:src|href)="([^"]+)"/g)]
+    .map((match) => match[1])
+    .filter((path) => path.startsWith('/assets/') || path.startsWith('assets/'));
+  const entries = entryPaths.map((path) => {
+    const full = join(dist, path.replace(/^\//, ''));
+    return { path, bytes: existsSync(full) ? statSync(full).size : null };
+  });
+  let files = 0;
+  let bytes = 0;
+  if (existsSync(dist)) walkTree(dist, (_file, size) => { files += 1; bytes += size; });
+  const buildMs = process.env.PERF_BUILD_MS ? Number(process.env.PERF_BUILD_MS) : null;
+  return {
+    builtAt: existsSync(indexPath) ? new Date(statSync(indexPath).mtimeMs).toISOString() : null,
+    buildMs: Number.isFinite(buildMs) ? buildMs : null,
+    buildMsSource: Number.isFinite(buildMs) ? 'PERF_BUILD_MS' : null,
+    entries,
+    files,
+    bytes,
+  };
+}
+
+function playwrightVersion(): string | null {
+  try {
+    const manifest = JSON.parse(readFileSync(join(process.cwd(), 'node_modules', '@playwright', 'test', 'package.json'), 'utf8')) as { version?: string };
+    return manifest.version ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function gitHead(): string | null {
+  try {
+    return execFileSync('git', ['-C', process.cwd(), 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+interface EnvironmentInfo {
+  chromiumVersion: string;
+  browserName: string;
+  playwrightVersion: string | null;
+  headless: boolean;
+  softwareRasterisation: boolean | null;
+  webglRenderer: string | null;
+  webglVendor: string | null;
+  crossOriginIsolated: boolean;
+  os: { platform: string; type: string; release: string; version: string; arch: string; totalMemoryBytes: number };
+  cpu: { cores: number; model: string | null; hardwareConcurrency: number | null };
+  bundle: Record<string, unknown>;
+  viewport: { width: number; height: number; devicePixelRatio: number };
+  userAgent: string;
+  gitHead: string | null;
+  capturedAt: string;
+  note: string;
+}
+
+async function captureEnvironment(page: Page, chromiumVersion: string, browserName: string, userAgent: string, hardwareConcurrency: number | null): Promise<EnvironmentInfo> {
+  const gpu = await page.evaluate(() => {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl') as WebGLRenderingContext | null;
+    if (!gl) return { webgl: false, renderer: null as string | null, vendor: null as string | null };
+    const extension = gl.getExtension('WEBGL_debug_renderer_info');
+    return {
+      webgl: true,
+      renderer: extension ? String(gl.getParameter(extension.UNMASKED_RENDERER_WEBGL)) : String(gl.getParameter(gl.RENDERER)),
+      vendor: extension ? String(gl.getParameter(extension.UNMASKED_VENDOR_WEBGL)) : String(gl.getParameter(gl.VENDOR)),
+    };
+  });
+  const renderer = gpu.renderer;
+  const software = renderer === null
+    ? null
+    : /swiftshader|llvmpipe|softpipe|software|basic render/i.test(renderer)
+      ? true
+      : /angle|direct3d|metal|vulkan|opengl/i.test(renderer)
+        ? false
+        : null;
+  const cores = os.cpus();
+  return {
+    chromiumVersion,
+    browserName,
+    playwrightVersion: playwrightVersion(),
+    headless: !(process.argv.includes('--headed') || process.env.PERF_HEADED === '1'),
+    softwareRasterisation: software,
+    webglRenderer: renderer,
+    webglVendor: gpu.vendor,
+    crossOriginIsolated: await page.evaluate(() => window.crossOriginIsolated === true),
+    os: {
+      platform: os.platform(),
+      type: os.type(),
+      release: os.release(),
+      version: os.version(),
+      arch: os.arch(),
+      totalMemoryBytes: os.totalmem(),
+    },
+    cpu: { cores: cores.length, model: cores[0]?.model ?? null, hardwareConcurrency },
+    bundle: bundleInfo(),
+    viewport: await page.evaluate(() => ({
+      width: window.innerWidth,
+      height: window.innerHeight,
+      devicePixelRatio: window.devicePixelRatio,
+    })),
+    userAgent,
+    gitHead: gitHead(),
+    capturedAt: new Date().toISOString(),
+    note: 'Numbers assume an otherwise idle host: another Playwright worker on the same machine inflates every frame interval.',
+  };
+}
+
+// ── case result ────────────────────────────────────────────────────────────────
+
+interface CaseResult {
   elements: number;
+  gated: boolean;
+  layout: SeedLayout;
   dom: Record<string, number>;
-  baseline: PerfStat;
-  interactions: Record<(typeof INTERACTION_ORDER)[number], Measurement>;
-  preview: Record<string, number | null>;
-  budget: { verdict: 'PASS' | 'FAIL'; failedOn: string[] };
+  openMs: number;
+  idle: WindowResult;
+  interactions: Record<WindowedKey, WindowResult>;
+  interactionEvidence: Record<WindowedKey, Record<string, unknown>>;
+  selection: {
+    samples: number;
+    deselects: number;
+    /** pointerdown -> ring committed (the graded number). */
+    commitMs: LatencySummary;
+    /** pointerdown -> first frame the ring is observable (frame-quantised). */
+    paintMs: LatencySummary;
+    /** pointerdown -> click event: the gesture length, evidence only. */
+    gestureMs: LatencySummary;
+    window: WindowResult;
+  };
+  editLatency: EditLatency;
+  preview: ReturnType<typeof previewLatency> & { budgetMs: number; verdict: string };
+  integrity: Record<string, unknown> | null;
+  appRenderCounter: { found: boolean; keys: string[]; note: string };
+  verdict: {
+    cells: Array<{ interaction: InteractionKey; metric: string; p95Ms: number | null; budgetMs: number; verdict: string }>;
+    preview: string;
+    overall: string;
+  };
 }
 
-function verdictFor(run: RunResult): { verdict: 'PASS' | 'FAIL'; failedOn: string[] } {
-  const failedOn = INTERACTION_ORDER
-    .filter((key) => run.interactions[key].p95Ms > BUDGET.p95FrameMs)
-    .map((key) => `${key} p95 ${run.interactions[key].p95Ms}ms`);
-  const previewMs = run.preview.srcdocMs ?? run.preview.documentMs;
-  if (previewMs === null || previewMs === undefined) failedOn.push('preview latency not measured');
-  else if (previewMs > BUDGET.previewLatencyMs) failedOn.push(`preview ${previewMs}ms`);
-  return { verdict: failedOn.length === 0 ? 'PASS' : 'FAIL', failedOn };
+function caseVerdict(caseResult: Omit<CaseResult, 'verdict'>): CaseResult['verdict'] {
+  const gated = GATED_COUNTS.has(caseResult.elements);
+  const cells = INTERACTION_ORDER.map((key) => {
+    const p95Ms = key === 'selection' ? caseResult.selection.commitMs.p95Ms : caseResult.interactions[key].frame.p95Ms;
+    const metric = key === 'selection' ? 'click-to-ring-commit-p95' : 'frame-interval-p95';
+    const verdict = !gated
+      ? 'N/A (stress)'
+      : p95Ms === null
+        ? 'NO DATA'
+        : p95Ms <= BUDGET.interactionP95Ms
+          ? 'PASS'
+          : 'FAIL';
+    return { interaction: key, metric, p95Ms, budgetMs: BUDGET.interactionP95Ms, verdict };
+  });
+  const previewVerdict = !gated
+    ? 'N/A (stress)'
+    : caseResult.preview.srcdocMs !== null && caseResult.preview.srcdocMs <= BUDGET.previewMs
+      ? 'PASS'
+      : 'FAIL';
+  const failures = cells.filter((cell) => cell.verdict === 'FAIL').length + (previewVerdict === 'FAIL' ? 1 : 0);
+  return {
+    cells,
+    preview: previewVerdict,
+    overall: !gated ? 'STRESS' : failures === 0 ? 'PASS' : 'FAIL',
+  };
 }
 
-function cell(stat: PerfStat): string {
-  return `${stat.p95Ms.toFixed(1)}ms/${stat.fps.toFixed(0)}fps`;
+// ── markdown ───────────────────────────────────────────────────────────────────
+
+function markdownTable(headers: string[], rows: string[][]): string {
+  const widths = headers.map((header, column) => Math.max(header.length, ...rows.map((row) => (row[column] ?? '').length)));
+  const render = (cells: string[]) => `| ${cells.map((value, column) => (value ?? '').padEnd(widths[column])).join(' | ')} |`;
+  return [render(headers), `| ${widths.map((width) => '-'.repeat(width)).join(' | ')} |`, ...rows.map(render)].join('\n');
 }
 
-function formatTable(runs: RunResult[]): string[] {
-  const header = [
-    'elements',
-    'drag p95/fps',
-    'resize p95/fps',
-    'zoom p95/fps',
-    'pan p95/fps',
-    'edit p95/fps',
-    'preview ms',
-    'budget',
-  ];
-  const rows = runs.map((run) => [
-    String(run.elements),
-    cell(run.interactions.drag),
-    cell(run.interactions.resize),
-    cell(run.interactions.zoom),
-    cell(run.interactions.pan),
-    cell(run.interactions.edit),
-    String(run.preview.srcdocMs ?? run.preview.documentMs ?? 'n/a'),
-    run.budget.verdict,
+const fixed1 = (value: number | null | undefined): string => (value === null || value === undefined ? 'n/a' : value.toFixed(1));
+const bytes = (value: number | null | undefined): string => {
+  if (value === null || value === undefined) return 'n/a';
+  if (Math.abs(value) >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
+  if (Math.abs(value) >= 1024) return `${(value / 1024).toFixed(0)} KB`;
+  return `${value} B`;
+};
+
+function environmentMarkdown(environment: EnvironmentInfo, runLabel: string): string {
+  const bundle = environment.bundle as { builtAt?: string | null; buildMs?: number | null; entries?: Array<{ path: string; bytes: number | null }>; files?: number; bytes?: number };
+  const entries = bundle.entries ?? [];
+  const entryText = entries.map((entry) => `${entry.path.replace(/^\/?(assets\/)?/, '')} (${bytes(entry.bytes)})`).join(', ');
+  return markdownTable(['field', 'value'], [
+    ['run', runLabel],
+    ['generated', new Date().toISOString()],
+    ['Chromium', environment.chromiumVersion],
+    ['browser', environment.browserName],
+    ['Playwright', environment.playwrightVersion ?? 'n/a'],
+    ['headless', String(environment.headless)],
+    ['software rasterisation', environment.softwareRasterisation === null ? 'unknown' : String(environment.softwareRasterisation)],
+    ['WebGL renderer', environment.webglRenderer ?? 'n/a'],
+    ['cross-origin isolated', String(environment.crossOriginIsolated)],
+    ['OS', `${environment.os.type} ${environment.os.release} (${environment.os.version}) ${environment.os.arch}`],
+    ['CPU cores', `${environment.cpu.cores} physical/logical (navigator.hardwareConcurrency ${environment.cpu.hardwareConcurrency ?? 'n/a'})`],
+    ['CPU model', environment.cpu.model ?? 'n/a'],
+    ['RAM', bytes(environment.os.totalMemoryBytes)],
+    ['bundle build time', bundle.buildMs === null || bundle.buildMs === undefined ? 'not supplied (PERF_BUILD_MS)' : `${(bundle.buildMs / 1000).toFixed(1)} s`],
+    ['bundle built at', bundle.builtAt ?? 'n/a'],
+    ['bundle', `${entries.length} entries, ${bundle.files ?? 0} files, ${bytes(bundle.bytes)}${entryText ? ` — ${entryText}` : ''}`],
+    ['viewport', `${environment.viewport.width}x${environment.viewport.height} @ ${environment.viewport.devicePixelRatio}x`],
+    ['git HEAD', environment.gitHead ?? 'n/a'],
+    ['note', environment.note],
   ]);
-  const widths = header.map((title, column) =>
-    Math.max(title.length, ...rows.map((row) => row[column].length)));
-  const format = (columns: string[]) =>
-    columns.map((value, column) => value.padEnd(widths[column])).join(' | ').trimEnd();
-  return [
-    format(header),
-    widths.map((width) => '-'.repeat(width)).join('-+-'),
-    ...rows.map(format),
-  ];
 }
 
-async function domSnapshot(page: Page): Promise<{ nodes: number; fieldCards: number }> {
-  return page.evaluate(() => ({
-    nodes: document.querySelectorAll('*').length,
-    fieldCards: document.querySelectorAll('.pp-field-row').length,
+function frameTable(cases: CaseResult[]): string {
+  const rows = cases.flatMap((caseResult) => (['drag', 'resize', 'zoom', 'pan', 'edit'] as WindowedKey[]).map((key) => {
+    const window = caseResult.interactions[key];
+    return [
+      String(caseResult.elements),
+      key,
+      fixed1(window.frame.p50Ms),
+      fixed1(window.frame.p95Ms),
+      fixed1(window.frame.p99Ms),
+      fixed1(window.frame.maxMs),
+      window.frame.fps.toFixed(1),
+      `${window.droppedFrames}/${window.frame.intervals}`,
+      `${window.droppedPct.toFixed(1)}%`,
+    ];
   }));
+  return markdownTable(['elements', 'interaction', 'p50 ms', 'p95 ms', 'p99 ms', 'max ms', 'FPS', 'dropped', 'dropped %'], rows);
+}
+
+function costTable(cases: CaseResult[]): string {
+  const rows = cases.flatMap((caseResult) => (['drag', 'resize', 'zoom', 'pan', 'edit'] as WindowedKey[]).map((key) => {
+    const window = caseResult.interactions[key];
+    return [
+      String(caseResult.elements),
+      key,
+      String(window.longTasks.count),
+      fixed1(window.longTasks.totalMs),
+      fixed1(window.longTasks.maxMs),
+      String(window.longTasks.frameProxyCount),
+      bytes(window.memory.heapBeforeBytes),
+      bytes(window.memory.heapAfterBytes),
+      bytes(window.memory.heapDeltaBytes),
+      String(window.renders.commits),
+      String(window.renders.records),
+      String(window.renders.fieldNodesTouched),
+      String(window.renders.framesWithFieldRenders),
+      String(window.renders.recordsPerCommit.max),
+    ];
+  }));
+  return markdownTable(
+    ['elements', 'interaction', 'longtasks', 'long ms', 'max long ms', 'frames > 50 ms', 'heap before', 'heap after', 'heap delta', 'commits', 'mutation records', 'field nodes touched', 'frames with field writes', 'records / commit (max)'],
+    rows,
+  );
+}
+
+function latencyTable(cases: CaseResult[]): string {
+  const rows = cases.flatMap((caseResult) => {
+    const selection = caseResult.selection;
+    const edit = caseResult.editLatency;
+    const preview = caseResult.preview;
+    const ua = caseResult.interactions.drag.memory;
+    return [
+      [
+        String(caseResult.elements),
+        'selection',
+        `${fixed1(selection.commitMs.p50Ms)} / ${fixed1(selection.commitMs.p95Ms)}`,
+        `${fixed1(selection.paintMs.p50Ms)} / ${fixed1(selection.paintMs.p95Ms)}`,
+        String(selection.commitMs.matched),
+        caseResult.verdict.cells.find((cell) => cell.interaction === 'selection')?.verdict ?? '',
+      ],
+      [
+        String(caseResult.elements),
+        'edit: input value',
+        `${fixed1(edit.inputValue.p50Ms)} / ${fixed1(edit.inputValue.p95Ms)}`,
+        `${fixed1(edit.inputEvent.p50Ms)} / ${fixed1(edit.inputEvent.p95Ms)}`,
+        String(edit.inputValue.matched),
+        '',
+      ],
+      [
+        String(caseResult.elements),
+        'edit: canvas value',
+        `${fixed1(edit.canvasCommit.p50Ms)} / ${fixed1(edit.canvasCommit.p95Ms)}`,
+        `${fixed1(edit.canvasFrame.p50Ms)} / ${fixed1(edit.canvasFrame.p95Ms)}`,
+        String(edit.canvasCommit.matched),
+        caseResult.verdict.cells.find((cell) => cell.interaction === 'edit')?.verdict ?? '',
+      ],
+      [
+        String(caseResult.elements),
+        'preview: keystroke -> repaint',
+        `${fixed1(preview.srcdocP50Ms)} / ${fixed1(preview.srcdocP95Ms)}`,
+        `${preview.matched} matched / ${preview.repaints} repaints / last ${fixed1(preview.lastKeystrokeMs)} / max ${fixed1(preview.srcdocMaxMs)}`,
+        String(preview.keystrokes),
+        caseResult.verdict.preview,
+      ],
+      [
+        String(caseResult.elements),
+        'memory: UA-specific',
+        ua.uaSpecificBytes === null ? 'n/a' : bytes(ua.uaSpecificBytes),
+        ua.uaSpecificError ?? '',
+        '',
+        '',
+      ],
+    ];
+  });
+  return markdownTable(['elements', 'metric', 'p50 / p95 ms', 'secondary', 'samples', 'verdict'], rows);
+}
+
+function verdictTable(cases: CaseResult[]): string {
+  const headers = ['elements', ...INTERACTION_ORDER, 'preview', 'overall'];
+  const rows = cases.map((caseResult) => [
+    String(caseResult.elements),
+    ...INTERACTION_ORDER.map((key) => {
+      const cell = caseResult.verdict.cells.find((entry) => entry.interaction === key);
+      if (!cell) return 'n/a';
+      if (cell.verdict === 'N/A (stress)') return 'stress';
+      return `${cell.verdict} ${fixed1(cell.p95Ms)}`;
+    }),
+    caseResult.verdict.preview === 'N/A (stress)' ? 'stress' : `${caseResult.verdict.preview} ${fixed1(caseResult.preview.srcdocMs)}`,
+    caseResult.verdict.overall,
+  ]);
+  return markdownTable(headers, rows);
+}
+
+interface ComparisonRow {
+  elements: number;
+  interaction: InteractionKey;
+  metric: string;
+  beforeP95Ms: number | null;
+  afterP95Ms: number | null;
+  deltaMs: number | null;
+  deltaPct: number | null;
+  beforeVerdict: string;
+  afterVerdict: string;
+}
+
+interface PreviewComparisonRow {
+  elements: number;
+  beforeMs: number | null;
+  afterMs: number | null;
+  deltaMs: number | null;
+}
+
+function buildComparison(baseline: Record<string, any>, cases: CaseResult[]): { baselinePath: string; baselineGeneratedAt: string | null; cells: ComparisonRow[]; preview: PreviewComparisonRow[]; changes: string[] } {
+  const beforeCases = (baseline.cases ?? []) as Array<Record<string, any>>;
+  const byCount = new Map<number, Record<string, any>>(beforeCases.map((entry) => [Number(entry.elements), entry]));
+  const cells: ComparisonRow[] = [];
+  const preview: PreviewComparisonRow[] = [];
+  for (const caseResult of cases) {
+    const before = byCount.get(caseResult.elements);
+    if (!before) continue;
+    const beforeCells = (before.verdict?.cells ?? []) as Array<Record<string, any>>;
+    for (const key of INTERACTION_ORDER) {
+      const afterCell = caseResult.verdict.cells.find((cell) => cell.interaction === key);
+      const beforeCell = beforeCells.find((cell) => cell.interaction === key);
+      if (!afterCell || !beforeCell) continue;
+      const beforeP95 = typeof beforeCell.p95Ms === 'number' ? beforeCell.p95Ms : null;
+      const afterP95 = typeof afterCell.p95Ms === 'number' ? afterCell.p95Ms : null;
+      cells.push({
+        elements: caseResult.elements,
+        interaction: key,
+        metric: afterCell.metric,
+        beforeP95Ms: beforeP95,
+        afterP95Ms: afterP95,
+        deltaMs: beforeP95 !== null && afterP95 !== null ? round2(afterP95 - beforeP95) : null,
+        deltaPct: beforeP95 !== null && afterP95 !== null && beforeP95 > 0 ? round2(((afterP95 - beforeP95) / beforeP95) * 100) : null,
+        beforeVerdict: beforeCell.verdict ?? '',
+        afterVerdict: afterCell.verdict,
+      });
+    }
+    const beforePreview = typeof before.preview?.srcdocMs === 'number' ? before.preview.srcdocMs : null;
+    const afterPreview = caseResult.preview.srcdocMs;
+    preview.push({
+      elements: caseResult.elements,
+      beforeMs: beforePreview,
+      afterMs: afterPreview,
+      deltaMs: beforePreview !== null && afterPreview !== null ? round2(afterPreview - beforePreview) : null,
+    });
+  }
+  const changes = cells
+    .filter((cell) => cell.beforeVerdict !== cell.afterVerdict)
+    .map((cell) => `${cell.interaction}@${cell.elements}: ${cell.beforeVerdict} -> ${cell.afterVerdict}`);
+  return {
+    baselinePath: BASELINE_PATH,
+    baselineGeneratedAt: typeof baseline.generatedAt === 'string' ? baseline.generatedAt : null,
+    cells,
+    preview,
+    changes,
+  };
+}
+
+function comparisonMarkdown(comparison: ReturnType<typeof buildComparison>): string {
+  const cellRows = comparison.cells.map((cell) => [
+    String(cell.elements),
+    cell.interaction,
+    cell.metric,
+    fixed1(cell.beforeP95Ms),
+    fixed1(cell.afterP95Ms),
+    cell.deltaMs === null ? 'n/a' : `${cell.deltaMs > 0 ? '+' : ''}${cell.deltaMs.toFixed(1)}`,
+    cell.deltaPct === null ? 'n/a' : `${cell.deltaPct > 0 ? '+' : ''}${cell.deltaPct.toFixed(0)}%`,
+    cell.beforeVerdict,
+    cell.afterVerdict,
+  ]);
+  const previewRows = comparison.preview.map((row) => [
+    String(row.elements),
+    fixed1(row.beforeMs),
+    fixed1(row.afterMs),
+    row.deltaMs === null ? 'n/a' : `${row.deltaMs > 0 ? '+' : ''}${row.deltaMs.toFixed(1)}`,
+  ]);
+  return [
+    markdownTable(['elements', 'interaction', 'metric', 'before p95 ms', 'after p95 ms', 'delta ms', 'delta %', 'before', 'after'], cellRows),
+    '',
+    markdownTable(['elements', 'before preview ms', 'after preview ms', 'delta ms'], previewRows),
+  ].join('\n');
 }
 
 // ── the run ───────────────────────────────────────────────────────────────────
 
-test('paper profile studio interaction performance', async ({ page }) => {
-  // Also set inside the test: the module-level call does not reach the runner.
-  test.setTimeout(300_000);
+test('paper profile studio interaction performance matrix', async ({ page, browser }) => {
+  // The module-level call does not reach the runner in this repo's setup; the
+  // in-test call is the one that applies (the earlier harness found the same).
+  test.setTimeout(900_000);
+  const startedAt = Date.now();
   await page.setViewportSize(VIEWPORT);
   page.on('dialog', (dialog) => void dialog.accept());
   await installEditorHarness(page);
+  const bundleDir = (process.env.PERF_BUNDLE_DIR ?? '').trim();
+  if (bundleDir) await serveBundle(page, bundleDir);
 
-  const runs: RunResult[] = [];
-  const attribution: Record<string, unknown>[] = [];
-  let env: Record<string, unknown> = {};
+  const chromiumVersion = browser.version();
+  const browserName = browser.browserType().name();
+  let environment: EnvironmentInfo | null = null;
+  const appRenderCounter: { found: boolean; keys: string[]; note: string } = {
+    found: false,
+    keys: [],
+    note: 'not probed yet',
+  };
+
+  const cases: CaseResult[] = [];
 
   for (const count of ELEMENT_COUNTS) {
-    await test.step(`${count} fields: open editor`, async () => {
-      harness.profile = profileFor(count);
+    harness.profile = profileFor(count);
+    harness.writes = [];
+
+    const openStart = Date.now();
+    await test.step(`${count} fields: open the editor`, async () => {
       await page.goto('/paper-profiles');
       await expect(page.locator('.paper-profiles-page')).toBeVisible();
       await page.getByRole('button', { name: `Edit: Perf ${count} fields` }).click();
-      await expect(page.locator('.studio-shell')).toBeVisible();
-      await expect(page.locator('.pp-canvas-field')).toHaveCount(count);
+      await expect(page.locator('.studio-shell')).toBeVisible({ timeout: 60_000 });
+      await expect(page.locator('.pp-canvas-field')).toHaveCount(count, { timeout: 120_000 });
       await expect(page.locator('.studio-shell')).toHaveAttribute('data-mode', 'design');
     });
+    const openMs = Date.now() - openStart;
 
-    if (Object.keys(env).length === 0) {
-      env = await page.evaluate(() => ({
-        userAgent: navigator.userAgent,
-        devicePixelRatio: window.devicePixelRatio,
-        hardwareConcurrency: navigator.hardwareConcurrency,
-        viewport: `${window.innerWidth}x${window.innerHeight}`,
-      }));
+    await installInstrumentation(page);
+    await observeCanvas(page, '.pp-preview-stage', true);
+    await observeCanvas(page, '.pp-studio-inspector', true);
+    await observeCanvas(page, '.studio-shell__rail', true);
+
+    if (!environment) {
+      const hardwareConcurrency = await page.evaluate(() => navigator.hardwareConcurrency);
+      const userAgent = await page.evaluate(() => navigator.userAgent);
+      environment = await captureEnvironment(page, chromiumVersion, browserName, userAgent, hardwareConcurrency);
     }
+    if (appRenderCounter.note === 'not probed yet') {
+      const keys = await page.evaluate(() => (window as unknown as { __ppRenderCounterKeys?: string[] }).__ppRenderCounterKeys ?? []);
+      appRenderCounter.keys = keys;
+      appRenderCounter.found = keys.length > 0;
+      appRenderCounter.note = keys.length > 0
+        ? `window exposes ${keys.join(', ')} — candidate render counters`
+        : 'the app exposes no render counter and no [data-pp-field] hook; renders are counted as MutationObserver records on the canvas/inspector/rail containers and on the field nodes that carry [data-field-id] (canvas) / #paper-field-<id> (inspector cards)';
+    }
+    const uaMemory = await probeUaSpecificMemory(page);
 
-    const dom = await page.evaluate(() => ({
+    const dom = await page.evaluate((count) => ({
       nodes: document.querySelectorAll('*').length,
       canvasFields: document.querySelectorAll('[data-field-id]').length,
       fieldCards: document.querySelectorAll('.pp-field-row').length,
-      previewIframes: document.querySelectorAll('iframe[data-printops-preview-html]').length,
-    }));
+      sheets: document.querySelectorAll('.pp-preview-stage').length,
+      expected: count,
+    }), count);
 
-    // The floor: frames dropped with nothing happening at all.
-    const baseline = await test.step(`${count} fields: idle baseline`, () => sampleIdleBaseline(page));
-
-    // Select the target (pointerdown starts a drag; the click selects, no movement).
-    await page.locator(`[data-field-id="${TARGET_FIELD_ID}"]`).click();
-    await expect(page.locator('.pp-props')).toBeVisible();
-    // The click scrolls the inspector to the matching field card; let it settle.
-    await page.waitForTimeout(400);
-
-    const drag = await test.step(`${count} fields: drag`, () =>
-      sampleInteraction(page, () => dragField(page)));
-    expect(drag.evidence.leftAfter, 'drag did not move the field').not.toBe(drag.evidence.leftBefore);
-    expect(drag.frames, 'too few frames to report').toBeGreaterThan(4);
-
-    const resize = await test.step(`${count} fields: resize`, () =>
-      sampleInteraction(page, () => resizeField(page)));
-    expect(resize.evidence.widthAfter, 'resize did not change the field size')
-      .not.toBe(resize.evidence.widthBefore);
-
-    await test.step(`${count} fields: open expanded canvas`, async () => {
-      await page.getByRole('button', { name: 'Expand canvas' }).click();
-      await expect(page.locator('.paper-preview-modal__sheet-stage')).toBeVisible();
-    });
-    const zoom = await test.step(`${count} fields: zoom`, () =>
-      sampleInteraction(page, () => zoomWithCtrlWheel(page)));
-    expect(zoom.evidence.readoutAfter, 'zoom did not change the zoom readout')
-      .not.toBe(zoom.evidence.readoutBefore);
-    const pan = await test.step(`${count} fields: pan`, () =>
-      sampleInteraction(page, () => panPreviewStage(page)));
-    expect(Number(pan.evidence.scrollTopAfter), 'pan did not scroll the stage')
-      .toBeGreaterThan(Number(pan.evidence.scrollTopBefore));
-    await test.step(`${count} fields: close expanded canvas`, async () => {
-      await page.getByRole('button', { name: 'Close Preview' }).click();
-      await expect(page.locator('.paper-preview-modal')).toHaveCount(0);
-    });
-
-    await test.step(`${count} fields: split view`, async () => {
-      await page.locator('[role="tab"][data-mode="split"]').click();
-      await expect(page.locator('.studio-shell')).toHaveAttribute('data-mode', 'split');
-      await expect(page.locator('iframe[data-printops-preview-html]')).toBeVisible();
-      await installPreviewProbe(page);
-    });
-    const edit = await test.step(`${count} fields: property edit`, () =>
-      sampleInteraction(page, () => typeIntoInspectorX(page)));
-    const preview = await test.step(`${count} fields: preview latency`, async () => {
-      const probe = await readPreviewProbe(page);
-      return previewLatency(probe);
-    });
-    expect(preview.keystrokes, 'the inspector input produced no input events').toBeGreaterThan(3);
-    expect(preview.srcdocMutations, 'the live output document never re-rendered').toBeGreaterThan(3);
-    expect(preview.srcdocMs, 'live output did not refresh after the last keystroke').not.toBeNull();
-
-    const run: RunResult = {
-      elements: count,
-      dom,
-      baseline,
-      interactions: { drag, resize, zoom, pan, edit },
-      preview,
-      budget: { verdict: 'PASS', failedOn: [] },
-    };
-    run.budget = verdictFor(run);
-    runs.push(run);
-
-    // Attribution for the largest count: the inspector column and its field list
-    // are always mounted (collapsing them only sets `hidden`), so this pair
-    // measures whether hiding the column changes the cost at all.
-    if (count === LARGEST_COUNT) {
-      const expanded = await sampleInteraction(page, () => dragField(page));
-      const expandedDom = await domSnapshot(page);
-      await page.getByRole('button', { name: 'Toggle properties inspector' }).click();
+    const idle = await test.step(`${count} fields: idle baseline`, async () => {
       await page.waitForTimeout(400);
-      const hidden = await sampleInteraction(page, () => dragField(page));
-      const hiddenDom = await domSnapshot(page);
-      await page.getByRole('button', { name: 'Toggle properties inspector' }).click();
-      attribution.push(
-        {
-          elements: count,
-          view: 'split',
-          inspector: 'expanded',
-          dragP95Ms: expanded.p95Ms,
-          dragFps: expanded.fps,
-          longFrames: expanded.longFrames,
-          nodes: expandedDom.nodes,
-          fieldCards: expandedDom.fieldCards,
-        },
-        {
-          elements: count,
-          view: 'split',
-          inspector: 'hidden',
-          dragP95Ms: hidden.p95Ms,
-          dragFps: hidden.fps,
-          longFrames: hidden.longFrames,
-          nodes: hiddenDom.nodes,
-          fieldCards: hiddenDom.fieldCards,
-        },
-      );
+      const handle = await beginWindow(page);
+      await page.waitForTimeout(BASELINE_MS);
+      const raw = await endWindow(page, handle);
+      return buildWindowResult(raw, handle, BASELINE_MS, uaMemory);
+    });
+
+    // Selection: pointerdown -> ring, six times. The editor selects on
+    // pointerdown (`startDrag` calls `selectField` before the click event), so the
+    // gesture anchor is the pointerdown. Leaves one field selected, so the resize
+    // grip is on the canvas for the next step.
+    await installSelectionProbe(page);
+    const selectionWindow = await (async () => {
+      const handle = await beginWindow(page);
+      const wall = Date.now();
+      const { samples, deselects } = await measureSelection(page);
+      const interactionMs = Date.now() - wall;
+      const raw = await endWindow(page, handle);
+      const commitSamples = samples.flatMap((sample) => (sample.commitAt === null ? [] : [sample.commitAt - sample.downAt]));
+      const paintSamples = samples.flatMap((sample) => (sample.ringAt === null ? [] : [sample.ringAt - sample.downAt]));
+      const gestureSamples = samples.flatMap((sample) => (sample.clickAt === null ? [] : [sample.clickAt - sample.downAt]));
+      return {
+        window: buildWindowResult(raw, handle, interactionMs, uaMemory),
+        commitMs: latencySummary(commitSamples),
+        paintMs: latencySummary(paintSamples),
+        gestureMs: latencySummary(gestureSamples),
+        samples: samples.length,
+        deselects,
+      };
+    })();
+    expect(selectionWindow.commitMs.matched, 'selection ring never committed').toBeGreaterThan(2);
+    expect(selectionWindow.paintMs.matched, 'selection ring was never observed in a frame').toBeGreaterThan(2);
+
+    // Drag.
+    const dragHandle = await beginWindow(page);
+    const dragWall = Date.now();
+    const dragEvidence = await test.step(`${count} fields: drag`, () => dragField(page));
+    const dragMs = Date.now() - dragWall;
+    const drag = buildWindowResult(await endWindow(page, dragHandle), dragHandle, dragMs, uaMemory);
+    expect(dragEvidence.leftAfter, 'drag did not move the field').not.toBe(dragEvidence.leftBefore);
+    expect(drag.frame.frames, 'too few frames to report').toBeGreaterThan(4);
+
+    // Resize from the corner grip (target is still selected).
+    const resizeHandle = await beginWindow(page);
+    const resizeWall = Date.now();
+    const resizeEvidence = await test.step(`${count} fields: resize`, () => resizeField(page));
+    const resizeMs = Date.now() - resizeWall;
+    const resize = buildWindowResult(await endWindow(page, resizeHandle), resizeHandle, resizeMs, uaMemory);
+    expect(resizeEvidence.widthAfter, 'resize did not change the field size').not.toBe(resizeEvidence.widthBefore);
+
+    // Expanded canvas: zoom inside the modal, then pan (pre-zoom outside the window).
+    await page.getByRole('button', { name: 'Expand canvas' }).click();
+    await expect(page.locator('.paper-preview-modal__sheet-stage')).toBeVisible();
+    await observeCanvas(page, '.paper-preview-modal__canvas', true);
+
+    const zoomHandle = await beginWindow(page);
+    const zoomWall = Date.now();
+    const zoomEvidence = await test.step(`${count} fields: zoom`, () => zoomWithCtrlWheel(page));
+    const zoomMs = Date.now() - zoomWall;
+    const zoom = buildWindowResult(await endWindow(page, zoomHandle), zoomHandle, zoomMs, uaMemory);
+    expect(zoomEvidence.readoutAfter, 'zoom did not change the zoom readout').not.toBe(zoomEvidence.readoutBefore);
+
+    const extraZoomClicks = await ensureStageOverflows(page);
+    const panHandle = await beginWindow(page);
+    const panWall = Date.now();
+    const panEvidence = await test.step(`${count} fields: pan`, () => panPreviewStage(page));
+    const panMs = Date.now() - panWall;
+    const pan = buildWindowResult(await endWindow(page, panHandle), panHandle, panMs, uaMemory);
+    expect(Number(panEvidence.scrollTopAfter), 'pan did not scroll the stage').toBeGreaterThan(Number(panEvidence.scrollTopBefore));
+    (panEvidence as Record<string, unknown>).extraZoomClicks = extraZoomClicks;
+
+    await page.getByRole('button', { name: 'Close Preview' }).click();
+    await expect(page.locator('.paper-preview-modal')).toHaveCount(0);
+
+    // Split view: the production preview is mounted, so the edit is measured
+    // with the live document updating next to the canvas — the real condition.
+    await page.locator('[role="tab"][data-mode="split"]').click();
+    await expect(page.locator('.studio-shell')).toHaveAttribute('data-mode', 'split');
+    await expect(page.locator('iframe[data-printops-preview-html]')).toBeVisible();
+    await observeCanvas(page, '.pp-preview-stage', true);
+    await observeCanvas(page, '.pp-studio-inspector', true);
+    await observeCanvas(page, '.studio-shell__rail', true);
+    await observeCanvas(page, '.print-preview', true);
+    await installPreviewProbe(page);
+    await installEditProbe(page);
+
+    const editHandle = await beginWindow(page);
+    const editWall = Date.now();
+    const editEvidence = await test.step(`${count} fields: property edit`, () => typeIntoInspectorX(page));
+    const editMs = Date.now() - editWall;
+    const edit = buildWindowResult(await endWindow(page, editHandle), editHandle, editMs, uaMemory);
+    const editLatency = editLatencyStats(await readEditProbe(page));
+    await page.waitForTimeout(PREVIEW_SETTLE_MS);
+    const preview = await readPreviewProbe(page);
+    const previewNumbers = previewLatency(preview);
+    expect(previewNumbers.keystrokes, 'the inspector input produced no input events').toBeGreaterThan(EDIT_ROUNDS);
+    expect(previewNumbers.srcdocMutations, 'the live output document never re-rendered').toBeGreaterThan(0);
+    expect(previewNumbers.srcdocMs, 'live output did not refresh after the last keystroke').not.toBeNull();
+    expect(editLatency.inputValue.matched, 'no keystroke reached the inspector input').toBeGreaterThan(EDIT_ROUNDS);
+    expect(editLatency.canvasCommit.matched, 'no keystroke reached the canvas').toBeGreaterThan(EDIT_ROUNDS);
+
+    // Document integrity: the stress case must survive its own interactions and
+    let integrity: Record<string, unknown> | null = null;
+    if (count === STRESS_COUNT) {
+      integrity = await test.step(`${count} fields: document integrity + save round-trip`, async () => {
+        const canvasFieldsAfter = await page.locator('.pp-canvas-field').count();
+        expect(canvasFieldsAfter, 'the stress interactions lost canvas field nodes').toBe(count);
+        const inspectorX = Number(await page.locator('.pp-props input[aria-label="X (mm)"]').first().inputValue());
+        await page.getByRole('button', { name: 'Update Profile' }).click();
+        await expect
+          .poll(() => harness.writes.filter((write) => write.method === 'PUT').length, { timeout: 30_000 })
+          .toBeGreaterThan(0);
+        const put = harness.writes.filter((write) => write.method === 'PUT').pop();
+        const posted = (put?.body ?? null) as { fields?: Array<Record<string, unknown>> } | null;
+        const postedFields = posted?.fields ?? [];
+        const seeded = seedFields(count);
+        const ids = new Set(postedFields.map((field) => String(field.id)));
+        const untouchedProbes = seeded
+          .filter((field) => field.id !== TARGET_FIELD_ID)
+          .filter((_field, index, all) => index === 0 || index === Math.floor(all.length / 2) || index === all.length - 1);
+        const coordinateChecks = untouchedProbes.map((field) => {
+          const postedField = postedFields.find((entry) => String(entry.id) === field.id);
+          return {
+            id: field.id,
+            seeded: { xMm: field.xMm, yMm: field.yMm },
+            posted: postedField ? { xMm: postedField.xMm, yMm: postedField.yMm } : null,
+            ok: Boolean(postedField) && Number(postedField?.xMm) === field.xMm && Number(postedField?.yMm) === field.yMm,
+          };
+        });
+        const postedTarget = postedFields.find((entry) => String(entry.id) === TARGET_FIELD_ID) ?? null;
+        const targetX = Number(postedTarget?.xMm);
+        expect(postedFields.length, 'the saved profile no longer has 500 fields').toBe(count);
+        expect(ids.size, 'the saved profile has duplicate field ids').toBe(count);
+        expect(coordinateChecks.every((check) => check.ok), 'a field that was never touched lost its coordinates').toBe(true);
+        // Tolerance: the app may normalise the edited coordinate (the drag path
+        // already rounds to 0.1 mm), so allow a tenth of a millimetre; the point
+        // of the check is that the edited value survived the round-trip at all.
+        expect(Math.abs(targetX - inspectorX), 'the edited field did not persist its new X').toBeLessThanOrEqual(0.1);
+        return {
+          canvasFieldsAfter,
+          putPath: put?.path ?? null,
+          postedFieldCount: postedFields.length,
+          postedUniqueIds: ids.size,
+          seededFieldCount: seeded.length,
+          target: { inspectorX, postedX: Number.isFinite(targetX) ? targetX : null, postedWidthMm: Number(postedTarget?.barcodeWidthMm) },
+          untouchedProbes: coordinateChecks,
+          documentIntact: postedFields.length === count && ids.size === count && coordinateChecks.every((check) => check.ok),
+        };
+      });
+      // Saving returns to the library; the editor is gone.
+      await expect(page.locator('.studio-shell')).toHaveCount(0, { timeout: 30_000 });
+    }
+
+    const base: Omit<CaseResult, 'verdict'> = {
+      elements: count,
+      gated: GATED_COUNTS.has(count),
+      layout: seedLayout(count),
+      dom,
+      openMs,
+      idle,
+      interactions: { drag, resize, zoom, pan, edit },
+      interactionEvidence: {
+        drag: dragEvidence,
+        resize: resizeEvidence,
+        zoom: zoomEvidence,
+        pan: panEvidence,
+        edit: editEvidence,
+      },
+      selection: {
+        samples: selectionWindow.samples,
+        deselects: selectionWindow.deselects,
+        commitMs: selectionWindow.commitMs,
+        paintMs: selectionWindow.paintMs,
+        gestureMs: selectionWindow.gestureMs,
+        window: selectionWindow.window,
+      },
+      editLatency,
+      preview: { ...previewNumbers, budgetMs: BUDGET.previewMs, verdict: 'PENDING' },
+      integrity,
+      appRenderCounter,
+    };
+    const verdict = caseVerdict(base);
+    base.preview.verdict = verdict.preview;
+    const caseResult: CaseResult = { ...base, verdict };
+    cases.push(caseResult);
+
+    console.log(
+      `[perf-matrix] ${count} fields done: drag p95 ${fixed1(drag.frame.p95Ms)}ms, resize ${fixed1(resize.frame.p95Ms)}ms, `
+      + `zoom ${fixed1(zoom.frame.p95Ms)}ms, pan ${fixed1(pan.frame.p95Ms)}ms, edit ${fixed1(edit.frame.p95Ms)}ms, `
+      + `selection commit p95 ${fixed1(selectionWindow.commitMs.p95Ms)}ms, preview ${fixed1(previewNumbers.srcdocMs)}ms — ${verdict.overall}`,
+    );
+  }
+
+  // ── report ────────────────────────────────────────────────────────────────
+  expect(environment, 'environment was never captured').not.toBeNull();
+  const environmentInfo = environment as EnvironmentInfo;
+  const durationMs = Date.now() - startedAt;
+
+  const failedCells = cases.flatMap((caseResult) => caseResult.verdict.cells
+    .filter((cell) => cell.verdict === 'FAIL')
+    .map((cell) => `${cell.interaction}@${caseResult.elements} p95 ${fixed1(cell.p95Ms)}ms > ${cell.budgetMs}ms`));
+  const previewFailed = cases.filter((caseResult) => caseResult.verdict.preview === 'FAIL')
+    .map((caseResult) => `preview@${caseResult.elements} ${fixed1(caseResult.preview.srcdocMs)}ms > ${BUDGET.previewMs}ms`);
+  const stressCase = cases.find((caseResult) => caseResult.elements === STRESS_COUNT);
+  const summary = {
+    phase: RUN_LABEL,
+    verdict: failedCells.length === 0 && previewFailed.length === 0 ? 'PASS' : 'FAIL',
+    gatedCounts: [...GATED_COUNTS],
+    failedCells,
+    preview: {
+      verdict: previewFailed.length === 0 ? 'PASS' : 'FAIL',
+      budgetMs: BUDGET.previewMs,
+      worstMs: cases.reduce<number | null>((worst, caseResult) => {
+        if (caseResult.preview.srcdocMs === null) return worst;
+        return worst === null ? caseResult.preview.srcdocMs : Math.max(worst, caseResult.preview.srcdocMs);
+      }, null),
+      byElements: cases.map((caseResult) => ({ elements: caseResult.elements, srcdocMs: caseResult.preview.srcdocMs, documentMs: caseResult.preview.documentMs, verdict: caseResult.verdict.preview })),
+    },
+    stress: {
+      elements: STRESS_COUNT,
+      documentIntact: stressCase?.integrity ? Boolean(stressCase.integrity.documentIntact) : null,
+      preview: stressCase?.preview.srcdocMs ?? null,
+    },
+    slowest: cases
+      .flatMap((caseResult) => (['drag', 'resize', 'zoom', 'pan', 'edit'] as WindowedKey[])
+        .map((key) => ({ elements: caseResult.elements, interaction: key, p95Ms: caseResult.interactions[key].frame.p95Ms })))
+      .sort((a, b) => b.p95Ms - a.p95Ms)
+      .slice(0, 5),
+    durationMs,
+  };
+
+  let comparison: ReturnType<typeof buildComparison> | null = null;
+  if (BASELINE_PATH && existsSync(BASELINE_PATH)) {
+    try {
+      comparison = buildComparison(JSON.parse(readFileSync(BASELINE_PATH, 'utf8')) as Record<string, any>, cases);
+    } catch (error) {
+      console.log(`[perf-matrix] could not read the baseline at ${BASELINE_PATH}: ${String(error)}`);
     }
   }
 
-  const table = formatTable(runs);
-  const slowest = runs
-    .flatMap((run) => INTERACTION_ORDER.map((key) => ({
-      interaction: key,
-      elements: run.elements,
-      p95Ms: run.interactions[key].p95Ms,
-      fps: run.interactions[key].fps,
-      longFrames: run.interactions[key].longFrames,
-    })))
-    .sort((a, b) => b.p95Ms - a.p95Ms)
-    .slice(0, 2);
-
-  const report = {
-    generatedAt: new Date().toISOString(),
-    spec: 'apps/web/e2e/paper-profile-perf.spec.ts',
-    target: 'apps/web/dist production bundle, served statically, Chromium via Playwright (headless, software rendering)',
-    viewport: VIEWPORT,
-    env,
-    budget: { ...BUDGET, longFrameMs: LONG_FRAME_MS },
-    method: {
-      sampling: 'requestAnimationFrame loop inside the page; sampled window = the interaction itself',
-      pacing: `fixed cadence, each step aimed at start + n * step (${POINTER_STEP_MS}ms pointer / ${WHEEL_GAP_MS}ms wheel / ${KEY_GAP_MS}ms key); a slow renderer stretches the window, not the cadence`,
-      drag: `${POINTER_STEPS} pointermove steps on the target field, delta ${DRAG_DX_PX}x${DRAG_DY_PX}px`,
-      resize: `${POINTER_STEPS} pointermove steps on the corner grip, delta ${RESIZE_DX_PX}x${RESIZE_DY_PX}px`,
-      zoom: `${WHEEL_EVENTS} wheel events with Ctrl held over the expanded canvas stage (the zoom surface)`,
-      pan: `${WHEEL_EVENTS} wheel events scrolling the expanded canvas stage after zooming past the viewport`,
-      edit: `${KEYSTROKES} keystrokes into the inspector "X (mm)" numeric input`,
-      baseline: `${BASELINE_MS}ms idle after the editor mounts: the environment floor`,
-      pointerLatency: 'in-page pointermove timestamp -> MutationObserver on the dragged field style (drag only)',
-      previewLatency: 'last input event -> MutationObserver on the live output iframe srcdoc attribute, plus the iframe load event',
-      note: 'p95 over the interaction window; frames/longFrames expose the sample size, baseline exposes the floor',
-    },
-    runs,
-    attribution,
-    table,
-    slowest,
+  const method = {
+    sampling: 'one requestAnimationFrame loop inside the page for the whole run; a measurement window is a [t0, t1] slice of that timeline, with no idle padding',
+    pacing: `fixed cadence, each step aimed at start + n * step (${POINTER_STEP_MS} ms pointer / ${WHEEL_GAP_MS} ms wheel / ${KEY_GAP_MS} ms key); a slow renderer stretches the window, not the cadence`,
+    drag: `${POINTER_STEPS} pointermove steps on the target barcode, delta ${DRAG_DX_PX}x${DRAG_DY_PX}px`,
+    resize: `${POINTER_STEPS} pointermove steps on the corner grip, delta ${RESIZE_DX_PX}x${RESIZE_DY_PX}px`,
+    zoom: `${WHEEL_EVENTS} wheel events with Ctrl held over the expanded canvas stage (the zoom surface)`,
+    pan: `${WHEEL_EVENTS} wheel events scrolling the expanded canvas stage after zooming past the viewport (pre-zoom outside the window)`,
+    edit: `${EDIT_ROUNDS} rounds x ${KEYS_PER_ROUND} keystrokes into the inspector "X (mm)" numeric input`,
+    selection: `${SELECTION_SAMPLES} x (deselect by clicking the canvas background, then click the target); commit = MutationObserver on aria-pressed/style, paint = first frame the ring is observable`,
+    idle: `${BASELINE_MS} ms with nothing happening: the environment floor`,
+    frameStats: 'p50/p95/p99 nearest-rank over frame intervals inside the window; FPS = 1000 / mean interval',
+    droppedFrame: `interval > ${DROPPED_FRAME_MS} ms (one 60 Hz frame); severe > ${SEVERE_FRAME_MS} ms`,
+    longTasks: `PerformanceObserver('longtask') entries overlapping the window (> ${LONG_FRAME_MS} ms blocks) plus an always-computed frame-interval proxy (frames > ${LONG_FRAME_MS} ms)`,
+    memory: 'performance.memory.usedJSHeapSize before/after each window; measureUserAgentSpecificMemory when the context is cross-origin isolated',
+    renders: appRenderCounter.note,
+    preview: 'every keystroke -> MutationObserver on the live-output iframe srcdoc attribute, attributed per repaint to the keystroke that caused it, plus the iframe load event',
+    selectionGrading: `graded on pointerdown -> ring commit (p95 <= ${BUDGET.interactionP95Ms} ms; the editor commits the ring on pointerdown, before the click event, so that is the gesture anchor); the paint value is quantised to the display frame, where 16.7 ms is the floor (the very next frame) and > 33.4 ms means a frame was missed`,
+    integrity: '500-field stress case: canvas node count after all interactions, then a PUT intercepted and compared with the seeded document',
+    note: 'budget misses are reported as verdicts, never asserted; the 500-field case is a stress case and is not gated',
   };
 
-  mkdirSync(dirname(RESULT_PATH), { recursive: true });
-  writeFileSync(RESULT_PATH, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  const report = {
+    schemaVersion: SCHEMA_VERSION,
+    runLabel: RUN_LABEL,
+    generatedAt: new Date().toISOString(),
+    durationMs,
+    spec: 'apps/web/e2e/paper-profile-perf.spec.ts',
+    environment: environmentInfo,
+    target: {
+      surface: 'Paper Profile Studio (apps/web)',
+      bundle: 'apps/web/dist production bundle, served statically, Chromium via Playwright',
+      mockedApi: ['GET /api/v1/paper-profiles', 'PUT /api/v1/paper-profiles/:id'],
+      viewport: VIEWPORT,
+      elementCounts: [...ELEMENT_COUNTS],
+      targetField: TARGET_FIELD_ID,
+    },
+    budget: {
+      interactionP95Ms: BUDGET.interactionP95Ms,
+      gatedCounts: [...GATED_COUNTS],
+      previewMs: BUDGET.previewMs,
+      droppedFrameMs: DROPPED_FRAME_MS,
+      longFrameMs: LONG_FRAME_MS,
+      note: 'p95 frame interval <= 16.7 ms up to 250 fields for drag/resize/zoom/pan/selection/edit; live-output refresh <= 100 ms',
+    },
+    method,
+    cases,
+    summary,
+    comparison,
+  };
 
-  const ms = (value: number) => value.toFixed(1);
+  mkdirSync(dirname(RESULT_JSON), { recursive: true });
+  writeFileSync(RESULT_JSON, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+
+  const markdown = [
+    `# Paper Profile Studio — interaction performance matrix (${RUN_LABEL})`,
+    '',
+    `Generated ${report.generatedAt} in ${(durationMs / 1000).toFixed(1)} s against the production bundle. Budget misses are verdicts, not failures.`,
+    '',
+    '## Environment',
+    '',
+    environmentMarkdown(environmentInfo, RUN_LABEL),
+    '',
+    '## Method',
+    '',
+    markdownTable(['item', 'value'], Object.entries(method).map(([key, value]) => [key, String(value)])),
+    '',
+    '## Frame intervals per interaction',
+    '',
+    frameTable(cases),
+    '',
+    '## Cost per interaction (long tasks, heap, render counts)',
+    '',
+    costTable(cases),
+    '',
+    '## Selection, edit and live-output latency',
+    '',
+    latencyTable(cases),
+    '',
+    '## Budget verdicts',
+    '',
+    verdictTable(cases),
+    '',
+    `Selection is graded on click -> ring commit (p95 <= ${BUDGET.interactionP95Ms} ms); the paint figure next to it is frame-quantised. 500 fields is a stress case: reported, not gated.`,
+    '',
+    ...(comparison
+      ? [
+        `## Before / after (${comparison.baselinePath})`,
+        '',
+        comparisonMarkdown(comparison),
+        '',
+        `Verdict changes: ${comparison.changes.length > 0 ? comparison.changes.join('; ') : 'none'}.`,
+        '',
+      ]
+      : []),
+    '## Summary',
+    '',
+    markdownTable(['field', 'value'], [
+      ['overall verdict', summary.verdict],
+      ['failed cells', summary.failedCells.length > 0 ? summary.failedCells.join('; ') : 'none'],
+      ['preview verdict', `${summary.preview.verdict} (worst ${fixed1(summary.preview.worstMs)} ms, budget ${summary.preview.budgetMs} ms)`],
+      ['stress case (500 fields)', summary.stress.documentIntact === null ? 'not measured' : summary.stress.documentIntact ? 'document intact after interactions and save round-trip' : 'DOCUMENT DAMAGED'],
+      ['slowest cells', summary.slowest.map((entry) => `${entry.interaction}@${entry.elements} ${fixed1(entry.p95Ms)}ms`).join(', ')],
+      ['app render counter', appRenderCounter.found ? appRenderCounter.keys.join(', ') : 'none exposed — MutationObserver proxy used'],
+    ]),
+    '',
+    `JSON: ${RESULT_JSON}`,
+    '',
+  ].join('\n');
+  writeFileSync(RESULT_MD, markdown, 'utf8');
+
   console.log('');
-  console.log('Paper Profile Studio — interaction performance (Chromium, 1440x900, production bundle)');
-  console.log(table.join('\n'));
-  console.log(
-    `budget: PASS = every p95 frame interval <= ${BUDGET.p95FrameMs}ms (50 fps) AND live-output refresh <= ${BUDGET.previewLatencyMs}ms`,
-  );
-  for (const run of runs) {
-    const failures = run.budget.failedOn.length > 0 ? ` — ${run.budget.failedOn.join('; ')}` : '';
-    const latency = run.interactions.drag.evidence.pointerLatency as Record<string, number> | undefined;
-    console.log(`  ${run.elements} fields: ${run.budget.verdict}${failures}`);
-    console.log(
-      `    floor (idle ${run.baseline.windowMs}ms): p50 ${ms(run.baseline.p50Ms)}ms, p95 ${ms(run.baseline.p95Ms)}ms, long ${run.baseline.longFrames}/${run.baseline.intervals}`
-      + ` | pointer->field: median ${ms(latency?.medianMs ?? 0)}ms, p95 ${ms(latency?.p95Ms ?? 0)}ms, max ${ms(latency?.maxMs ?? 0)}ms`
-      + ` | drag window ${run.interactions.drag.windowMs}ms/${run.interactions.drag.frames}f, edit window ${run.interactions.edit.windowMs}ms, preview ${run.preview.srcdocMs}ms`,
-    );
+  console.log(`Paper Profile Studio — performance matrix (${RUN_LABEL}) — Chromium ${chromiumVersion}, ${VIEWPORT.width}x${VIEWPORT.height}, headless=${environmentInfo.headless}, software rasterisation=${String(environmentInfo.softwareRasterisation)}`);
+  console.log(`OS ${environmentInfo.os.type} ${environmentInfo.os.release} · ${environmentInfo.cpu.cores} cores · bundle build ${environmentInfo.bundle.buildMs === null ? 'n/a' : `${((environmentInfo.bundle.buildMs as number) / 1000).toFixed(1)} s`}`);
+  console.log('');
+  console.log('FRAME INTERVALS (ms) — p50 / p95 / p99 / fps / dropped');
+  console.log(frameTable(cases));
+  console.log('');
+  console.log('COST — long tasks / heap / render counts');
+  console.log(costTable(cases));
+  console.log('');
+  console.log('LATENCY (ms, p50 / p95) — selection, edit, live output');
+  console.log(latencyTable(cases));
+  console.log('');
+  console.log('VERDICTS (budget p95 <= 16.7 ms up to 250 fields, preview <= 100 ms)');
+  console.log(verdictTable(cases));
+  if (comparison) {
+    console.log('');
+    console.log(`BEFORE / AFTER (${comparison.baselinePath})`);
+    console.log(comparisonMarkdown(comparison));
+    console.log(`verdict changes: ${comparison.changes.length > 0 ? comparison.changes.join('; ') : 'none'}`);
   }
-  for (const entry of attribution) {
-    console.log(`  attribution: ${entry.elements} fields, inspector ${entry.inspector} — drag p95 ${entry.dragP95Ms}ms / ${entry.dragFps}fps, nodes ${entry.nodes}, field cards ${entry.fieldCards}`);
-  }
-  console.log(`slowest: ${slowest.map((entry) => `${entry.interaction}@${entry.elements} ${entry.p95Ms}ms`).join(', ')}`);
-  console.log(`results: ${RESULT_PATH}`);
+  console.log('');
+  console.log(`summary: ${summary.verdict}; failed cells: ${summary.failedCells.length > 0 ? summary.failedCells.join('; ') : 'none'}`);
+  console.log(`preview: ${summary.preview.verdict} — worst ${fixed1(summary.preview.worstMs)} ms (budget ${summary.preview.budgetMs} ms)`);
+  console.log(`stress 500: ${summary.stress.documentIntact === null ? 'not measured' : summary.stress.documentIntact ? 'document intact' : 'DOCUMENT DAMAGED'}`);
+  console.log(`results: ${RESULT_JSON}`);
+  console.log(`report:  ${RESULT_MD}`);
   console.log('');
 });

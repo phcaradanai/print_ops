@@ -49,6 +49,12 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
 
   useEffect(() => {
     if (!draggingFieldId) return;
+    // One update per animation frame: a pointer fires 120+ events per second and
+    // every dispatch re-renders the document, so the reducer would run twice per
+    // painted frame for no visible benefit. The latest event is kept, so the last
+    // frame always commits the exact final geometry.
+    let frame: number | null = null;
+    let pending: PointerEvent | null = null;
     const onPointerMove = (event: PointerEvent) => {
       const sheet = activeSheetRef.current;
       const { form, ux } = stateRef.current;
@@ -99,7 +105,27 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
         yMm: Number(yMm.toFixed(1)),
       });
     };
-    return registerPointerDragListeners(document, onPointerMove, endDrag);
+    const schedule = (event: PointerEvent) => {
+      pending = event;
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        const latest = pending;
+        pending = null;
+        if (latest) onPointerMove(latest);
+      });
+    };
+    const commitAndStop = () => {
+      if (frame !== null) {
+        window.cancelAnimationFrame(frame);
+        frame = null;
+      }
+      const latest = pending;
+      pending = null;
+      if (latest) onPointerMove(latest);
+      endDrag();
+    };
+    return registerPointerDragListeners(document, schedule, commitAndStop);
   }, [draggingFieldId, endDrag]);
 
   const startDrag = useCallback((

@@ -1,4 +1,6 @@
-import { useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import type { PaperGeometry } from '@printerops/shared';
+import './canvas.css';
 import { qrQuietZoneMm, renderBarcodeSvg } from '../../../lib/barcode.js';
 import { DEFAULT_STATIC_BOX_MM, fitFontSizePt, formatFieldValue, IMAGE_DATA_URI_PATTERN, isStaticFieldType, MAX_IMAGE_DATA_URI_CHARS, PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, staticBoxMm } from '@printerops/shared';
 import { useLocale } from '../../../i18n/index.js';
@@ -17,17 +19,62 @@ import type { FieldBox } from '../model/align.js';
 import { IconButton } from './editorPrimitives.js';
 import { DraftNumberInput } from './DraftNumberInput.js';
 
+/** On-screen thickness of the ruler strips, kept constant at every zoom. */
+export const RULER_THICKNESS_PX = 24;
+
+/** Tick intervals in mm, smallest first; the ruler picks from this ladder. */
+const RULER_TICK_STEPS_MM = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000] as const;
+/** Labelled ticks are never drawn closer than this many on-screen px. */
+const RULER_LABEL_SPACING_PX = 36;
+/** Tick marks are never drawn closer than this many on-screen px. */
+const RULER_TICK_SPACING_PX = 4;
+
+/** Smallest ladder step that keeps `minPx` between ticks at the effective scale. */
+function rulerStepMm(effectiveScale: number, minPx: number): number {
+  for (const step of RULER_TICK_STEPS_MM) {
+    if (step * effectiveScale >= minPx) return step;
+  }
+  return RULER_TICK_STEPS_MM[RULER_TICK_STEPS_MM.length - 1]!;
+}
+
+/** Unlabelled ticks between labels, or null when they would be denser than 4px. */
+function rulerMinorStepMm(majorStepMm: number, effectiveScale: number): number | null {
+  for (const divisor of [5, 2]) {
+    const step = majorStepMm / divisor;
+    if (Number.isInteger(step) && step * effectiveScale >= RULER_TICK_SPACING_PX) return step;
+  }
+  return null;
+}
+
+/**
+ * Tick intervals the ruler draws at a given on-screen px-per-mm. Decimated from
+ * a millimetre ladder so labels never collide and tick marks never crowd:
+ * labels keep at least 36px, marks at least 4px, at 25% and 400% zoom alike.
+ */
+export function canvasRulerTickPlan(effectiveScale: number): { majorMm: number; minorMm: number | null } {
+  const safeScale = effectiveScale > 0 ? effectiveScale : 1;
+  const majorMm = rulerStepMm(safeScale, RULER_LABEL_SPACING_PX);
+  return { majorMm, minorMm: rulerMinorStepMm(majorMm, safeScale) };
+}
+
 export function RulerSheet({
   form,
   scale,
   showRulers,
   unit,
+  zoom = 1,
   children,
 }: {
   form: PaperForm;
   scale: number;
   showRulers: boolean;
   unit: 'mm' | 'cm' | 'px';
+  /**
+   * Viewport multiplier the containing CSS transform applies to everything
+   * inside the canvas. Ruler chrome divides by it, so the strip stays the
+   * same on-screen size while its tick positions follow the paper.
+   */
+  zoom?: number;
   children: ReactNode;
 }) {
   if (!showRulers) return <>{children}</>;
@@ -37,12 +84,15 @@ export function RulerSheet({
   const frame = { width: widthMm, height: heightMm };
   const pvW = frame.width * scale;
   const pvH = frame.height * scale;
-  const rulerThickness = 24;
-  const fontSize = Math.min(10, Math.max(7, scale * 2));
-
-  // Tick intervals in mm
-  const majorTickMm = 10;
-  const minorTickMm = 5;
+  const safeZoom = zoom > 0 ? zoom : 1;
+  const effectiveScale = scale * safeZoom;
+  // Inverse-scaled chrome: 24px thick and 7–10px labels at 25%, 100% and 400%.
+  const rulerThickness = RULER_THICKNESS_PX / safeZoom;
+  const labelFontPx = Math.min(10, Math.max(7, effectiveScale * 2));
+  const fontSize = labelFontPx / safeZoom;
+  const subFontSize = Math.max(7, labelFontPx - 1) / safeZoom;
+  // Decimate the ladder when a step would draw ticks closer than their label.
+  const { majorMm: majorTickMm, minorMm: minorTickMm } = canvasRulerTickPlan(effectiveScale);
 
   function tickLabel(vMm: number): string {
     if (unit === 'cm') return `${(vMm / 10).toFixed(1)} cm`;
@@ -87,7 +137,7 @@ export function RulerSheet({
         </div>
       );
     }
-    if (minorTickMm < majorTickMm) {
+    if (minorTickMm !== null && minorTickMm < majorTickMm) {
       for (let mmJ = minorTickMm; mmJ <= totalMm; mmJ += minorTickMm) {
         if (mmJ % majorTickMm === 0) continue;
         const pos = mmJ * scale;
@@ -126,7 +176,7 @@ export function RulerSheet({
         }}>
           <span style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', lineHeight: 1 }}>
             <span>0</span>
-            <span style={{ fontSize: `${Math.max(7, fontSize - 1)}px`, fontWeight: 500 }}>{unit}</span>
+            <span style={{ fontSize: `${subFontSize}px`, fontWeight: 500 }}>{unit}</span>
           </span>
         </div>
         {/* Horizontal ruler */}
@@ -454,6 +504,138 @@ function previewFontSizePt(field: DynamicField): number {
     : field.fontSize;
 }
 
+export interface CanvasFieldProps {
+  field: DynamicField;
+  /** Field anchor mapped onto the upright sheet, in mm from its top-left. */
+  pointMm: { xMm: number; yMm: number };
+  geometry: PaperGeometry;
+  scale: number;
+  selected: boolean;
+  /** Selected and alone: the only case that shows the pointer resize grip. */
+  singleSelected: boolean;
+  interactive: boolean;
+  locked: boolean;
+  canResize: boolean;
+  onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>, id: string) => void;
+  onSelect: (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => void;
+  onNudge?: (id: string, deltaVisualXmm: number, deltaVisualYmm: number) => void;
+  onResizeStart?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
+}
+
+/**
+ * Test-only render counter, one entry per field id.
+ *
+ * The canvas re-renders on every animation frame of a drag while exactly one
+ * field moved, so `CanvasField` is memoised. This counter is how a test proves
+ * that the untouched fields did not re-render. It is null outside the test
+ * runtime (no DOM output, no production bookkeeping), and tests clear it
+ * between cases.
+ */
+const canvasFieldRenderCounts: Map<string, number> | null = (
+  typeof process !== 'undefined' && process.env?.['NODE_ENV'] === 'test'
+) ? new Map<string, number>() : null;
+
+export function __getCanvasFieldRenderCounts(): ReadonlyMap<string, number> {
+  return canvasFieldRenderCounts ?? new Map<string, number>();
+}
+
+export function __resetCanvasFieldRenderCounts(): void {
+  canvasFieldRenderCounts?.clear();
+}
+
+/**
+ * One paper field on the design canvas.
+ *
+ * Memoised because a drag re-renders the canvas every animation frame while
+ * exactly one field moved: untouched fields keep the same field object, point,
+ * geometry, scale, flags and callbacks, so their buttons are not re-rendered.
+ * The DOM contract — class names, `data-field-id`, aria attributes, and the
+ * inline box styles that make this element the printed field — is unchanged
+ * from the inline version it replaced.
+ */
+export const CanvasField = memo(function CanvasField({
+  field,
+  pointMm,
+  geometry,
+  scale,
+  selected,
+  singleSelected,
+  interactive,
+  locked,
+  canResize,
+  onPointerDown,
+  onSelect,
+  onNudge,
+  onResizeStart,
+}: CanvasFieldProps) {
+  if (canvasFieldRenderCounts) {
+    canvasFieldRenderCounts.set(field.id, (canvasFieldRenderCounts.get(field.id) ?? 0) + 1);
+  }
+  const symbol = isSymbol(field);
+  return (
+    <button
+      type="button"
+      aria-label={`${field.key || field.label || 'field'} at ${field.xMm}, ${field.yMm} mm`}
+      data-field-id={field.id}
+      aria-pressed={selected}
+      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
+      disabled={!interactive}
+      onPointerDown={interactive ? (event) => onPointerDown(event, field.id) : undefined}
+      onClick={interactive ? (event) => onSelect(field.id, event) : undefined}
+      onKeyDown={onNudge ? (event) => {
+        const stepMm = event.shiftKey ? 1 : 0.1;
+        const delta = event.key === 'ArrowLeft' ? [-stepMm, 0]
+          : event.key === 'ArrowRight' ? [stepMm, 0]
+            : event.key === 'ArrowUp' ? [0, -stepMm]
+              : event.key === 'ArrowDown' ? [0, stepMm]
+                : null;
+        if (!delta) return;
+        event.preventDefault();
+        onNudge(field.id, delta[0], delta[1]);
+      } : undefined}
+      className="pp-canvas-field"
+      style={{
+        position: 'absolute', left: pointMm.xMm * scale, top: pointMm.yMm * scale,
+        // Barcode/QR spans print with font-size:0;line-height:0, so no text
+        // strut can push the symbol down; text uses the print line height.
+        fontSize: symbol ? 0 : fontPointSizeToPreviewPixels(previewFontSizePt(field), scale), fontWeight: field.bold ? 700 : 400,
+        lineHeight: symbol ? 0 : PRINT_LINE_HEIGHT,
+        color: field.color, whiteSpace: 'nowrap',
+        // The app's global button max-width:100% would cap long text at the
+        // printable width; the printed span has no cap, and a capped box
+        // shifts centre/right anchors and misleads align/distribute.
+        maxWidth: 'none',
+        ...(field.displayWidthMm ? { width: field.displayWidthMm * scale, overflow: 'hidden', textAlign: field.align } : {}),
+        fontFamily: PRINT_FONT_FAMILY, pointerEvents: interactive ? 'auto' : 'none',
+        cursor: interactive ? 'grab' : 'default',
+        // No padding and no border: this element's box IS the printed
+        // field. Both are layout-affecting, so either one offsets the text
+        // from `left`/`top` — the exact anchor the printer uses — and
+        // because they are fixed px they represent more millimetres the
+        // smaller the canvas gets. The affordance moved to `outline` and a
+        // `::before` hit area in paperProfilesEditor.css, neither of which
+        // takes part in layout. See __tests__/fieldPreviewFidelity.
+        padding: 0,
+        border: 'none',
+        outline: selected ? '1px solid var(--primary)' : 'none',
+        outlineOffset: 2,
+        background: field.bgColor ?? (selected ? 'var(--state-info-surface)' : 'transparent'),
+        transform: anchorTransform(field.align, geometry.rotated),
+        transformOrigin: anchorTransformOrigin(field.align),
+        zIndex: 4,
+      }}
+    >
+      <FieldPreviewContent field={field} scale={scale} />
+      {/* Pointer-only resize grip; keyboard users resize from the Properties panel. */}
+      {canResize && singleSelected && !locked && onResizeStart && (
+        <span aria-hidden="true" className={`pp-resize-handle pp-resize-handle--${resizeHandleSide(field)}`}
+          onPointerDown={(event) => onResizeStart(event, field.id)}
+          onClick={(event) => event.stopPropagation()} />
+      )}
+    </button>
+  );
+});
+
 export function PaperCanvas({
   form,
   ux,
@@ -495,7 +677,9 @@ export function PaperCanvas({
   const { t } = useLocale();
   // Like Figma/Canva the design stays upright: the profile's rotation/flip
   // describe how the paper sits in the printer and are applied only at print.
-  const geometry = getDesignPaperGeometry(form);
+  // Memoised so the field buttons' `geometry` prop keeps its identity across
+  // the canvas's per-frame drag re-renders; it only changes with the form.
+  const geometry = useMemo(() => getDesignPaperGeometry(form), [form]);
   const pvW = geometry.widthMm * scale;
   const pvH = geometry.heightMm * scale;
   const pvMT = geometry.marginTopMm * scale;
@@ -506,6 +690,47 @@ export function PaperCanvas({
   const pvPrintH = geometry.printableHeightMm * scale;
   const interactive = Boolean(onFieldPointerDown || onFieldSelect || onFieldNudge);
   const selectedIds = new Set(selectedFieldIds ?? (selectedFieldId ? [selectedFieldId] : []));
+
+  // Stable handler identities: the buttons are memoised, so a parent render
+  // must not hand every field a fresh closure. The ref always carries the
+  // current callbacks (they close over editor state that changes often).
+  const fieldHandlersRef = useRef({
+    onFieldPointerDown,
+    onFieldSelect,
+    onFieldNudge,
+    onFieldResizePointerDown,
+  });
+  fieldHandlersRef.current = {
+    onFieldPointerDown,
+    onFieldSelect,
+    onFieldNudge,
+    onFieldResizePointerDown,
+  };
+  const handleFieldPointerDown = useCallback((event: ReactPointerEvent<HTMLButtonElement>, id: string) => {
+    fieldHandlersRef.current.onFieldPointerDown?.(event, id);
+  }, []);
+  const handleFieldSelect = useCallback((id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
+    fieldHandlersRef.current.onFieldSelect?.(id, event);
+  }, []);
+  const handleFieldNudge = useCallback((id: string, deltaVisualXmm: number, deltaVisualYmm: number) => {
+    fieldHandlersRef.current.onFieldNudge?.(id, deltaVisualXmm, deltaVisualYmm);
+  }, []);
+  const handleFieldResizeStart = useCallback((event: ReactPointerEvent<HTMLElement>, id: string) => {
+    fieldHandlersRef.current.onFieldResizePointerDown?.(event, id);
+  }, []);
+  const canResize = Boolean(onFieldResizePointerDown);
+  // A field's mapped anchor changes only when that field (or the geometry)
+  // changes. The WeakMap keeps the object identity stable for untouched
+  // fields, which is what lets their memoised buttons bail out of a drag frame.
+  const pointCacheRef = useRef(new WeakMap<DynamicField, { geometry: PaperGeometry; point: { xMm: number; yMm: number } }>());
+  const pointFor = (field: DynamicField) => {
+    const cached = pointCacheRef.current.get(field);
+    if (cached && cached.geometry === geometry) return cached.point;
+    const point = mapPrintablePointToVisual(field.xMm, field.yMm, geometry);
+    pointCacheRef.current.set(field, { geometry, point });
+    return point;
+  };
+  const singleSelectedId = selectedIds.size === 1 ? selectedFieldId ?? null : null;
 
   // Compute grid lines
   const gridLinesVertical: number[] = [];
@@ -600,72 +825,22 @@ export function PaperCanvas({
         )}
 
         {ux.dynamicFields.map((f) => (
-          (() => {
-            const point = mapPrintablePointToVisual(f.xMm, f.yMm, geometry);
-            return (
-          <button
+          <CanvasField
             key={f.id}
-            type="button"
-            aria-label={`${f.key || f.label || 'field'} at ${f.xMm}, ${f.yMm} mm`}
-            data-field-id={f.id}
-            aria-pressed={selectedIds.has(f.id)}
-            aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
-            disabled={!interactive}
-            onPointerDown={interactive ? (event) => onFieldPointerDown?.(event, f.id) : undefined}
-            onClick={interactive ? (event) => onFieldSelect?.(f.id, event) : undefined}
-            onKeyDown={onFieldNudge ? (event) => {
-              const stepMm = event.shiftKey ? 1 : 0.1;
-              const delta = event.key === 'ArrowLeft' ? [-stepMm, 0]
-                : event.key === 'ArrowRight' ? [stepMm, 0]
-                  : event.key === 'ArrowUp' ? [0, -stepMm]
-                    : event.key === 'ArrowDown' ? [0, stepMm]
-                      : null;
-              if (!delta) return;
-              event.preventDefault();
-              onFieldNudge(f.id, delta[0], delta[1]);
-            } : undefined}
-            className="pp-canvas-field"
-            style={{
-              position: 'absolute', left: point.xMm * scale, top: point.yMm * scale,
-              // Barcode/QR spans print with font-size:0;line-height:0, so no text
-              // strut can push the symbol down; text uses the print line height.
-              fontSize: isSymbol(f) ? 0 : fontPointSizeToPreviewPixels(previewFontSizePt(f), scale), fontWeight: f.bold ? 700 : 400,
-              lineHeight: isSymbol(f) ? 0 : PRINT_LINE_HEIGHT,
-              color: f.color, whiteSpace: 'nowrap',
-              // The app's global button max-width:100% would cap long text at the
-              // printable width; the printed span has no cap, and a capped box
-              // shifts centre/right anchors and misleads align/distribute.
-              maxWidth: 'none',
-              ...(f.displayWidthMm ? { width: f.displayWidthMm * scale, overflow: 'hidden', textAlign: f.align } : {}),
-              fontFamily: PRINT_FONT_FAMILY, pointerEvents: interactive ? 'auto' : 'none',
-              cursor: interactive ? 'grab' : 'default',
-              // No padding and no border: this element's box IS the printed
-              // field. Both are layout-affecting, so either one offsets the text
-              // from `left`/`top` — the exact anchor the printer uses — and
-              // because they are fixed px they represent more millimetres the
-              // smaller the canvas gets. The affordance moved to `outline` and a
-              // `::before` hit area in paperProfilesEditor.css, neither of which
-              // takes part in layout. See __tests__/fieldPreviewFidelity.
-              padding: 0,
-              border: 'none',
-              outline: selectedIds.has(f.id) ? '1px solid var(--primary)' : 'none',
-              outlineOffset: 2,
-              background: f.bgColor ?? (selectedIds.has(f.id) ? 'var(--state-info-surface)' : 'transparent'),
-              transform: anchorTransform(f.align, geometry.rotated),
-              transformOrigin: anchorTransformOrigin(f.align),
-              zIndex: 4,
-            }}
-          >
-            <FieldPreviewContent field={f} scale={scale} />
-            {/* Pointer-only resize grip; keyboard users resize from the Properties panel. */}
-            {onFieldResizePointerDown && selectedFieldId === f.id && selectedIds.size === 1 && !f.locked && (
-              <span aria-hidden="true" className={`pp-resize-handle pp-resize-handle--${resizeHandleSide(f)}`}
-                onPointerDown={(event) => onFieldResizePointerDown(event, f.id)}
-                onClick={(event) => event.stopPropagation()} />
-            )}
-          </button>
-            );
-          })()
+            field={f}
+            pointMm={pointFor(f)}
+            geometry={geometry}
+            scale={scale}
+            selected={selectedIds.has(f.id)}
+            singleSelected={singleSelectedId === f.id}
+            interactive={interactive}
+            locked={Boolean(f.locked)}
+            canResize={canResize}
+            onPointerDown={handleFieldPointerDown}
+            onSelect={handleFieldSelect}
+            onNudge={onFieldNudge ? handleFieldNudge : undefined}
+            onResizeStart={canResize ? handleFieldResizeStart : undefined}
+          />
         ))}
       </div>
 

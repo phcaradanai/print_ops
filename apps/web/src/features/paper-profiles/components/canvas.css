@@ -1,0 +1,140 @@
+/**
+ * Paper-profile canvas viewport (zoom / pan chrome).
+ *
+ * Owned here rather than in the global stylesheets: only the label canvas uses
+ * these classes. Tokens only — no literal colours or sub-1rem font sizes, per
+ * DESIGN.md and the designTokens ratchet.
+ *
+ * The sheet itself keeps all of its document geometry (`left/top` in mm, fit
+ * scale px/mm); the viewport only wraps it in a CSS transform:
+ *   .pp-canvas-viewport__content { transform: translate(pan) scale(zoom); }
+ * so nothing about the printed position changes.
+ */
+
+.pp-preview-header__zoom {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+
+.pp-canvas-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 0.15rem;
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-paper);
+}
+
+.pp-canvas-zoom__value {
+  min-width: 4.5ch;
+  min-height: 2rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.pp-canvas-zoom__value:hover {
+  border-color: var(--primary-strong);
+  background: var(--state-info-surface);
+  color: var(--primary-strong);
+}
+
+.pp-canvas-zoom__value:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* The visible viewport: clips the transformed sheet. Its own layout size is
+ * the viewport size the navigation maths measures, so it must not depend on
+ * the sheet's displayed size. */
+.pp-canvas-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  align-self: stretch;
+  width: 100%;
+  min-width: 0;
+  /* Enough to stay usable in a short Studio pane; it grows with the panel. */
+  min-height: 12rem;
+  overflow: hidden;
+}
+
+/* `translate` then `scale`, both from the origin: screen = pan + mm * scale * zoom. */
+.pp-canvas-viewport__content {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+/* Space or the middle mouse button turns the pointer into a pan hand. */
+.pp-canvas-viewport.is-pan-ready {
+  cursor: grab;
+}
+
+.pp-canvas-viewport.is-panning {
+  cursor: grabbing;
+}
+
+.pp-canvas-viewport.is-panning .pp-canvas-viewport__content {
+  user-select: none;
+}
+
+/* Narrow operator screens: the zoom chrome wraps under the title instead of
+ * pushing the sheet size pill off the header. */
+@media (max-width: 640px) {
+  .paper-profiles-page .pp-preview-header {
+    flex-wrap: wrap;
+  }
+
+  .paper-profiles-page .pp-preview-header__zoom {
+    width: 100%;
+    justify-content: space-between;
+  }
+}
+
+/* Field context menu: fixed so it is not clipped by the viewport scroller. */
+.pp-field-menu {
+  position: fixed;
+  z-index: var(--studio-z-overlay, 20);
+  display: flex;
+  min-width: 12rem;
+  flex-direction: column;
+  padding: var(--spacing-xs);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.pp-field-menu__item {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--neutral-text);
+  font-size: var(--font-size-label);
+  text-align: start;
+}
+
+.pp-field-menu__item:hover,
+.pp-field-menu__item:focus-visible {
+  background: var(--neutral-subtle);
+}
+
+.pp-field-menu__item--danger {
+  color: var(--state-danger-text);
+}

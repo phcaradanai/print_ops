@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { memo, useRef } from 'react';
 import { clampFontSize } from '../model/geometry.js';
 import type { DynamicField, PaperForm } from '../model/types.js';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
@@ -9,20 +9,24 @@ import type { Translate } from './types.js';
 import { formatMessage, formatValidationIssue, getDynamicFieldLimits, validateDynamicFieldDiagnostics } from '../model/validation.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 
-export function FieldCard({ field, editor, t }: {
+function FieldCardImpl({ field, editor, form, selectedId, t }: {
   field: DynamicField;
   editor: PaperProfileEditor;
+  /** The form as it is now; passed explicitly so memoisation stays correct. */
+  form: PaperForm;
+  /** The current selection, likewise. */
+  selectedId: string | null;
   t: Translate;
 }) {
   const update = (patch: Partial<DynamicField>) => editor.updateField(field.id, patch);
   const modifierPressRef = useRef(false);
   // Fixed-size boxes: no font, no text format. A shape still uses `color` for its outline.
   const isMachineReadable = field.type === 'barcode' || field.type === 'qrcode' || field.type === 'shape' || field.type === 'image';
-  const isSelected = editor.state.selectedFieldId === field.id;
+  const isSelected = selectedId === field.id;
   // Blocking reasons for this field, stated on the card itself: a save blocked by
   // an anchor outside the paper must say why where the operator is looking, not
   // only in the command bar's "check the highlighted fields" summary.
-  const blockingErrors = validateDynamicFieldDiagnostics(editor.form, [field]).errors;
+  const blockingErrors = validateDynamicFieldDiagnostics(form, [field]).errors;
   const errorId = blockingErrors.length > 0 ? `paper-field-error-${field.id}` : undefined;
   const selectFieldFromKeyboard = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
@@ -246,3 +250,10 @@ function FieldLimits({ form, field, t }: {
     </>
   );
 }
+
+export const FieldCard = memo(FieldCardImpl, (prev, next) => (
+  prev.field === next.field
+  && prev.form === next.form
+  && prev.selectedId === next.selectedId
+  && prev.t === next.t
+));

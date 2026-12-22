@@ -589,12 +589,18 @@ test.describe('paper profile controls', () => {
     const measure = (id: string) => canvas.locator(`[data-field-id="${id}"]`).evaluate((el) => {
       const sheet = el.parentElement!.parentElement!.getBoundingClientRect();
       const r = el.getBoundingClientRect();
-      return { left: r.left - sheet.left, top: r.top - sheet.top, width: r.width, sheetWidth: sheet.width, fontSizePx: parseFloat(getComputedStyle(el).fontSize) };
+      const viewport = el.closest('[data-canvas-scale]');
+      // Zoom is applied on top of the mm->px scale, so read the scale the canvas
+      // actually applies instead of inferring one from a rendered box.
+      const effectiveScale = Number(viewport?.getAttribute('data-canvas-scale') ?? 0) || (sheet.width / 100);
+      const baseScale = Number(viewport?.getAttribute('data-canvas-base-scale') ?? 0) || (sheet.width / 100);
+      return { left: r.left - sheet.left, top: r.top - sheet.top, width: r.width, effectiveScale, baseScale, fontSizePx: parseFloat(getComputedStyle(el).fontSize) };
     });
 
     for (const field of MIXED_FIELDS.filter((f) => f.type === 'text' || f.type === 'date' || f.type === 'number')) {
       const box = await measure(field.id);
-      const scale = box.sheetWidth / geometry.widthMm;
+      // Rect measurements are post-zoom; computed font-size stays at the base scale.
+      const scale = box.effectiveScale;
       const point = mapPrintablePointToVisual(field.xMm, field.yMm, geometry);
       const leftMm = box.left / scale - geometry.marginLeftMm;
       const widthMm = box.width / scale;
@@ -623,8 +629,9 @@ test.describe('paper profile controls', () => {
     expect(expectedPt).toBeLessThan(target.fontSize);
     await expect.poll(async () => {
       const box = await measure('f-10');
-      const scale = box.sheetWidth / geometry.widthMm;
-      return Math.round((box.fontSizePx / scale) * (72 / 25.4) * 10) / 10;
+      // Rect measurements are post-zoom; computed font-size stays at the base scale.
+      const scale = box.effectiveScale;
+      return Math.round((box.fontSizePx / box.baseScale) * (72 / 25.4) * 10) / 10;
     }).toBeCloseTo(expectedPt, 1);
   });
 

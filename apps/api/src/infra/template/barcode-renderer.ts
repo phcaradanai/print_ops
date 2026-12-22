@@ -69,18 +69,19 @@ export function qrGeometry(data: string, symbolSizeMm: number): QrGeometry {
 }
 
 /**
- * Renders `data` as the requested kind and returns a vector data URI
- * URI. Throws if the data cannot be encoded in the requested symbology (e.g.
+ * Renders `data` as the requested kind and returns a vector data URI.
+ *
+ * Throws if the data cannot be encoded in the requested symbology (e.g.
  * non-numeric data for EAN-13) — callers should catch and fall back to
  * showing the raw text plus a warning, the same way template rendering
  * already surfaces other warnings.
  */
-export async function renderBarcodeDataUri(
+export function renderBarcodeDataUriSync(
   data: string,
   kind: 'barcode' | 'qrcode',
   symbology?: BarcodeSymbology,
   opts?: BarcodeRenderOptions,
-): Promise<string> {
+): string {
   const bcid = kind === 'qrcode' ? 'qrcode' : SYMBOLOGY_TO_BCID[symbology ?? 'code128'];
   if (kind === 'qrcode') {
     // A fixed 168px QR was previously resized by the browser to (for example)
@@ -105,6 +106,39 @@ export async function renderBarcodeDataUri(
   // vector sharp while allowing its value-dependent natural width to fill it.
   const crispSvg = svg.replace('<svg ', '<svg shape-rendering="crispEdges" preserveAspectRatio="none" ');
   return `data:image/svg+xml;base64,${Buffer.from(crispSvg, 'utf8').toString('base64')}`;
+}
+
+/**
+ * The asynchronous form of `renderBarcodeDataUriSync`.
+ *
+ * bwip-js renders synchronously in Node; this wrapper exists because the
+ * template renderer port is async, and because a canvas/worker build of
+ * bwip-js may not be.
+ */
+export async function renderBarcodeDataUri(
+  data: string,
+  kind: 'barcode' | 'qrcode',
+  symbology?: BarcodeSymbology,
+  opts?: BarcodeRenderOptions,
+): Promise<string> {
+  return renderBarcodeDataUriSync(data, kind, symbology, opts);
+}
+
+/**
+ * How many modules wide a rendered 1D symbol is, read back from its own vector.
+ *
+ * bwip-js draws a linear symbol at scale 1 as one SVG unit per module, so the
+ * viewBox width is the module count. The quiet zone is deliberately not part of
+ * the vector: a scanner needs it *outside* the configured field width, so the
+ * HTML and ZPL renderers add it there (see `qrGeometry` for the QR equivalent).
+ */
+export function linearBarcodeModules(dataUri: string): number {
+  const prefix = 'data:image/svg+xml;base64,';
+  if (!dataUri.startsWith(prefix)) throw new Error('not an SVG data URI');
+  const svg = Buffer.from(dataUri.slice(prefix.length), 'base64').toString('utf8');
+  const width = Number(/viewBox="0 0 ([\d.]+) [\d.]+"/.exec(svg)?.[1] ?? Number.NaN);
+  if (!Number.isFinite(width) || width <= 0) throw new Error('SVG has no usable viewBox');
+  return Math.round(width);
 }
 
 /**

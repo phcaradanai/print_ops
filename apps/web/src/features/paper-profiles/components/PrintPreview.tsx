@@ -17,7 +17,7 @@
  * stale document equal-by-reference to the previous one.
  */
 
-import { useMemo } from 'react';
+import { useDeferredValue, useMemo } from 'react';
 import type { PaperOutputPolicy } from '@printerops/domain';
 import { getErrorAdvice } from '../../../lib/jobErrorAdvice.js';
 import { useLocale } from '../../../i18n/index.js';
@@ -58,21 +58,17 @@ export function PrintPreview({
   const { t } = useLocale();
   // Serialized inputs, not object identity — see the header comment. The
   // signature changes exactly when a printed value does.
-  const previewSignature = JSON.stringify({
-    form,
-    fields,
-    calibration: calibration ?? null,
-    values: values ?? null,
-    outputPolicy: outputPolicy ?? 'actual',
-  });
+  // Identity-based dependencies: the editor reducer replaces only the objects it
+  // changes, so this is O(1) per render instead of serializing the document.
+  const deferredForm = useDeferredValue(form);
+  const deferredFields = useDeferredValue(fields);
   const preview = useMemo(
-    () => buildPrintPreview(form, fields, {
+    () => buildPrintPreview(deferredForm, deferredFields, {
       ...(calibration ? { calibration } : {}),
       ...(values ? { values } : {}),
       ...(outputPolicy ? { outputPolicy } : {}),
     }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- inputs are serialized above
-    [previewSignature],
+    [deferredForm, deferredFields, calibration, values, outputPolicy],
   );
   const { geometry, summary, issues } = preview;
   const transform = geometry.transform;

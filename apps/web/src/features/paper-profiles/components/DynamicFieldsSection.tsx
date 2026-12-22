@@ -38,7 +38,16 @@ export function DynamicFieldsSection({ editor, t, anchorRef, onNotice }: {
         {/* Each card states its own blocking reason, next to the field it is
             about, instead of listing them all away from the offending field. */}
         <div className="pp-field-list">
-          {fields.map((field) => <FieldCard key={field.id} field={field} editor={editor} t={t} />)}
+          {fields.map((field) => (
+          <FieldCard
+            key={field.id}
+            field={field}
+            editor={editor}
+            form={editor.form}
+            selectedId={editor.state.selectedFieldId}
+            t={t}
+          />
+        ))}
         </div>
         {fields.length > 0 && (
           <IconButton variant="primary" className="pp-add-field"

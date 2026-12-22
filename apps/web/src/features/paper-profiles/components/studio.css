@@ -603,10 +603,8 @@
 /* The inspector column stacks the property form above the physical geometry read-out;
    both scroll inside the column so the status bar stays put. */
 .pp-studio-inspector {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  gap: var(--spacing-md);
-  overflow: auto;
+  /* No nested scroller: the Studio inspector column owns scrolling, so the
+     geometry read-out cannot collapse to zero height inside a drawer. */
+  display: contents;
 }
 

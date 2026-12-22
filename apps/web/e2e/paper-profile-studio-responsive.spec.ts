@@ -143,6 +143,13 @@ for (const viewport of VIEWPORTS) {
 
     // ── The inspector stacks the geometry readout under the property form ──
     const inspector = page.locator('.studio-shell__inspector');
+    // Drawer widths start collapsed; open it so the panel content can be asserted.
+    const inspectorToggle = page.getByRole('button', { name: /toggle properties inspector/i });
+    if ((await inspectorToggle.count()) > 0
+      && (await inspectorToggle.first().getAttribute('aria-expanded')) === 'false') {
+      await inspectorToggle.first().click();
+      await expect(inspector).toBeVisible();
+    }
     await expect(
       inspector.getByText(/geometry inspector/i).first(),
       `geometry inspector is missing from the inspector at ${tag}`,

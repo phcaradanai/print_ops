@@ -11,6 +11,7 @@ import { GeometryInspector } from './components/GeometryInspector.js';
 import { ProfileFormPanel } from './components/ProfileFormPanel.js';
 import { SavedProfilesTable } from './components/SavedProfilesTable.js';
 import { useCanvasInteraction } from './hooks/useCanvasInteraction.js';
+import { useStudioZoomReadout } from './hooks/useCanvasViewport.js';
 import { useImportDesign } from './hooks/useImportDesign.js';
 import { usePaperProfileEditor } from './hooks/usePaperProfileEditor.js';
 import { usePaperProfilePersistence } from './hooks/usePaperProfilePersistence.js';
@@ -60,15 +61,18 @@ export default function PaperProfileWorkspace() {
   }, [editor.state.editingProfileId]);
   // Below 1025 px the rail and inspector are overlay drawers, so they start
   // collapsed: an operator opening the editor must see the sheet first.
-  const drawerStart = useCallback(() => (
-    typeof window !== 'undefined' && window.innerWidth <= 1024
-  ), []);
+  // Both drawers start open (the pre-Studio default the operator already knows);
+  // below 1025 px they overlay the canvas and are collapsed by the toggle.
+  const drawerStart = useCallback((): boolean => false, []);
   const [railCollapsed, setRailCollapsed] = useState(drawerStart);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(drawerStart);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [discardPromptOpen, setDiscardPromptOpen] = useState(false);
   const popups = usePaperProfilePopups(editor.state.editingProfileId);
   const interaction = useCanvasInteraction(editor);
+  // The canvas viewport owns zoom; the status bar reads it through a tiny store so
+  // zooming never re-renders the document tree.
+  const zoomReadout = useStudioZoomReadout();
   const [canvasOptions, setCanvasOptionsState] = useState(DEFAULT_CANVAS_OPTIONS);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -265,7 +269,9 @@ export default function PaperProfileWorkspace() {
                 id: field.id,
                 name: field.label || field.key || field.id,
                 type: field.type,
-                selected: editor.state.selectedFieldId === field.id,
+                // Every selected field, not only the last-toggled one: the rail has
+                // to agree with the canvas after a marquee or Shift-click.
+                selected: editor.selectedFieldIds.includes(field.id),
                 ...(field.locked ? { locked: true } : {}),
               }))}
               onSelect={(id) => editor.selectField(id)}
@@ -307,7 +313,7 @@ export default function PaperProfileWorkspace() {
               />
             </div>
           }
-          status={statusFor(editor, t, outputPolicy)}
+          status={statusFor(editor, t, outputPolicy, zoomReadout)}
         />
       )}
       {popups.fullPreviewOpen && (
@@ -345,13 +351,14 @@ function statusFor(
   editor: ReturnType<typeof usePaperProfileEditor>,
   t: (key: never) => string,
   outputPolicy: PaperOutputPolicy,
+  zoomPercent = 100,
 ) {
   const geometry = resolveFormGeometry(editor.form, { outputPolicy });
   const selected = editor.state.selectedFieldId;
   return {
     sizeLabel: `${Number(geometry.output.widthMm.toFixed(1))} × ${Number(geometry.output.heightMm.toFixed(1))} mm`,
     dpiLabel: `${geometry.dpi} DPI · ${geometry.output.widthDots} × ${geometry.output.heightDots}`,
-    zoomLabel: '100%',
+    zoomLabel: `${zoomPercent}%`,
     selectionLabel: selected
       ? t('studio.status.selectionOne' as never)
       : t('studio.status.selectionNone' as never),

@@ -20,7 +20,16 @@ export function EditorDrawer({ editor, popups, t }: {
     <Drawer open onClose={popups.closeDrawer} title={title} closeLabel={t('common.cancel')}>
           {popups.drawer === 'fields' ? (
             <>
-              {editor.ux.dynamicFields.map((field) => <FieldCard key={field.id} field={field} editor={editor} t={t} />)}
+              {editor.ux.dynamicFields.map((field) => (
+                <FieldCard
+                  key={field.id}
+                  field={field}
+                  editor={editor}
+                  form={editor.form}
+                  selectedId={editor.state.selectedFieldId}
+                  t={t}
+                />
+              ))}
               <Button variant="secondary" className="pp-add-field" onClick={() => editor.addField()}>
                 <PaperProfileIcon name="plus" /> {t('page.paperProfiles.addField')}
               </Button>

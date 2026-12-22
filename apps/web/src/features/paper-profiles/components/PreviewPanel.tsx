@@ -1,13 +1,16 @@
-import type { RefObject } from 'react';
+import { useRef, type RefObject, useState, useEffect } from 'react';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import type { PaperProfilePopups } from '../hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from '../hooks/useCanvasInteraction.js';
+import { CANVAS_ZOOM_STEP, useCanvasViewport, type CanvasViewportBounds } from '../hooks/useCanvasViewport.js';
 import { actualSizePercent, CSS_PX_PER_MM, getDesignPaperGeometry } from '../model/geometry.js';
 import { displayValue, toPixels } from '../model/units.js';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection.js';
 import { CanvasToolbar, type CanvasOptions } from './CanvasToolbar.js';
-import { measureFieldBoxes, PaperCanvas, RulerSheet } from './PaperCanvas.js';
+import { RULER_THICKNESS_PX, measureFieldBoxes, PaperCanvas, RulerSheet } from './PaperCanvas.js';
 import { PropertiesPanel } from './PropertiesPanel.js';
+import { IconButton } from './editorPrimitives.js';
+import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
 
 export function PreviewPanel({ editor, popups, interaction, options, setOptions, sheetRef, artwork, t }: {
@@ -23,10 +26,50 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   const { form, ux } = editor;
   const geometry = getDesignPaperGeometry(form);
   const marquee = useMarqueeSelection(sheetRef, editor.selectedFieldIds, editor.setSelection);
+  // Right-click menu: pointer position plus the field it belongs to.
+  const [fieldMenu, setFieldMenu] = useState<{ x: number; y: number; fieldId: string } | null>(null);
+  useEffect(() => {
+    if (!fieldMenu) return;
+    const close = () => setFieldMenu(null);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [fieldMenu]);
   // Fit within the panel's ~560px box, but never scale past true physical
   // size — see CSS_PX_PER_MM for why an uncapped auto-fit isn't safe to use
   // as a print-size reference.
   const scale = Math.min(560 / geometry.widthMm, 560 / geometry.heightMm, CSS_PX_PER_MM);
+
+  // Real viewport navigation (zoom/pan) layered over that fit scale. The sheet
+  // keeps its document geometry and mm→px scale; only a CSS transform wraps it.
+  const viewportRef = useRef<HTMLDivElement>(null);
+  // The transformed sheet's getBoundingClientRect() already reflects the CSS
+  // scale, so every screen-space measurement divides by scale * zoom. The ref
+  // keeps the selection-bounds callback reading the current multiplier (the
+  // hook holds the callback by reference, not the closure captured here).
+  const effectiveScaleRef = useRef(scale);
+  const viewport = useCanvasViewport({
+    baseScale: scale,
+    widthMm: geometry.widthMm,
+    heightMm: geometry.heightMm,
+    viewportRef,
+    sheetOffsetPx: options.rulers ? RULER_THICKNESS_PX : 0,
+    getSelectionBounds: () => selectionBoundsMm(
+      sheetRef.current,
+      effectiveScaleRef.current,
+      geometry,
+      editor.selectedFieldIds,
+    ),
+  });
+  const effectiveScale = scale * viewport.zoom;
+  effectiveScaleRef.current = effectiveScale;
+
   // Not a PageLayout `detail` region: this canvas is the surface the operator
   // edits against (drag, nudge, select a field), so it is half of the primary
   // task rather than supporting evidence. Kept as a plain div — a page's only
@@ -38,15 +81,47 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
         <div className="pp-preview-header">
           <div><span className="pp-preview-header__title">{t('page.paperProfiles.labelCanvas')}</span>
             <span className="pp-preview-header__subtitle">{t('page.paperProfiles.canvasDragHint')}</span></div>
-          <span className="pp-preview-header__size">
-            {displayValue(geometry.widthMm, ux.displayUnit, form.dpi)} × {displayValue(geometry.heightMm, ux.displayUnit, form.dpi)} {ux.displayUnit}
-          </span>
+          <div className="pp-preview-header__zoom">
+            <span className="pp-preview-header__size">
+              {displayValue(geometry.widthMm, ux.displayUnit, form.dpi)} × {displayValue(geometry.heightMm, ux.displayUnit, form.dpi)} {ux.displayUnit}
+            </span>
+            {/* Zoom % plus Fit page / Fit selection. Zoom is a multiplier on the
+                fit scale, so 100% is the same view the canvas has always shown. */}
+            <div className="pp-canvas-zoom" role="group" aria-label={t('page.paperProfiles.zoomControls')}>
+              <IconButton icon={<PaperProfileIcon name="minus" />} label={t('page.paperProfiles.zoomOut')}
+                onClick={() => viewport.zoomBy(1 / CANVAS_ZOOM_STEP)} />
+              <button type="button" className="pp-canvas-zoom__value"
+                title={t('page.paperProfiles.zoomLevel')}
+                aria-label={`${t('page.paperProfiles.zoomLevel')}: ${viewport.zoomPercent}%`}
+                onClick={() => viewport.reset()}>{viewport.zoomPercent}%</button>
+              <IconButton icon={<PaperProfileIcon name="plus" />} label={t('page.paperProfiles.zoomIn')}
+                onClick={() => viewport.zoomBy(CANVAS_ZOOM_STEP)} />
+              <IconButton icon={<PaperProfileIcon name="expand" />} label={t('page.paperProfiles.resetZoom')}
+                onClick={() => viewport.zoomToFit()} />
+              <IconButton icon={<PaperProfileIcon name="margins" />}
+                label={`${t('page.paperProfiles.zoomIn')} · ${t('studio.status.selection')}`}
+                disabled={editor.selectedFieldIds.length === 0}
+                disabledReason={t('studio.status.selectionNone')}
+                onClick={() => viewport.zoomToSelection()} />
+            </div>
+          </div>
         </div>
         <CanvasToolbar editor={editor} options={options} setOptions={setOptions} onExpand={popups.openFullPreview} t={t} />
         <div className="pp-preview-stage"
+          onContextMenu={(event) => {
+            const target = event.target as HTMLElement | null;
+            const fieldElement = target?.closest('[data-field-id]');
+            const fieldId = fieldElement?.getAttribute('data-field-id');
+            if (!fieldId) return;
+            event.preventDefault();
+            editor.selectField(fieldId);
+            setFieldMenu({ x: event.clientX, y: event.clientY, fieldId });
+          }}
           // Figma/Canva canvas habits: click empty space to deselect, Esc to
-          // deselect, Delete/Backspace removes the focused field.
+          // deselect, Delete/Backspace removes the focused field. Space or the
+          // middle button drags the viewport instead of the document.
           onPointerDown={(event) => {
+            if (viewport.startPan(event)) return;
             // Empty space: start a marquee (a plain click just clears the selection).
             if (!(event.target as HTMLElement).closest('.pp-canvas-field')) marquee.start(event);
           }}
@@ -61,26 +136,39 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
             <span>{form.orientation === 'portrait' ? t('page.paperProfiles.portrait') : t('page.paperProfiles.landscape')}</span>
           </div>
           {ux.dynamicFields.length === 0 && <p className="pp-canvas-empty">{t('page.paperProfiles.canvasEmptyHint')}</p>}
-          <RulerSheet form={form} scale={scale} showRulers={options.rulers} unit={ux.displayUnit}>
-            <PaperCanvas form={form} ux={ux} scale={scale} sheetRef={sheetRef}
-              selectedFieldId={editor.state.selectedFieldId}
-              selectedFieldIds={editor.selectedFieldIds}
-              onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, scale)}
-              onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, scale)}
-              onFieldSelect={(id, event) => {
-                // Modifier clicks already toggled the selection on pointerdown; a
-                // plain click on a member of a group keeps the group, as in Figma.
-                if (event && (event.shiftKey || event.metaKey || event.ctrlKey)) return;
-                if (editor.selectedFieldIds.length > 1 && editor.selectedFieldIds.includes(id)) return;
-                editor.selectField(id);
-                document.getElementById(`paper-field-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-              }}
-              onFieldNudge={editor.nudgeField}
-              showVerticalGrid={options.verticalGrid} showHorizontalGrid={options.horizontalGrid}
-              showAlignmentGuides={Boolean(editor.state.selectedFieldId)}
-              showDimensions={options.dimensions} gridIntervalMm={options.gridSpacingMm}
-              artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode} />
-          </RulerSheet>
+          <div ref={viewportRef}
+            className={`pp-canvas-viewport${viewport.spaceDown ? ' is-pan-ready' : ''}${viewport.isPanning ? ' is-panning' : ''}`}>
+            {/* The viewport transform is the only thing zoom/pan change:
+                document geometry, left/top and the mm→px scale stay put. */}
+            <div
+              className="pp-canvas-viewport__content"
+              data-canvas-scale={effectiveScale}
+              data-canvas-base-scale={scale}
+              data-canvas-zoom={viewport.zoom}
+              style={{ transform: `translate(${viewport.pan.x}px, ${viewport.pan.y}px) scale(${viewport.zoom})` }}>
+              <RulerSheet form={form} scale={scale} zoom={viewport.zoom}
+                showRulers={options.rulers} unit={ux.displayUnit}>
+                <PaperCanvas form={form} ux={ux} scale={scale} sheetRef={sheetRef}
+                  selectedFieldId={editor.state.selectedFieldId}
+                  selectedFieldIds={editor.selectedFieldIds}
+                  onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale)}
+                  onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, effectiveScale)}
+                  onFieldSelect={(id, event) => {
+                    // Modifier clicks already toggled the selection on pointerdown; a
+                    // plain click on a member of a group keeps the group, as in Figma.
+                    if (event && (event.shiftKey || event.metaKey || event.ctrlKey)) return;
+                    if (editor.selectedFieldIds.length > 1 && editor.selectedFieldIds.includes(id)) return;
+                    editor.selectField(id);
+                    document.getElementById(`paper-field-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                  }}
+                  onFieldNudge={editor.nudgeField}
+                  showVerticalGrid={options.verticalGrid} showHorizontalGrid={options.horizontalGrid}
+                  showAlignmentGuides={Boolean(editor.state.selectedFieldId)}
+                  showDimensions={options.dimensions} gridIntervalMm={options.gridSpacingMm}
+                  artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode} />
+              </RulerSheet>
+            </div>
+          </div>
           {marquee.rect && (
             <div className="pp-marquee" aria-hidden="true" style={{
               position: 'fixed', left: marquee.rect.left, top: marquee.rect.top,
@@ -93,12 +181,71 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
           <span>{t('page.paperProfiles.quickDpi')}: {form.dpi}</span>
           <span>{t('page.paperProfiles.quickPrintable')}: {geometry.printableWidthMm.toFixed(1)} × {geometry.printableHeightMm.toFixed(1)} mm</span>
           <span>{t('page.paperProfiles.quickPixels')}: {Math.round(toPixels(geometry.widthMm, form.dpi))} × {Math.round(toPixels(geometry.heightMm, form.dpi))} px</span>
-          <span>{t('page.paperProfiles.quickScale')}: {scale.toFixed(2)}x ({actualSizePercent(scale)}% {t('page.paperProfiles.actualSize')})</span>
+          <span>{t('page.paperProfiles.quickScale')}: {effectiveScale.toFixed(2)}x ({actualSizePercent(effectiveScale)}% {t('page.paperProfiles.actualSize')})</span>
           <span>{t('page.paperProfiles.quickFields')}: {ux.dynamicFields.length}</span>
         </div>
         <PropertiesPanel editor={editor} t={t}
-          measureSelection={() => measureFieldBoxes(sheetRef.current, scale, geometry, editor.selectedFieldIds)} />
+          measureSelection={() => measureFieldBoxes(sheetRef.current, effectiveScale, geometry, editor.selectedFieldIds)} />
       </div>
+
+      {fieldMenu && (
+        <div
+          className="pp-field-menu"
+          role="menu"
+          aria-label={t('page.paperProfiles.fieldMenu')}
+          style={{ left: fieldMenu.x, top: fieldMenu.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          {[
+            { key: 'page.paperProfiles.duplicateField', action: () => editor.duplicateField(fieldMenu.fieldId) },
+            { key: 'page.paperProfiles.bringToFront', action: () => editor.reorderFields(fieldMenu.fieldId, 'front') },
+            { key: 'page.paperProfiles.sendToBack', action: () => editor.reorderFields(fieldMenu.fieldId, 'back') },
+            {
+              key: 'page.paperProfiles.lockField',
+              action: () => editor.toggleLock(fieldMenu.fieldId),
+            },
+            { key: 'page.paperProfiles.remove', action: () => editor.deleteField(fieldMenu.fieldId), danger: true },
+          ].map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="menuitem"
+              className={`pp-field-menu__item${item.danger ? ' pp-field-menu__item--danger' : ''}`}
+              onClick={() => {
+                item.action();
+                setFieldMenu(null);
+              }}
+            >
+              {t(item.key)}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
+}
+
+/**
+ * Union of the selected fields' rendered boxes, in millimetres from the
+ * sheet's top-left — the bounds `Shift+2` / "fit selection" frames. Rendered
+ * boxes are measured at the effective scale, so the result is zoom-independent.
+ */
+function selectionBoundsMm(
+  sheet: HTMLElement | null,
+  scale: number,
+  geometry: { marginLeftMm: number; marginTopMm: number },
+  ids: string[],
+): CanvasViewportBounds | null {
+  const boxes = measureFieldBoxes(sheet, scale, geometry, ids);
+  if (boxes.length === 0) return null;
+  const left = Math.min(...boxes.map((box) => box.left)) + geometry.marginLeftMm;
+  const top = Math.min(...boxes.map((box) => box.top)) + geometry.marginTopMm;
+  const right = Math.max(...boxes.map((box) => box.left + box.width)) + geometry.marginLeftMm;
+  const bottom = Math.max(...boxes.map((box) => box.top + box.height)) + geometry.marginTopMm;
+  return {
+    xMm: left,
+    yMm: top,
+    widthMm: Math.max(0.1, right - left),
+    heightMm: Math.max(0.1, bottom - top),
+  };
 }
