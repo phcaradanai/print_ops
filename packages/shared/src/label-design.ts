@@ -25,6 +25,7 @@ import {
   type LabelCalibrationDots,
   type LabelGeometry,
   type LabelGeometryInput,
+  type LabelOutputPolicy,
   type LabelRectMm,
 } from './label-geometry.js';
 import { PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, withPrintFontFace } from './rendering.js';
@@ -75,6 +76,11 @@ export interface LabelPageOptions {
   calibration?: Partial<LabelCalibrationDots> | undefined;
   /** Per-job transform override (rotate/flip applied on top of the profile). */
   transform?: { rotation?: number; flipHorizontal?: boolean; flipVertical?: boolean } | undefined;
+  /**
+   * Explicit output policy for this render. Omitted means the profile's own
+   * policy, and a profile without one prints `actual` (100%, overflow reported).
+   */
+  outputPolicy?: LabelOutputPolicy | undefined;
   /** Draw the calibration marks instead of the design (used by the sheet route). */
   calibrationSheet?: boolean | undefined;
   /** Extra class on the page element, so a host page can style the sheet. */
@@ -120,9 +126,13 @@ function fieldText(field: LabelDesignField, values: Record<string, unknown>): st
  */
 export function resolveLabelPageGeometry(
   profile: LabelDesignProfile,
-  options: Pick<LabelPageOptions, 'calibration' | 'transform'> = {},
+  options: Pick<LabelPageOptions, 'calibration' | 'transform' | 'outputPolicy'> = {},
 ): LabelGeometry {
   const columns = Math.max(1, Math.round(profile.layout?.columns ?? 1));
+  // The profile's own policy is authoritative; a per-render override only
+  // exists so a preview can show what another policy would do. Omitting both
+  // means `actual`: 100%, with an over-sized output reported, never shrunk.
+  const outputPolicy = options.outputPolicy ?? profile.outputPolicy;
   const base: LabelGeometryInput = columns > 1
     ? {
         widthMm: profile.layout?.cellWidthMm ?? profile.widthMm,
@@ -158,6 +168,7 @@ export function resolveLabelPageGeometry(
       ? { flipVertical: options.transform.flipVertical }
       : profile.flipVertical !== undefined ? { flipVertical: profile.flipVertical } : {}),
     calibration: options.calibration ?? profile.calibration,
+    ...(outputPolicy !== undefined ? { outputPolicy } : {}),
   });
 }
 
@@ -334,7 +345,7 @@ export function renderLabelDocumentHtml(profile: LabelDesignProfile, options: La
   return '<!doctype html><html><head><meta charset="utf-8">'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">'
     + `<title>${escapeHtml(profile.name ?? profile.code ?? 'label')}</title>`
-    + `<style>@page{size:${cssMm(geometry.media.widthMm)} ${cssMm(geometry.media.heightMm)};margin:0}`
+    + `<style>@page{size:${cssMm(geometry.page.widthMm)} ${cssMm(geometry.page.heightMm)};margin:0}`
     + 'html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
     + '</style></head><body>'
     + renderLabelPageHtml(profile, options)

@@ -1,4 +1,5 @@
 import type { PaperProfile } from '@printerops/domain';
+import { PAPER_OUTPUT_POLICIES } from '@printerops/domain';
 import {
   fieldContentFitsPaper,
   getOrientedPaperGeometry,
@@ -94,6 +95,22 @@ function checkTransformFields(body: Record<string, unknown>): PaperProfileIssue[
   }
   return issues;
 }
+/**
+ * The output policy decides whether an over-sized page prints at 100%, turns
+ * the media, fits or crops. Four stored values are the whole vocabulary; a
+ * typo must be a 400 at the door, not a silently ignored field that prints
+ * something other than the operator chose.
+ */
+function checkOutputPolicy(body: Record<string, unknown>): PaperProfileIssue[] {
+  const value = body['outputPolicy'];
+  if (value === undefined) return [];
+  if (typeof value === 'string' && (PAPER_OUTPUT_POLICIES as readonly string[]).includes(value)) return [];
+  return [{
+    field: 'outputPolicy',
+    message: `outputPolicy must be one of ${PAPER_OUTPUT_POLICIES.map((policy) => `'${policy}'`).join(', ')}`,
+  }];
+}
+
 function checkGapMm(body: Record<string, unknown>): PaperProfileIssue[] {
   const value = body['gapMm'];
   if (value !== undefined && (!isFiniteNumber(value) || value < 0)) {
@@ -360,6 +377,7 @@ export function validatePaperProfileCreate(body: Record<string, unknown>): Paper
   }
   issues.push(...checkTransformFields(body));
   issues.push(...checkGapMm(body));
+  issues.push(...checkOutputPolicy(body));
   issues.push(...checkGeometry(body as unknown as PaperProfileGeometry));
   if (issues.length === 0) {
     issues.push(...checkLayout(body, body as unknown as PaperProfileGeometry));
@@ -389,6 +407,7 @@ export function validatePaperProfileUpdate(
   }
   issues.push(...checkTransformFields(patch));
   issues.push(...checkGapMm(patch));
+  issues.push(...checkOutputPolicy(patch));
   const merged: PaperProfileGeometry = {
     widthMm: current.widthMm,
     heightMm: current.heightMm,

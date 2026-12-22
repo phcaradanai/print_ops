@@ -252,6 +252,80 @@
   scrollbar-gutter: stable;
 }
 
+/* ── View modes: Design | Live Output | Split ────────────────────────────── */
+
+/* Two panes, one document: both are primary work, so they share the column
+   evenly and each keeps its own scroll port. Below the 1024px breakpoint the
+   grid becomes one column of two rows (see the responsive block). */
+.studio-view-split {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: minmax(0, 1fr);
+  gap: var(--spacing-md);
+  overflow-wrap: anywhere;
+}
+
+.studio-view-split__pane {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+/* The live output fills its pane and scrolls inside the preview. The design
+   canvas keeps its natural height (header + toolbar + sheet) and scrolls inside
+   its pane instead of being clipped to the pane's height. */
+.studio-view-split__pane > * {
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.studio-view-split__pane[data-pane='design'] > * {
+  flex: 0 0 auto;
+}
+
+/* Output policy control, next to the view switch. */
+.studio-output-policy {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  overflow-wrap: anywhere;
+}
+
+.studio-output-policy__field {
+  flex: 0 1 auto;
+}
+
+.studio-output-policy .studio-output-policy__select {
+  max-width: 12rem;
+}
+
+.studio-output-policy__label,
+.studio-output-policy__affected {
+  overflow-wrap: anywhere;
+}
+
+.studio-output-policy__readout {
+  flex-wrap: wrap;
+}
+
+/* Two classes deep so the wrap wins over `.ui-badge { white-space: nowrap }`
+   whatever order the stylesheets land in. */
+.studio-output-policy .studio-output-policy__scale {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* ── Status bar ──────────────────────────────────────────────────────────── */
 
 .studio-status-bar {
@@ -474,6 +548,12 @@
   .studio-shell__canvas {
     padding: var(--spacing-sm);
   }
+
+  /* Split stacks: design on top, live output below, each half of the column. */
+  .studio-view-split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 520px) {
@@ -502,6 +582,15 @@
     white-space: normal;
   }
 
+  .studio-output-policy__field {
+    flex: 1 1 100%;
+  }
+
+  .studio-output-policy .studio-output-policy__select {
+    max-width: 100%;
+    flex: 1 1 auto;
+  }
+
   .studio-status-bar {
     padding: var(--spacing-xs) var(--spacing-sm);
   }
@@ -510,3 +599,14 @@
     flex-basis: 100%;
   }
 }
+
+/* The inspector column stacks the property form above the physical geometry read-out;
+   both scroll inside the column so the status bar stays put. */
+.pp-studio-inspector {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  overflow: auto;
+}
+

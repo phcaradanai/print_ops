@@ -26,6 +26,7 @@ import {
   type PrinterCalibration,
 } from '../api/printerCalibrationApi.js';
 import type { PaperProfile } from '../model/types.js';
+import { PhysicalAcceptancePanel } from './PhysicalAcceptancePanel.js';
 import type { Translate } from './types.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 import { Section } from './editorPrimitives.js';
@@ -321,6 +322,17 @@ export function CalibrationSection({
           </Fieldset>
         </Stack>
       </Section>
+      {/* Guided physical verification for the printer, profile and DPI chosen
+          above: the service compares the operator's measurements with the
+          expected marks, so nothing here re-derives geometry. */}
+      {printerId && selectedProfile && (
+        <PhysicalAcceptancePanel
+          t={t}
+          printerId={printerId}
+          paperProfileId={selectedProfile.id}
+          dpi={selectedProfile.dpi}
+        />
+      )}
     </div>
   );
 }

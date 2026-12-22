@@ -361,6 +361,12 @@ export async function printerCalibrationRoutes(
             marginLeftMm: paper.marginLeftMm,
             orientation: paper.orientation,
             dpi: paper.dpi,
+            // The sheet prints through the same transforms and policy as a real
+            // job, so the 9100 raster path must receive them too.
+            rotation: paper.rotation ?? 0,
+            flipHorizontal: paper.flipHorizontal ?? false,
+            flipVertical: paper.flipVertical ?? false,
+            outputPolicy: paper.outputPolicy ?? 'actual',
             geometry: snapshotPaperProfileGeometry(paper),
           },
         },

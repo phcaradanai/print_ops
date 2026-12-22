@@ -53,4 +53,37 @@ describe('SQLite write durability', () => {
         gapMm: 2,
       });
   });
+
+  it('persists the output policy and refuses a value outside the whitelist', async () => {
+    const base = {
+      name: 'Policy label',
+      widthMm: 70,
+      heightMm: 30,
+      marginTopMm: 1,
+      marginRightMm: 1,
+      marginBottomMm: 1,
+      marginLeftMm: 1,
+      dpi: 203,
+      orientation: 'landscape' as const,
+      unit: 'mm' as const,
+    };
+    const profiles = new SqlitePaperProfileRepository();
+    const created = await profiles.create({ ...base, code: 'POLICY_LABEL', outputPolicy: 'rotate-media' });
+    expect(created.outputPolicy).toBe('rotate-media');
+
+    closeDatabase({ save: false });
+    await initDatabase();
+
+    await expect(new SqlitePaperProfileRepository().findById(created.id))
+      .resolves.toMatchObject({ outputPolicy: 'rotate-media' });
+
+    // An omitted policy is materialised as the documented default, never NULL.
+    const defaulted = await new SqlitePaperProfileRepository().create({ ...base, code: 'POLICY_LABEL_DEFAULT' });
+    expect(defaulted.outputPolicy).toBe('actual');
+
+    // The repository is the last line of defence for a physical printing
+    // decision, exactly like the calibration offsets.
+    await expect(new SqlitePaperProfileRepository().update(created.id, { outputPolicy: 'stretch' as never }))
+      .rejects.toThrow(/outputPolicy/);
+  });
 });

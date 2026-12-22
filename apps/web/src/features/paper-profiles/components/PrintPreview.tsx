@@ -5,18 +5,26 @@
  * renderer, the same string an HTML transport receives) inside an iframe at true
  * physical scale, and states the numbers an operator needs to trust it: output
  * size in millimetres and printer dots, effective DPI, the applied transform, the
- * calibration offsets in use and any geometry problem.
+ * output policy and its scale, the calibration offsets in use, the printer feed
+ * direction and any geometry problem.
  *
  * It is deliberately not a React re-drawing of the design: a second renderer is
  * exactly how the canvas and the paper drifted apart before.
+ *
+ * Reactivity: the document is rebuilt from the serialized form, never from object
+ * identity. The editor hands a fresh `form` object for every keystroke, so an
+ * identity dependency would either rebuild on every render or — worse — keep a
+ * stale document equal-by-reference to the previous one.
  */
 
 import { useMemo } from 'react';
+import type { PaperOutputPolicy } from '@printerops/domain';
 import { getErrorAdvice } from '../../../lib/jobErrorAdvice.js';
 import { useLocale } from '../../../i18n/index.js';
-import { Inline, Panel, Stack, Text } from '../../../components/ui/index.js';
+import { Badge, Inline, Panel, Stack, Text } from '../../../components/ui/index.js';
 import { type DynamicField, type PaperForm } from '../model/types.js';
 import { buildPrintPreview, type ResolvePaperGeometryOptions } from '../model/labelGeometry.js';
+import { outputPolicyLabel } from '../model/outputPolicy.js';
 import './printPreview.css';
 
 export interface PrintPreviewProps {
@@ -26,6 +34,11 @@ export interface PrintPreviewProps {
   calibration?: ResolvePaperGeometryOptions['calibration'];
   /** Sample values so the preview shows real content instead of placeholders. */
   values?: Record<string, unknown>;
+  /**
+   * What the output does when the transform does not fit the media. Defaults to
+   * `actual` (100%, overflow reported) in the geometry model.
+   */
+  outputPolicy?: PaperOutputPolicy;
   /** Side-by-side with the design canvas. */
   className?: string;
 }
@@ -34,14 +47,32 @@ function mm(value: number): string {
   return `${Number(value.toFixed(2))} mm`;
 }
 
-export function PrintPreview({ form, fields, calibration, values, className }: PrintPreviewProps) {
+export function PrintPreview({
+  form,
+  fields,
+  calibration,
+  values,
+  outputPolicy,
+  className,
+}: PrintPreviewProps) {
   const { t } = useLocale();
+  // Serialized inputs, not object identity — see the header comment. The
+  // signature changes exactly when a printed value does.
+  const previewSignature = JSON.stringify({
+    form,
+    fields,
+    calibration: calibration ?? null,
+    values: values ?? null,
+    outputPolicy: outputPolicy ?? 'actual',
+  });
   const preview = useMemo(
     () => buildPrintPreview(form, fields, {
       ...(calibration ? { calibration } : {}),
       ...(values ? { values } : {}),
+      ...(outputPolicy ? { outputPolicy } : {}),
     }),
-    [form, fields, calibration, values],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- inputs are serialized above
+    [previewSignature],
   );
   const { geometry, summary, issues } = preview;
   const transform = geometry.transform;
@@ -50,13 +81,21 @@ export function PrintPreview({ form, fields, calibration, values, className }: P
     transform.flipHorizontal ? t('page.paperProfiles.previewFlipH') : undefined,
     transform.flipVertical ? t('page.paperProfiles.previewFlipV') : undefined,
   ].filter(Boolean).join(' · ');
+  const policyLabel = outputPolicyLabel(t, geometry.outputPolicy);
+  const feedLabel = `${t(geometry.orientation === 'portrait' ? 'studio.feed.portrait' : 'studio.feed.landscape')} · ${transform.rotation}°`;
 
   return (
-    <div className={`print-preview${className ? ` ${className}` : ''}`} data-printops-print-preview="true">
+    <div
+      className={`print-preview${className ? ` ${className}` : ''}`}
+      data-printops-print-preview="true"
+      data-output-policy={geometry.outputPolicy}
+    >
       <div className="print-preview__stage">
         <div className="print-preview__paper" style={{
           // The iframe is sized in real CSS millimetres: 100% zoom is 1:1 with the
           // sheet, so a printer that prints 1 mm at the wrong place is visible here.
+          // Under `rotate-media` the page is the turned box, which is the document
+          // the renderer now composes for that policy.
           width: `${geometry.output.widthMm}mm`,
           height: `${geometry.output.heightMm}mm`,
         }}>
@@ -72,7 +111,19 @@ export function PrintPreview({ form, fields, calibration, values, className }: P
 
       <Panel tone="subtle" padding="md" className="print-preview__diagnostics">
         <Stack gap="sm">
-          <Text weight="semibold">{t('page.paperProfiles.previewOutputTitle')}</Text>
+          <Inline gap="sm" align="center" className="print-preview__heading">
+            <Text weight="semibold">{t('page.paperProfiles.previewOutputTitle')}</Text>
+            <Badge
+              tone="neutral"
+              className="print-preview__policy"
+              data-output-policy={geometry.outputPolicy}
+            >
+              {t('page.paperProfiles.previewPolicy').replace('{policy}', policyLabel)}
+            </Badge>
+            <Badge tone="info" className="print-preview__feed" title={t('studio.feed.label')}>
+              {feedLabel}
+            </Badge>
+          </Inline>
           <Inline gap="lg" className="print-preview__facts">
             <Text size="label" tone="muted">
               {t('page.paperProfiles.previewOutputSize')
@@ -105,13 +156,18 @@ export function PrintPreview({ form, fields, calibration, values, className }: P
           </Inline>
 
           {issues.length > 0 && (
-            <Stack gap="xs" className="print-preview__issues" role="alert">
+            <Inline gap="sm" className="print-preview__issues" role="alert">
               {issues.map((issue) => (
-                <Text key={issue.code} size="label" tone="danger">
-                  {t(issue.messageKey as never)}
-                </Text>
+                <Badge
+                  key={issue.code}
+                  tone="warning"
+                  className="print-preview__issue"
+                  title={issue.hintKey ? t(issue.hintKey) : undefined}
+                >
+                  {t(issue.messageKey)}
+                </Badge>
               ))}
-            </Stack>
+            </Inline>
           )}
         </Stack>
       </Panel>

@@ -51,6 +51,9 @@ const PAGE: NativePageGeometry = {
   marginLeftMm: 1,
   orientation: 'landscape',
   rotated: false,
+  flipHorizontal: false,
+  flipVertical: false,
+  outputPolicy: 'actual',
   dpi: 203,
   gapMm: 2,
   widthDots: 400,
@@ -235,7 +238,8 @@ describe('profile rotation on the raster path', () => {
     expect(html).toContain('@page{size:50mm 25mm;margin:0}');
     expect(html).toContain('data-printops-label-page="true"');
     expect(html).toContain('width:50mm;height:25mm');
-    expect(html).toContain('transform:rotate(90deg) scaleX(0.5) scaleY(0.5)');
+    expect(html).toContain('transform:rotate(90deg)');
+    expect(html).not.toContain('scaleX(');
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     // The raster keeps the media orientation (8 x 2), so nothing overruns the label.
@@ -519,6 +523,68 @@ describe('resolveNativePageGeometry', () => {
     expect(resolveNativePageGeometry({
       paperProfile: { widthMm: 10, heightMm: 10, dpi: 203, marginLeftMm: 6, marginRightMm: 6 },
     })).toMatchObject({ ok: false, errorCode: 'NATIVE_PROFILE_MISSING' });
+  });
+
+  it('carries the profile output policy and both mirrors into the raster page', () => {
+    const resolution = resolveNativePageGeometry({
+      paperProfile: {
+        widthMm: 100,
+        heightMm: 75,
+        dpi: 203,
+        orientation: 'landscape',
+        rotation: 90,
+        flipHorizontal: true,
+        flipVertical: false,
+        outputPolicy: 'rotate-media',
+      },
+    });
+
+    expect(resolution.ok).toBe(true);
+    if (!resolution.ok) return;
+    expect(resolution.page).toMatchObject({
+      rotationDeg: 90,
+      flipHorizontal: true,
+      flipVertical: false,
+      outputPolicy: 'rotate-media',
+    });
+  });
+
+  it('defaults the output policy to actual and the mirrors to false', () => {
+    const resolution = resolveNativePageGeometry({
+      paperProfile: { widthMm: 50, heightMm: 25, dpi: 203, orientation: 'landscape' },
+    });
+
+    expect(resolution.ok).toBe(true);
+    if (!resolution.ok) return;
+    expect(resolution.page.outputPolicy).toBe('actual');
+    expect(resolution.page.flipHorizontal).toBe(false);
+    expect(resolution.page.flipVertical).toBe(false);
+  });
+
+  it('reads the policy from the geometry snapshot when the profile omits it', () => {
+    const resolution = resolveNativePageGeometry({
+      paperProfile: {
+        widthMm: 100,
+        heightMm: 75,
+        dpi: 203,
+        orientation: 'landscape',
+        geometry: { outputPolicy: 'fit' },
+      },
+    });
+
+    expect(resolution.ok).toBe(true);
+    if (!resolution.ok) return;
+    expect(resolution.page.outputPolicy).toBe('fit');
+  });
+
+  it('falls back to actual for a stored policy no transport can interpret', () => {
+    const resolution = resolveNativePageGeometry({
+      paperProfile: { widthMm: 50, heightMm: 25, dpi: 203, orientation: 'landscape', outputPolicy: 'stretch' },
+    });
+
+    expect(resolution.ok).toBe(true);
+    if (!resolution.ok) return;
+    expect(resolution.page.outputPolicy).toBe('actual');
   });
 });
 

@@ -1,6 +1,6 @@
 import type { Database } from 'sql.js';
 
-export const CURRENT_SCHEMA_VERSION = 11;
+export const CURRENT_SCHEMA_VERSION = 12;
 
 export function schemaVersion(db: Database): number {
   const result = db.exec('PRAGMA user_version');
@@ -80,6 +80,7 @@ export function runSchemaMigration(db: Database): void {
     if (fromVersion < 9) migrateVersionEightToNine(db);
     if (fromVersion < 10) migrateVersionNineToTen(db);
     if (fromVersion < 11) migrateVersionTenToEleven(db);
+    if (fromVersion < 12) migrateVersionElevenToTwelve(db);
     ensureOptionalControlExtensions(db);
     db.run(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
     db.run('COMMIT');
@@ -87,6 +88,19 @@ export function runSchemaMigration(db: Database): void {
     try { db.run('ROLLBACK'); } catch { /* retain the original migration error */ }
     throw error;
   }
+}
+
+/**
+ * The paper profile's output policy.
+ *
+ * Omitted (and therefore every pre-existing profile) means `actual`: print at
+ * 100% and report an over-sized output instead of silently shrinking it. The
+ * column is NOT NULL with a default so an older build that only knows about
+ * geometry still reads a valid value, and a newer build can never see NULL.
+ */
+function migrateVersionElevenToTwelve(db: Database): void {
+  if (db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'paper_profiles'")[0]?.values.length !== 1) return;
+  ensureColumn(db, 'paper_profiles', 'output_policy', "TEXT NOT NULL DEFAULT 'actual'");
 }
 
 function migrateVersionTenToEleven(db: Database): void {
@@ -649,6 +663,7 @@ function migrateVersionZeroToOne(db: Database): void {
       rotation REAL NOT NULL DEFAULT 0,
       flip_horizontal INTEGER NOT NULL DEFAULT 0,
       flip_vertical INTEGER NOT NULL DEFAULT 0,
+      output_policy TEXT NOT NULL DEFAULT 'actual',
       fields TEXT NOT NULL DEFAULT '[]',
       layout TEXT,
       created_at TEXT NOT NULL,

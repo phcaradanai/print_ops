@@ -36,6 +36,9 @@ export const DEFAULT_FORM: PaperForm = {
   rotation: 0,
   flipHorizontal: false,
   flipVertical: false,
+  // Print at 100% and report an over-sized output, rather than silently
+  // shrinking the label. The operator opts into fit/crop/rotate-media.
+  outputPolicy: 'actual',
   layout: undefined,
 };
 

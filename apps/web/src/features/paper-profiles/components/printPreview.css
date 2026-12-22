@@ -53,6 +53,11 @@
   flex: 0 0 auto;
 }
 
+.print-preview__heading {
+  flex-wrap: wrap;
+  row-gap: var(--spacing-xs);
+}
+
 .print-preview__facts {
   flex-wrap: wrap;
   row-gap: var(--spacing-xs);
@@ -60,6 +65,18 @@
 
 .print-preview__issues {
   flex-wrap: wrap;
+  row-gap: var(--spacing-xs);
+}
+
+/* Policy, feed and issue badges may carry Thai sentences, so they wrap instead
+   of stretching the diagnostics panel (`.ui-badge` is nowrap by default). */
+.print-preview__policy,
+.print-preview__feed,
+.print-preview__issue {
+  max-width: 100%;
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 1024px) {

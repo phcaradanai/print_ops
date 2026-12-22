@@ -2,16 +2,17 @@
  * Studio title bar.
  *
  * One row that answers four questions before the operator touches the canvas:
- * which profile is open (`title`, supplied by the host), whether they are
- * designing or checking the proof (the Design | Print Preview switch), what they
- * can do next (`actions`), and which columns of chrome are on screen (the rail,
- * inspector and fullscreen toggles).
+ * which profile is open (`title`, supplied by the host), which view is active
+ * (the Design | Live Output | Split View switch), what they can do next
+ * (`actions`), and which columns of chrome are on screen (the rail, inspector
+ * and fullscreen toggles).
  *
  * The mode switch is a segmented `tablist`, not the shared underline `TabList`:
- * a two-state mode is a toggle, and the system reserves underline tabs for
- * in-page sections. It keeps the ARIA tabs contract — roving `tabindex`,
- * `aria-selected`, `aria-controls` back to the canvas panel, and Left/Right/Home/
- * End — so it is a real tablist to assistive tech while reading as a switch.
+ * a three-state mode switch is still one control, and the system reserves
+ * underline tabs for in-page sections. It keeps the ARIA tabs contract — roving
+ * `tabindex`, `aria-selected`, `aria-controls` back to the canvas panel, and
+ * Left/Right/Home/End — so it is a real tablist to assistive tech while reading
+ * as a switch.
  *
  * Shortcuts live in tooltips (`title`) and in `aria-keyshortcuts`; the two
  * chords are i18n strings so they can never drift from the shell's handler.
@@ -21,8 +22,17 @@ import type { KeyboardEvent, ReactNode } from 'react';
 import { IconButton } from '../../../components/ui/index.js';
 import { useLocale } from '../../../i18n/index.js';
 
-/** The two faces of the studio: the editable canvas, or the print proof. */
-export type StudioMode = 'design' | 'preview';
+/** The three faces of the studio: the editable canvas, the live output, or both. */
+export type StudioMode = 'design' | 'preview' | 'split';
+
+/** Display order of the mode switch and of the Ctrl/Cmd+Shift+P cycle. */
+export const STUDIO_MODES: readonly StudioMode[] = ['design', 'preview', 'split'];
+
+/** The mode the shortcut advances to: design → live output → split → design. */
+export function nextStudioMode(mode: StudioMode): StudioMode {
+  const index = STUDIO_MODES.indexOf(mode);
+  return STUDIO_MODES[(index + 1) % STUDIO_MODES.length];
+}
 
 export interface StudioToolbarProps {
   /** Profile identity line, e.g. name plus its physical dimensions. */
@@ -101,6 +111,7 @@ export function StudioToolbar({
   const tabs: { value: StudioMode; label: string }[] = [
     { value: 'design', label: t('studio.mode.design') },
     { value: 'preview', label: t('studio.mode.preview') },
+    { value: 'split', label: t('studio.mode.split') },
   ];
 
   /** Roving-tab keyboard: arrows flip the mode, Home/End jump to an end. */
@@ -108,8 +119,13 @@ export function StudioToolbar({
     const { key } = event;
     if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home' && key !== 'End') return;
     event.preventDefault();
+    const index = STUDIO_MODES.indexOf(mode);
+    const last = STUDIO_MODES.length - 1;
     const next: StudioMode =
-      key === 'Home' ? 'design' : key === 'End' ? 'preview' : mode === 'design' ? 'preview' : 'design';
+      key === 'Home' ? STUDIO_MODES[0]
+        : key === 'End' ? STUDIO_MODES[last]
+          : key === 'ArrowRight' ? STUDIO_MODES[(index + 1) % STUDIO_MODES.length]
+            : STUDIO_MODES[(index - 1 + STUDIO_MODES.length) % STUDIO_MODES.length];
     if (next === mode) return;
     onModeChange(next);
     const siblings = event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]');

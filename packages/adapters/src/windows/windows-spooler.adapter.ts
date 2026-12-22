@@ -2203,6 +2203,10 @@ export function applyHtmlRenderTransform(
   // safe for direct HTML commands and prevents a queued job from being
   // transformed twice.
   if (html.includes('data-printops-transform-frame')) return html;
+  // A page composed by the shared label model already carries the profile
+  // transform exactly once, about the page centre (see wrapInLabelPage).
+  // Wrapping it again here turned the design a second time.
+  if (html.includes('data-printops-label-page')) return html;
   const profile = command.metadata?.['paperProfile'];
   const profileValues = profile && typeof profile === 'object' && !Array.isArray(profile)
     ? profile as Record<string, unknown>
@@ -2257,6 +2261,9 @@ export function applyHtmlMarginCompensation(
   command: PrintCommand,
   renderOverrides: RenderTransformOverrides = resolveCommandRenderTransformOverrides(command),
 ): string {
+  // A shared label page is the whole media and its content is already pivoted
+  // about the page centre, so there is no printable-box pivot left to correct.
+  if (html.includes('data-printops-label-page')) return html;
   const profile = command.metadata?.['paperProfile'];
   const profileValues = profile && typeof profile === 'object' && !Array.isArray(profile)
     ? profile as Record<string, unknown>
@@ -2343,6 +2350,27 @@ export function applyHtmlCalibration(
     '</div></div>';
 }
 
+/**
+ * The page a document composed by the shared label renderer declares.
+ *
+ * `wrapInLabelPage` — the only place a label page is composed (the API template
+ * renderer, the web preview and the calibration sheet all go through it) — emits
+ * `<div data-printops-label-page>` sized in millimetres. That page is the media,
+ * or the turned media under the `rotate-media` output policy, so a transport
+ * must print exactly that. Re-deriving the page from the profile's rotation
+ * instead framed it with the *rotated bounding box* (75 x 100 mm for a quarter
+ * turn on a 100 x 75 mm label) while the printer's page stayed 100 x 75 mm, which
+ * clipped one edge of every turned label.
+ */
+export function readSharedLabelPageMm(html: string): { widthMm: number; heightMm: number } | undefined {
+  if (!html.includes('data-printops-label-page')) return undefined;
+  const page = /data-printops-label-page="true"[^>]*style="[^"]*?width:\s*([0-9]+(?:\.[0-9]+)?)mm;\s*height:\s*([0-9]+(?:\.[0-9]+)?)mm/i.exec(html);
+  const widthMm = Number(page?.[1]);
+  const heightMm = Number(page?.[2]);
+  if (!Number.isFinite(widthMm) || !Number.isFinite(heightMm) || widthMm <= 0 || heightMm <= 0) return undefined;
+  return { widthMm, heightMm };
+}
+
 /** Resolve actual driver page settings from the selected profile, with the
  * dimensions embedded in generated HTML as a backwards-compatible fallback. */
 export function resolveHtmlPageSettings(
@@ -2350,6 +2378,21 @@ export function resolveHtmlPageSettings(
   metadata: Record<string, unknown> = {},
   renderOverrides: RenderTransformOverrides = {},
 ): HtmlPageSettings {
+  // A shared label page is authoritative: it fills the sheet edge to edge, so
+  // the driver page is that size and there is no printable-area offset to
+  // compensate for. No rotation-derived re-derivation happens on this path.
+  const sharedPage = readSharedLabelPageMm(html);
+  if (sharedPage) {
+    return {
+      widthMm: sharedPage.widthMm,
+      heightMm: sharedPage.heightMm,
+      marginTopMm: 0,
+      marginRightMm: 0,
+      marginBottomMm: 0,
+      marginLeftMm: 0,
+      orientation: sharedPage.widthMm > sharedPage.heightMm ? 'landscape' : 'portrait',
+    };
+  }
   const widthMatch = html.match(/(?:^|[;"'])\s*width\s*:\s*([0-9]+(?:\.[0-9]+)?)mm/i);
   const heightMatch = html.match(/(?:^|[;"'])\s*height\s*:\s*([0-9]+(?:\.[0-9]+)?)mm/i);
   const widthMm = metadataNumber(metadata, 'widthMm') ?? Number(widthMatch?.[1]);

@@ -14,6 +14,7 @@ import {
   type LabelCalibrationDots,
   type LabelDesignProfile,
   type LabelGeometry,
+  type LabelOutputPolicy,
   type LabelOutputSummary,
 } from '@printerops/shared';
 import type { DynamicField, PaperForm, PaperProfile } from './types.js';
@@ -32,6 +33,7 @@ export interface PaperGeometrySource {
   flipHorizontal?: boolean;
   flipVertical?: boolean;
   layout?: PaperForm['layout'];
+  outputPolicy?: 'actual' | 'rotate-media' | 'fit' | 'crop';
 }
 
 export interface ResolvePaperGeometryOptions {
@@ -39,6 +41,8 @@ export interface ResolvePaperGeometryOptions {
   calibration?: Partial<LabelCalibrationDots> | undefined;
   /** Per-job transform preview (what a reprocessed job would print). */
   transform?: { rotation?: number; flipHorizontal?: boolean; flipVertical?: boolean } | undefined;
+  /** Explicit output policy; defaults to the profile's own, then to 'actual'. */
+  outputPolicy?: 'actual' | 'rotate-media' | 'fit' | 'crop' | undefined;
 }
 
 /**
@@ -68,6 +72,9 @@ export function resolveFormGeometry(
     flipHorizontal: options.transform?.flipHorizontal ?? Boolean(form.flipHorizontal),
     flipVertical: options.transform?.flipVertical ?? Boolean(form.flipVertical),
     ...(options.calibration ? { calibration: options.calibration } : {}),
+    // Physical dimensions are authoritative: 'actual' unless the operator chose
+    // another policy on the profile or for this preview.
+    outputPolicy: options.outputPolicy ?? form.outputPolicy ?? 'actual',
   });
 }
 
@@ -118,6 +125,7 @@ export function buildPrintPreview(
       ...(options.values ? { values: options.values } : {}),
       ...(options.calibration ? { calibration: options.calibration } : {}),
       ...(options.transform ? { transform: options.transform } : {}),
+      ...(options.outputPolicy ? { outputPolicy: options.outputPolicy } : {}),
     }),
     issues: geometry.issues,
   };

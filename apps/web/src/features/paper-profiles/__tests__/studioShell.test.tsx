@@ -179,14 +179,17 @@ afterEach(() => {
 });
 
 describe('StudioShell · mode switch', () => {
-  it('renders both modes as a labelled tablist with the active tab selected', () => {
+  it('renders all three modes as a labelled tablist with the active tab selected', () => {
     renderShell();
-    const [design, preview] = tabs();
+    const [design, preview, split] = tabs();
 
     expect(design?.textContent).toBe(t('en', 'studio.mode.design'));
     expect(preview?.textContent).toBe(t('en', 'studio.mode.preview'));
+    expect(split?.textContent).toBe(t('en', 'studio.mode.split'));
+    expect(tabs()).toHaveLength(3);
     expect(design?.getAttribute('aria-selected')).toBe('true');
     expect(preview?.getAttribute('aria-selected')).toBe('false');
+    expect(split?.getAttribute('aria-selected')).toBe('false');
     expect(container?.querySelector('[role="tablist"]')?.getAttribute('aria-label')).toBe(
       t('en', 'studio.mode.label'),
     );
@@ -205,7 +208,7 @@ describe('StudioShell · mode switch', () => {
     expect(container?.querySelector('[role="tabpanel"]')?.textContent).toBe('preview-surface');
   });
 
-  it('toggles print preview with Ctrl/Cmd+Shift+P', async () => {
+  it('cycles design → live output → split with Ctrl/Cmd+Shift+P', async () => {
     const onModeChange = vi.fn();
     renderShell({ onModeChange });
 
@@ -213,8 +216,11 @@ describe('StudioShell · mode switch', () => {
     expect(onModeChange).toHaveBeenLastCalledWith('preview');
 
     await pressKey({ key: 'P', metaKey: true, shiftKey: true });
+    expect(onModeChange).toHaveBeenLastCalledWith('split');
+
+    await pressKey({ key: 'P', ctrlKey: true, shiftKey: true });
     expect(onModeChange).toHaveBeenLastCalledWith('design');
-    expect(onModeChange).toHaveBeenCalledTimes(2);
+    expect(onModeChange).toHaveBeenCalledTimes(3);
   });
 
   it('wires the preview tab to the canvas panel and advertises the shortcut', () => {
@@ -500,6 +506,7 @@ describe('StudioShell · Thai locale', () => {
 
     expect(tabs()[0]?.textContent).toBe(t('th', 'studio.mode.design'));
     expect(tabs()[1]?.textContent).toBe(t('th', 'studio.mode.preview'));
+    expect(tabs()[2]?.textContent).toBe(t('th', 'studio.mode.split'));
     expect(buttonByLabel(t('th', 'studio.rail.toggle'))).toBeTruthy();
     expect(buttonByLabel(t('th', 'studio.inspector.toggle'))).toBeTruthy();
     expect(container?.textContent).toContain(t('th', 'studio.rail.insert'));

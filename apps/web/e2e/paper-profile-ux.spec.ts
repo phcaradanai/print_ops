@@ -409,11 +409,17 @@ test.describe('paper profile controls', () => {
     const sizeInput = props.locator('input[type="number"]').nth(2);
     const before = Number(await sizeInput.inputValue());
     const grip = firstField.locator('.pp-resize-handle');
+    // The Studio canvas is its own scroll port, so bring the grip fully into
+    // the visible area before taking the coordinates the drag will use.
+    await grip.scrollIntoViewIfNeeded();
+    await expect(grip).toBeVisible();
     const gripBox = await grip.boundingBox();
     expect(gripBox).not.toBeNull();
-    await page.mouse.move(gripBox!.x + 5, gripBox!.y + 5);
+    const gripX = gripBox!.x + gripBox!.width / 2;
+    const gripY = gripBox!.y + gripBox!.height / 2;
+    await page.mouse.move(gripX, gripY);
     await page.mouse.down();
-    await page.mouse.move(gripBox!.x + 5, gripBox!.y + 45, { steps: 5 });
+    await page.mouse.move(gripX, gripY + 40, { steps: 5 });
     await page.mouse.up();
     await expect.poll(async () => Number(await sizeInput.inputValue())).toBeGreaterThan(before);
     await page.screenshot({ path: (process.env.PP_SCREENSHOT ?? 'test-results/pp-properties.png').replace('.png', '-resized.png') });

@@ -80,12 +80,6 @@
   background: var(--neutral-paper);
 }
 
-.paper-profiles-page .pp-main-layout {
-  grid-template-columns: minmax(34rem, 1.75fr) minmax(21rem, 0.65fr) !important;
-  gap: var(--spacing-lg) !important;
-  height: clamp(600px, calc(100dvh - 185px), 860px) !important;
-}
-
 .paper-profiles-page .pp-preview-panel,
 .paper-profiles-page .pp-form-panel {
   border: 1px solid var(--neutral-border);
@@ -201,13 +195,6 @@
   background: var(--neutral-paper);
 }
 
-.paper-profiles-page .pp-canvas-toolbar .pp-icon-btn.is-active {
-  border-color: var(--primary-strong);
-  background: #eaf2ff;
-  color: var(--primary-strong);
-  box-shadow: inset 0 0 0 1px rgba(37, 99, 235, 0.22);
-}
-
 .paper-profiles-page .pp-canvas-fit {
   min-height: 34px;
   margin-left: auto;
@@ -276,14 +263,6 @@
   color: var(--neutral-text);
   font-size: var(--font-label-size);
   line-height: 1.35;
-}
-
-.paper-profiles-page .pp-selection-status {
-  flex: 0 0 auto;
-  min-height: 3rem;
-  padding: var(--spacing-sm) var(--spacing-lg);
-  border-top: 1px solid var(--neutral-border);
-  background: var(--neutral-paper);
 }
 
 .paper-profiles-page .pp-form-panel {
@@ -378,23 +357,6 @@
   margin-top: var(--spacing-md);
 }
 
-.paper-profiles-page .pp-section__toggle {
-  min-height: 3rem;
-  padding: var(--spacing-sm) var(--spacing-md);
-  background: linear-gradient(180deg, var(--neutral-surface) 0%, var(--neutral-paper) 100%);
-  color: var(--neutral-deep);
-  font-weight: 700;
-}
-
-.paper-profiles-page .pp-section__toggle:hover {
-  background: #f5f9ff !important;
-}
-
-.paper-profiles-page .pp-section__body {
-  padding: var(--spacing-md);
-  border-top: 1px solid var(--neutral-border);
-}
-
 .paper-profiles-page .pp-field-row {
   border-radius: var(--rounded-md);
   background: var(--neutral-surface);
@@ -453,22 +415,12 @@
 }
 
 @media (max-width: 1280px) {
-  .paper-profiles-page .pp-main-layout {
-    grid-template-columns: minmax(30rem, 1.55fr) minmax(20rem, 0.75fr) !important;
-  }
-
   .paper-profiles-page .pp-preview-quick-info {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 1180px) {
-  .paper-profiles-page .pp-main-layout {
-    display: flex !important;
-    height: auto !important;
-    flex-direction: column;
-  }
-
   .paper-profiles-page .pp-preview-panel {
     order: 0 !important;
     height: clamp(500px, 64dvh, 720px) !important;
@@ -515,10 +467,6 @@
 }
 
 @media (max-width: 640px) {
-  .paper-profiles-page .pp-main-layout {
-    gap: var(--spacing-md) !important;
-  }
-
   .paper-profiles-page .pp-preview-panel {
     height: max(450px, 62dvh) !important;
     min-height: 450px !important;
@@ -679,13 +627,11 @@
   min-height: 20rem;
 }
 
-
 /* The editor page scrolls as one document; a sticky header then covers whatever
    Playwright (or an operator) scrolls into view inside the Studio inspector. */
 .paper-profiles-page .ops-page__header {
   position: static;
 }
-
 
 /* The Studio editor is a fixed-height workspace; the sticky editor header made the
    inspector's top row sit underneath it after a scroll, so the header keeps its
@@ -695,3 +641,34 @@
   top: auto;
 }
 
+/* The preset menu used to open at a hard-coded `top: 4rem` while the command bar
+   lived in the form panel. In the Studio the command bar sits at the top of the
+   inspector, so that fixed viewport position put the menu back over the editor
+   header: at 1024x768 the header's own toolbar covered the menu, and at
+   1100x720 the menu covered the heading an outside click has to reach. Anchor
+   the menu to its trigger instead — it escapes the inspector's scroll clipping
+   (fixed stays fixed) while tracking the button it belongs to. */
+@media (min-width: 901px) {
+  .paper-profiles-page .pp-presets {
+    anchor-name: --pp-presets-trigger;
+  }
+
+  /* Below the trigger by default; flip above it when the inspector sits low
+     enough that a 200px menu would leave the viewport (1024x768). */
+  @position-try --pp-presets-above {
+    top: auto;
+    bottom: anchor(top);
+    margin-top: 0;
+    margin-bottom: 0.35rem;
+  }
+
+  .paper-profiles-page .pp-presets-menu {
+    position: fixed;
+    position-anchor: --pp-presets-trigger;
+    top: anchor(bottom);
+    right: anchor(right);
+    left: auto;
+    margin-top: 0.35rem;
+    position-try-fallbacks: --pp-presets-above;
+  }
+}

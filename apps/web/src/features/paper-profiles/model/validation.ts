@@ -12,6 +12,7 @@ import {
   isStaticFieldType,
   staticBoxMm,
 } from '@printerops/shared';
+import { PAPER_OUTPUT_POLICIES } from '@printerops/domain';
 import type { DynamicField, PaperForm, ValidationIssue } from './types.js';
 import { DEFAULT_BARCODE_HEIGHT_MM, DEFAULT_BARCODE_WIDTH_MM, DEFAULT_QR_SIZE_MM } from './defaults.js';
 import { getDesignPaperGeometry } from './geometry.js';
@@ -28,7 +29,20 @@ type PaperFormForValidation = Pick<
   | 'marginBottomMm'
   | 'marginLeftMm'
   | 'layout'
-> & Partial<Pick<PaperForm, 'rotation' | 'flipHorizontal' | 'flipVertical'>>;
+> & Partial<Pick<PaperForm, 'rotation' | 'flipHorizontal' | 'flipVertical' | 'outputPolicy'>>;
+
+/**
+ * The output policy is one of four stored values. A form can only carry one of
+ * them (the type says so), but a restored version, an imported file or a stale
+ * draft is just data — so the editor refuses anything else instead of saving a
+ * policy no transport can print.
+ */
+function validateOutputPolicy(form: PaperFormForValidation): ValidationIssue[] {
+  const policy = form.outputPolicy;
+  if (policy === undefined) return [];
+  if ((PAPER_OUTPUT_POLICIES as readonly string[]).includes(policy)) return [];
+  return [{ field: 'outputPolicy', messageKey: 'validation.outputPolicy' }];
+}
 
 function validateLayout(form: PaperFormForValidation): ValidationIssue[] {
   const layout = form.layout;
@@ -65,6 +79,7 @@ export function validatePaperForm(form: PaperFormForValidation): ValidationIssue
     issues.push({ field: 'flipVertical', messageKey: 'validation.boolean' });
   }
   if (form.gapMm !== undefined && (!Number.isFinite(form.gapMm) || form.gapMm < 0)) issues.push({ field: 'gapMm', messageKey: 'validation.gapNonNegative' });
+  issues.push(...validateOutputPolicy(form));
   if (form.marginTopMm < 0) issues.push({ field: 'marginTopMm', messageKey: 'validation.marginsNonNegative' });
   if (form.marginRightMm < 0) issues.push({ field: 'marginRightMm', messageKey: 'validation.marginsNonNegative' });
   if (form.marginBottomMm < 0) issues.push({ field: 'marginBottomMm', messageKey: 'validation.marginsNonNegative' });
@@ -288,6 +303,7 @@ export function validateImportDraft(draft: ImportDraftForValidation): Validation
     issues.push({ field: 'heightMm', messageKey: 'validation.dimensionsPositive' });
   }
   if (draft.gapMm !== undefined && (!Number.isFinite(draft.gapMm) || draft.gapMm < 0)) issues.push({ field: 'gapMm', messageKey: 'validation.gapNonNegative' });
+  issues.push(...validateOutputPolicy(draft));
   if (!Number.isFinite(draft.dpi) || draft.dpi <= 0) {
     issues.push({ field: 'dpi', messageKey: 'validation.dpiPositive' });
   }

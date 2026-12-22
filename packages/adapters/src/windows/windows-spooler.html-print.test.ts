@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { PrintCommand } from '@printerops/domain';
-import { applyHtmlRenderTransform, buildHtmlPrintScript, resolveHtmlPageSettings } from './windows-spooler.adapter.js';
+import { renderLabelPageHtml } from '@printerops/shared';
+import {
+  applyHtmlRenderTransform,
+  buildHtmlPrintScript,
+  readSharedLabelPageMm,
+  resolveHtmlPageSettings,
+} from './windows-spooler.adapter.js';
 
 describe('buildHtmlPrintScript', () => {
   it('uses WebView2 PrintAsync helper and observes a correlated Windows job when available', () => {
@@ -210,5 +216,85 @@ describe('applyHtmlRenderTransform', () => {
 
     expect(output).toContain('width:50mm;height:100mm;overflow:hidden');
     expect(output).toContain('left:-25mm;top:25mm;width:100mm;height:50mm');
+  });
+});
+
+describe('a page composed by the shared label renderer', () => {
+  // A quarter turn on 100 x 75 mm: the shared model keeps the *page* at the media
+  // size and turns the content inside it. The old transport code re-derived the
+  // page from `rotation` instead, which produced the 75 x 100 rotated bounding box
+  // and clipped one edge of the label.
+  const profile = {
+    code: 'LABEL_100X75',
+    name: 'Label 100x75',
+    widthMm: 100,
+    heightMm: 75,
+    dpi: 203,
+    orientation: 'landscape' as const,
+    marginTopMm: 2,
+    marginRightMm: 2,
+    marginBottomMm: 2,
+    marginLeftMm: 2,
+    rotation: 90,
+    outputPolicy: 'actual' as const,
+  };
+  const metadata = {
+    paperProfile: {
+      widthMm: 100,
+      heightMm: 75,
+      orientation: 'landscape',
+      rotation: 90,
+      outputPolicy: 'actual',
+    },
+  };
+  const command = (overrides: Partial<PrintCommand> = {}): PrintCommand => ({
+    jobId: 'job-page',
+    printerId: 'printer-page',
+    traceId: 'trace-page',
+    mimeType: 'text/html',
+    copies: 1,
+    duplex: false,
+    colorMode: 'auto',
+    metadata,
+    ...overrides,
+  });
+
+  it('keeps the page the renderer composed instead of re-deriving the rotated box', () => {
+    const html = renderLabelPageHtml(profile);
+    // The page is the media, and the turn lives inside it.
+    expect(html).toContain('width:100mm;height:75mm');
+    expect(html).toContain('transform:rotate(90deg)');
+    expect(readSharedLabelPageMm(html)).toEqual({ widthMm: 100, heightMm: 75 });
+    // The driver prints exactly that page, with no printable-area inset left to
+    // compensate for: the renderer already fills the sheet.
+    expect(resolveHtmlPageSettings(html, metadata)).toEqual({
+      widthMm: 100,
+      heightMm: 75,
+      marginTopMm: 0,
+      marginRightMm: 0,
+      marginBottomMm: 0,
+      marginLeftMm: 0,
+      orientation: 'landscape',
+    });
+  });
+
+  it('is not transformed a second time by the transport', () => {
+    const html = renderLabelPageHtml(profile);
+    const output = applyHtmlRenderTransform(
+      html,
+      { widthMm: 100, heightMm: 75, marginTopMm: 0, marginRightMm: 0, marginBottomMm: 0, marginLeftMm: 0, orientation: 'landscape' },
+      command(),
+    );
+    expect(output).toBe(html);
+    expect(output).not.toContain('data-printops-transform-frame');
+  });
+
+  it('prints rotate-media on the turned page the renderer declares', () => {
+    const turned = renderLabelPageHtml({ ...profile, outputPolicy: 'rotate-media' });
+    expect(turned).toContain('width:75mm;height:100mm');
+    expect(readSharedLabelPageMm(turned)).toEqual({ widthMm: 75, heightMm: 100 });
+    expect(resolveHtmlPageSettings(turned, {
+      paperProfile: { ...metadata.paperProfile, outputPolicy: 'rotate-media' },
+    })).toMatchObject({ widthMm: 75, heightMm: 100, orientation: 'portrait' });
   });
 });

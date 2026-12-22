@@ -64,16 +64,38 @@ describe('label geometry: the page is the media', () => {
   it('fits a quarter turn into the sheet instead of clipping it', () => {
     const turned = resolveLabelGeometry(reportedProfile({ rotation: 90 }));
     expect(turned.transformedBox).toEqual({ widthMm: 75, heightMm: 100 });
-    expect(turned.fitScale).toBeCloseTo(0.75, 10); // 75/100 and 75/100: width 100 -> 75
-    expect(turned.issues.map((issue) => issue.code)).toContain('ROTATION_FIT_SCALED');
-    // Every corner of the turned page still lands inside the sheet.
+    // Physical dimensions are authoritative: the default policy never scales.
+    expect(turned.fitScale).toBe(1);
+    expect(turned.output).toMatchObject({ widthMm: 100, heightMm: 75, widthDots: 799, heightDots: 599 });
+    expect(turned.issues.map((issue) => issue.code)).toContain('OUTPUT_OVERFLOW');
+    expect(turned.overflow.topMm + turned.overflow.bottomMm).toBeCloseTo(25, 6);
+  });
+
+  it('rotates the media as an explicit policy, keeping 100% and swapping the page', () => {
+    const turned = resolveLabelGeometry(reportedProfile({ rotation: 90, outputPolicy: 'rotate-media' }));
+    expect(turned.output).toMatchObject({ widthMm: 75, heightMm: 100, widthDots: 599, heightDots: 799 });
+    expect(turned.fitScale).toBe(1);
+    expect(turned.issues.map((issue) => issue.code)).not.toContain('OUTPUT_OVERFLOW');
     for (const [x, y] of [[0, 0], [100, 0], [100, 75], [0, 75]]) {
       const point = designToOutputPoint(turned, x!, y!);
       expect(point.xMm).toBeGreaterThanOrEqual(-1e-6);
-      expect(point.xMm).toBeLessThanOrEqual(100 + 1e-6);
+      expect(point.xMm).toBeLessThanOrEqual(75 + 1e-6);
       expect(point.yMm).toBeGreaterThanOrEqual(-1e-6);
-      expect(point.yMm).toBeLessThanOrEqual(75 + 1e-6);
+      expect(point.yMm).toBeLessThanOrEqual(100 + 1e-6);
     }
+  });
+
+  it('scales only when fit is explicitly chosen', () => {
+    const fitted = resolveLabelGeometry(reportedProfile({ rotation: 90, outputPolicy: 'fit' }));
+    expect(fitted.fitScale).toBeCloseTo(0.75, 10);
+    expect(fitted.issues.map((issue) => issue.code)).toContain('OUTPUT_FIT_SCALED');
+    expect(fitted.output.widthDots).toBe(799);
+  });
+
+  it('crops only when crop is explicitly chosen', () => {
+    const cropped = resolveLabelGeometry(reportedProfile({ rotation: 90, outputPolicy: 'crop' }));
+    expect(cropped.fitScale).toBe(1);
+    expect(cropped.issues.map((issue) => issue.code)).toContain('OUTPUT_CROP');
   });
 
   it('does not scale a half turn or a mirror of a non-square sheet', () => {
@@ -85,7 +107,7 @@ describe('label geometry: the page is the media', () => {
     ]) {
       const geometry = resolveLabelGeometry(reportedProfile(transform));
       expect(geometry.fitScale).toBe(1);
-      expect(geometry.issues.filter((issue) => issue.code === 'ROTATION_FIT_SCALED')).toHaveLength(0);
+      expect(geometry.issues.filter((issue) => issue.code === 'OUTPUT_OVERFLOW')).toHaveLength(0);
     }
   });
 
@@ -146,8 +168,11 @@ describe('label geometry: the page is the media', () => {
   it('describes the effective resolution after fitting', () => {
     const summary = summarizeLabelOutput(resolveLabelGeometry(reportedProfile({ rotation: 90 })));
     expect(summary.widthDots).toBe(799);
-    expect(summary.fitScale).toBeCloseTo(0.75, 10);
-    expect(summary.effectiveDpiX).toBeCloseTo(152.25, 6);
+    expect(summary.fitScale).toBe(1);
+    expect(summary.effectiveDpiX).toBe(203);
+    const fitted = summarizeLabelOutput(resolveLabelGeometry(reportedProfile({ rotation: 90, outputPolicy: 'fit' })));
+    expect(fitted.fitScale).toBeCloseTo(0.75, 10);
+    expect(fitted.effectiveDpiX).toBeCloseTo(152.25, 6);
     expect(summary.matrix.a).toBeCloseTo(0, 6);
   });
 
@@ -207,7 +232,7 @@ describe('label page html: one composer for every transport', () => {
     // Page stays the media; the transform lives on the single layer.
     expect(turned).toContain('width:100mm;height:75mm');
     expect(turned).toContain('data-printops-label-layer="true"');
-    expect(turned).toContain('transform:rotate(90deg) scaleX(0.75) scaleY(0.75)');
+    expect(turned).toContain('transform:rotate(90deg)');
     // Field coordinates are untouched by the turn.
     expect(turned).toContain('left:2mm;top:2mm');
   });

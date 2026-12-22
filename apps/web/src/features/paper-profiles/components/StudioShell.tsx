@@ -18,7 +18,8 @@
  * the preference). Nothing here can scroll the page sideways: every container is
  * `min-width: 0` and wraps long bilingual strings.
  *
- * Keyboard: Ctrl/Cmd+Shift+P flips design ⇄ print preview; Ctrl/Cmd+` flips the
+ * Keyboard: Ctrl/Cmd+Shift+P cycles Design → Live Output → Split View;
+ * Ctrl/Cmd+` flips the
  * rail. Both are advertised in the matching control's tooltip and the chords
  * themselves are i18n strings, so the copy cannot drift from the handler.
  */
@@ -26,7 +27,7 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { useLocale } from '../../../i18n/index.js';
 import { StudioStatusBar, type StudioStatus } from './StudioStatusBar.js';
-import { StudioToolbar, type StudioMode } from './StudioToolbar.js';
+import { StudioToolbar, nextStudioMode, type StudioMode } from './StudioToolbar.js';
 import './studio.css';
 
 export type { StudioMode, StudioStatus };
@@ -36,7 +37,7 @@ export interface StudioShellProps {
   title: ReactNode;
   /** Left rail: layer list. */
   layers: ReactNode;
-  /** Centre: the editable canvas (design) or the preview surface. */
+  /** Centre: the active view — design canvas, live output, or both in split. */
   canvas: ReactNode;
   /** Right: the contextual properties inspector for the current selection. */
   inspector: ReactNode;
@@ -95,6 +96,7 @@ export function StudioShell({
   const canvasPanelId = `${baseId}-canvas`;
   const designTabId = `${baseId}-design`;
   const previewTabId = `${baseId}-preview`;
+  const splitTabId = `${baseId}-split`;
 
   // Uncontrolled fallbacks. When the host supplies a prop it wins; when it does
   // not, the shell still toggles and still reads correctly at narrow widths.
@@ -150,7 +152,7 @@ export function StudioShell({
       const key = event.key.toLowerCase();
       if (key === 'p' && event.shiftKey) {
         event.preventDefault();
-        onModeChange(mode === 'design' ? 'preview' : 'design');
+        onModeChange(nextStudioMode(mode));
         return;
       }
       if (!event.shiftKey && (event.key === '`' || event.code === 'Backquote')) {
@@ -162,7 +164,7 @@ export function StudioShell({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mode, onModeChange, toggleRail]);
 
-  const activeTabId = mode === 'design' ? designTabId : previewTabId;
+  const activeTabId = mode === 'design' ? designTabId : mode === 'preview' ? previewTabId : splitTabId;
 
   return (
     <section

@@ -39,6 +39,24 @@ export const MM_PER_INCH = 25.4;
 
 export type QuarterTurn = 0 | 90 | 180 | 270;
 
+/**
+ * What happens when the transformed page does not fit the media.
+ *
+ * - `actual` (default): print at 100%. Element sizes never change; anything that
+ *   leaves the sheet is reported so the operator can decide.
+ * - `rotate-media`: turn the document and swap the output page dimensions, which
+ *   prints at 100% when the printer can be fed that way.
+ * - `fit`: uniformly scale down (never up) so everything fits. Explicit opt-in.
+ * - `crop`: keep 100% and clip to the sheet, with the clipped area reported.
+ */
+export type LabelOutputPolicy = 'actual' | 'rotate-media' | 'fit' | 'crop';
+
+export const DEFAULT_LABEL_OUTPUT_POLICY: LabelOutputPolicy = 'actual';
+
+export function toLabelOutputPolicy(value: unknown): LabelOutputPolicy {
+  return value === 'rotate-media' || value === 'fit' || value === 'crop' ? value : DEFAULT_LABEL_OUTPUT_POLICY;
+}
+
 /** Integer dots for a physical length; the single rounding rule in the app. */
 export function mmToDots(millimeters: number, dpi: number): number {
   if (!Number.isFinite(millimeters) || !Number.isFinite(dpi) || dpi <= 0) return 0;
@@ -98,6 +116,8 @@ export interface LabelGeometryInput {
   flipHorizontal?: boolean;
   flipVertical?: boolean;
   calibration?: Partial<LabelCalibrationDots> | undefined;
+  /** How an over-sized transform is resolved. Defaults to `actual` (100%). */
+  outputPolicy?: LabelOutputPolicy | undefined;
 }
 
 /** An axis-aligned rectangle in millimetres, top-left origin. */
@@ -144,6 +164,12 @@ export interface LabelMatrix {
 export type LabelGeometryIssueCode =
   /** The profile has no positive media size. */
   | 'MEDIA_INVALID'
+  /** The transformed page leaves the sheet and printing at 100% would clip it. */
+  | 'OUTPUT_OVERFLOW'
+  /** The operator chose to fit and the output is therefore scaled down. */
+  | 'OUTPUT_FIT_SCALED'
+  /** The operator chose to crop and part of the label is cut off. */
+  | 'OUTPUT_CROP'
   /** A margin is negative or the margins leave no printable area. */
   | 'PRINTABLE_EMPTY'
   /** The cell layout does not fit the printable area. */
@@ -174,8 +200,16 @@ export interface LabelGeometry {
   swapOrientation: boolean;
   /** Printable height in the stored (pre-orientation) space, for the mapping. */
   sourcePrintableHeightMm: number;
-  /** Media as fed: the print page, in millimetres and whole printer dots. */
+  /** Media as fed: the physical sheet, in millimetres and whole printer dots. */
   media: LabelRectMm & { widthDots: number; heightDots: number };
+  /**
+   * The page the renderer and the printer receive. Equals the media for every
+   * policy except `rotate-media`, where a quarter turn swaps it.
+   */
+  page: LabelRectMm & { widthDots: number; heightDots: number };
+  outputPolicy: LabelOutputPolicy;
+  /** How far the transformed page leaves the print page, per side. */
+  overflow: { leftMm: number; rightMm: number; topMm: number; bottomMm: number };
   /** Margins after orientation, in millimetres. */
   margins: LabelMarginsMm;
   /** Media minus margins: the origin of field coordinates. */
@@ -185,11 +219,11 @@ export interface LabelGeometry {
   layout: LabelCellLayout;
   cells: LabelCell[];
   transform: LabelTransform;
-  /** Bounding box of the transformed page, before fitting. */
+  /** Bounding box of the transformed page, before any policy is applied. */
   transformedBox: { widthMm: number; heightMm: number };
   /**
-   * Uniform scale applied so the transformed page fits the media. Exactly 1
-   * except for a quarter turn on a non-square sheet.
+   * Uniform scale the output is printed at. Exactly 1 for every policy except
+   * `fit`, where it is the explicit choice to shrink.
    */
   fitScale: number;
   calibration: LabelCalibrationDots;
@@ -305,8 +339,14 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
     widthMm: clean(quarterTurn ? mediaHeightMm : mediaWidthMm),
     heightMm: clean(quarterTurn ? mediaWidthMm : mediaHeightMm),
   };
-  const fitScale = transformedBox.widthMm > 0 && transformedBox.heightMm > 0
-    ? clean(Math.min(1, mediaWidthMm / transformedBox.widthMm, mediaHeightMm / transformedBox.heightMm))
+  const outputPolicy = toLabelOutputPolicy(input.outputPolicy);
+  const rotatesMedia = outputPolicy === 'rotate-media';
+  // The print page is the sheet, except under `rotate-media` where the document
+  // is turned and the page takes the turned dimensions.
+  const pageWidthMm = rotatesMedia ? transformedBox.widthMm : mediaWidthMm;
+  const pageHeightMm = rotatesMedia ? transformedBox.heightMm : mediaHeightMm;
+  const fitScale = outputPolicy === 'fit' && transformedBox.widthMm > 0 && transformedBox.heightMm > 0
+    ? clean(Math.min(1, pageWidthMm / transformedBox.widthMm, pageHeightMm / transformedBox.heightMm))
     : 1;
 
   const calibration: LabelCalibrationDots = {
@@ -314,9 +354,23 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
     yOffsetDots: Math.round(finiteOr(input.calibration?.yOffsetDots ?? 0, 0)),
   };
 
-  const matrix = designToOutputMatrix(mediaWidthMm, mediaHeightMm, transform, fitScale, calibration, dpi);
+  const matrix = designToOutputMatrix(
+    mediaWidthMm, mediaHeightMm, pageWidthMm, pageHeightMm, transform, fitScale, calibration, dpi,
+  );
+  // The fit check is about the page transform, not the printer correction that
+  // is applied after it: a calibration offset deliberately moves the sheet, so
+  // counting it here would report a 2 mm offset as "the label does not fit at
+  // 100%" and tell an operator to change the profile when only the printer's
+  // offsets are involved. `matrix` (with calibration) stays the printed truth.
+  const overflow = overflowOfPageCorners(
+    designToOutputMatrix(
+      mediaWidthMm, mediaHeightMm, pageWidthMm, pageHeightMm, transform, fitScale,
+      { xOffsetDots: 0, yOffsetDots: 0 }, dpi,
+    ),
+    mediaWidthMm, mediaHeightMm, pageWidthMm, pageHeightMm,
+  );
 
-  const outputDots = { widthDots: mmToDots(mediaWidthMm, dpi), heightDots: mmToDots(mediaHeightMm, dpi) };
+  const outputDots = { widthDots: mmToDots(pageWidthMm, dpi), heightDots: mmToDots(pageHeightMm, dpi) };
   const printableCorner = applyMatrix(matrix, margins.leftMm, margins.topMm);
   const printableCornerEnd = applyMatrix(
     matrix,
@@ -359,20 +413,47 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
       detail: { columns: layout.columns, cellWidthMm: clean(layout.cellWidthMm), printableWidthMm: clean(printableWidthMm) },
     });
   }
-  if (fitScale < 1) {
+  const overflowed = overflow.leftMm > EPSILON_MM || overflow.rightMm > EPSILON_MM
+    || overflow.topMm > EPSILON_MM || overflow.bottomMm > EPSILON_MM;
+  if (overflowed && outputPolicy !== 'rotate-media') {
+    const overflows = [
+      overflow.leftMm > EPSILON_MM ? `${clean(overflow.leftMm)} mm left` : undefined,
+      overflow.rightMm > EPSILON_MM ? `${clean(overflow.rightMm)} mm right` : undefined,
+      overflow.topMm > EPSILON_MM ? `${clean(overflow.topMm)} mm top` : undefined,
+      overflow.bottomMm > EPSILON_MM ? `${clean(overflow.bottomMm)} mm bottom` : undefined,
+    ].filter(Boolean).join(', ');
     issues.push({
-      code: 'ROTATION_FIT_SCALED',
-      messageKey: 'geometry.issue.rotationFitScaled',
-      message: `A ${transform.rotation}° turn makes the page ${clean(transformedBox.widthMm)} × `
-        + `${clean(transformedBox.heightMm)} mm, which does not fit a ${clean(mediaWidthMm)} × `
-        + `${clean(mediaHeightMm)} mm label, so the label prints at ${Math.round(fitScale * 100)}% to keep `
-        + 'every element. Swap the paper width and height to print it at full size.',
-      hintKey: 'geometry.fix.swapOrientation',
+      code: outputPolicy === 'crop' ? 'OUTPUT_CROP' : 'OUTPUT_OVERFLOW',
+      messageKey: outputPolicy === 'crop' ? 'geometry.issue.outputCrop' : 'geometry.issue.outputOverflow',
+      message: `A ${transform.rotation}° turn makes the label ${clean(transformedBox.widthMm)} × `
+        + `${clean(transformedBox.heightMm)} mm, which does not fit the ${clean(pageWidthMm)} × `
+        + `${clean(pageHeightMm)} mm page at 100% (${overflows}). `
+        + (outputPolicy === 'crop'
+          ? 'The cropped area will not print.'
+          : 'Switch to Rotate media to print it at full size, or choose Fit explicitly.'),
+      hintKey: outputPolicy === 'crop' ? 'geometry.fix.rotateMedia' : 'geometry.fix.rotateMedia',
+      detail: {
+        rotation: transform.rotation,
+        widthMm: clean(pageWidthMm),
+        heightMm: clean(pageHeightMm),
+        transformedWidthMm: clean(transformedBox.widthMm),
+        transformedHeightMm: clean(transformedBox.heightMm),
+      },
+    });
+  }
+  if (outputPolicy === 'fit' && fitScale < 1) {
+    issues.push({
+      code: 'OUTPUT_FIT_SCALED',
+      messageKey: 'geometry.issue.outputFitScaled',
+      message: `The label prints at ${Math.round(fitScale * 100)}% because the ${transform.rotation}° turn `
+        + `needs ${clean(transformedBox.widthMm)} × ${clean(transformedBox.heightMm)} mm on a `
+        + `${clean(pageWidthMm)} × ${clean(pageHeightMm)} mm page. Element sizes change at this scale.`,
+      hintKey: 'geometry.fix.rotateMedia',
       detail: {
         rotation: transform.rotation,
         scalePercent: Math.round(fitScale * 100),
-        widthMm: clean(mediaWidthMm),
-        heightMm: clean(mediaHeightMm),
+        widthMm: clean(pageWidthMm),
+        heightMm: clean(pageHeightMm),
       },
     });
   }
@@ -381,6 +462,16 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
     dpi,
     orientation,
     swapOrientation: swapped,
+    outputPolicy,
+    overflow,
+    page: {
+      xMm: 0,
+      yMm: 0,
+      widthMm: clean(pageWidthMm),
+      heightMm: clean(pageHeightMm),
+      widthDots: outputDots.widthDots,
+      heightDots: outputDots.heightDots,
+    },
     sourcePrintableHeightMm: clean(Math.max(0, heightMm - marginsRaw.bottomMm - marginsRaw.topMm)),
     media: {
       xMm: 0,
@@ -407,7 +498,7 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
     fitScale,
     calibration,
     matrix,
-    output: { widthMm: clean(mediaWidthMm), heightMm: clean(mediaHeightMm), ...outputDots },
+    output: { widthMm: clean(pageWidthMm), heightMm: clean(pageHeightMm), ...outputDots },
     outputPrintable,
     issues,
   };
@@ -423,6 +514,8 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
 function designToOutputMatrix(
   mediaWidthMm: number,
   mediaHeightMm: number,
+  pageWidthMm: number,
+  pageHeightMm: number,
   transform: LabelTransform,
   fitScale: number,
   calibration: LabelCalibrationDots,
@@ -430,6 +523,10 @@ function designToOutputMatrix(
 ): LabelMatrix {
   const cx = mediaWidthMm / 2;
   const cy = mediaHeightMm / 2;
+  // The turned page is re-centred on its own page, which is what lets a quarter
+  // turn print at 100% under `rotate-media`.
+  const targetX = pageWidthMm / 2;
+  const targetY = pageHeightMm / 2;
   const radians = (transform.rotation * Math.PI) / 180;
   const cos = clean(Math.cos(radians));
   const sin = clean(Math.sin(radians));
@@ -443,8 +540,8 @@ function designToOutputMatrix(
   const d = cos * sy;
   // The transformed page is already centred by the rotation; `fitScale` shrinks
   // it about that same centre, so no extra translation is needed.
-  const e = cx - (a * cx + c * cy) + dotsToMm(calibration.xOffsetDots, dpi);
-  const f = cy - (b * cx + d * cy) + dotsToMm(calibration.yOffsetDots, dpi);
+  const e = targetX - (a * cx + c * cy) + dotsToMm(calibration.xOffsetDots, dpi);
+  const f = targetY - (b * cx + d * cy) + dotsToMm(calibration.yOffsetDots, dpi);
   return { a: clean(a), b: clean(b), c: clean(c), d: clean(d), e: clean(e), f: clean(f) };
 }
 
@@ -578,7 +675,7 @@ export function wrapInLabelPage(
   geometry: LabelGeometry,
   options: { className?: string; fontFamilyCss?: string; dataAttributes?: Record<string, string> } = {},
 ): string {
-  const { widthMm, heightMm } = geometry.media;
+  const { widthMm, heightMm } = geometry.page;
   const transform = labelTransformCss(geometry);
   const layerTransform = transform === 'none'
     ? ''
@@ -624,5 +721,36 @@ export function printableToDesignPoint(
   return {
     xMm: clean(geometry.sourcePrintableHeightMm - yMm),
     yMm: clean(xMm),
+  };
+}
+
+/**
+ * How far the transformed sheet leaves the print page, per side.
+ *
+ * Every corner is mapped through the matrix; the extremes past each page edge
+ * are the overflow. Positive numbers mean content is outside the page.
+ */
+function overflowOfPageCorners(
+  matrix: LabelMatrix,
+  mediaWidthMm: number,
+  mediaHeightMm: number,
+  pageWidthMm: number,
+  pageHeightMm: number,
+): { leftMm: number; rightMm: number; topMm: number; bottomMm: number } {
+  const corners = [
+    applyMatrix(matrix, 0, 0),
+    applyMatrix(matrix, mediaWidthMm, 0),
+    applyMatrix(matrix, 0, mediaHeightMm),
+    applyMatrix(matrix, mediaWidthMm, mediaHeightMm),
+  ];
+  const minX = Math.min(...corners.map((point) => point.xMm));
+  const maxX = Math.max(...corners.map((point) => point.xMm));
+  const minY = Math.min(...corners.map((point) => point.yMm));
+  const maxY = Math.max(...corners.map((point) => point.yMm));
+  return {
+    leftMm: clean(Math.max(0, -minX)),
+    rightMm: clean(Math.max(0, maxX - pageWidthMm)),
+    topMm: clean(Math.max(0, -minY)),
+    bottomMm: clean(Math.max(0, maxY - pageHeightMm)),
   };
 }

@@ -149,3 +149,23 @@ describe('save validation state', () => {
     expect(validation.firstTarget).toEqual({ kind: 'formField', field: 'widthMm' });
   });
 });
+
+describe('output policy', () => {
+  it('accepts the four stored policies and the omitted default', () => {
+    for (const outputPolicy of ['actual', 'rotate-media', 'fit', 'crop'] as const) {
+      expect(collectPaperProfileSaveIssues({ ...form, outputPolicy }, [])).toEqual([]);
+    }
+    expect(collectPaperProfileSaveIssues({ ...form, outputPolicy: undefined }, [])).toEqual([]);
+  });
+
+  it('rejects a policy no transport can interpret', () => {
+    // A restored version, an imported file or a stale draft is just data, so the
+    // editor has to refuse a value outside the four — not save it and print
+    // something the operator never chose.
+    const issues = collectPaperProfileSaveIssues(
+      { ...form, outputPolicy: 'stretch-to-fit' as unknown as PaperForm['outputPolicy'] },
+      [],
+    );
+    expect(issues).toEqual([{ field: 'outputPolicy', messageKey: 'validation.outputPolicy' }]);
+  });
+});

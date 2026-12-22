@@ -14,6 +14,12 @@ import type { DynamicField, PaperForm } from '../model/types.js';
  * instead of the media, so a quarter turn shrank/clipped the layout, and (b) the
  * preview not rendering the production document at all. These tests fail if
  * either comes back.
+ *
+ * The output policy is the third invariant: `actual` (the default) prints at
+ * 100% and reports the overflow instead of silently shrinking; `fit` is the
+ * explicit opt-in that scales; `rotate-media` turns the page and prints full
+ * size. A quarter turn can therefore be correct or a warning, but never a
+ * surprise.
  */
 
 const FORM: PaperForm = {
@@ -29,6 +35,7 @@ const FORM: PaperForm = {
   dpi: 203,
   orientation: 'landscape',
   unit: 'mm',
+  outputPolicy: 'actual',
 };
 
 const FIELDS = [
@@ -73,8 +80,15 @@ describe('print preview is the production document', () => {
     expect(preview.html).toMatch(/data-printops-label-layer="true"[^>]*transform:rotate\(270deg\)/);
   });
 
-  it('prints header and footer inside the sheet after a quarter turn', () => {
-    const preview = buildPrintPreview({ ...FORM, rotation: 270 }, FIELDS);
+  it('prints header and footer inside the turned page under rotate-media', () => {
+    const preview = buildPrintPreview({ ...FORM, rotation: 270 }, FIELDS, { outputPolicy: 'rotate-media' });
+    // The turned page swaps the sheet: 75 x 100 mm, at 100% scale.
+    expect(preview.summary.widthMm).toBe(75);
+    expect(preview.summary.heightMm).toBe(100);
+    expect(preview.summary.widthDots).toBe(599);
+    expect(preview.summary.heightDots).toBe(799);
+    expect(preview.html).toContain('@page{size:75mm 100mm;margin:0}');
+    expect(preview.issues.map((issue) => issue.code)).not.toContain('OUTPUT_OVERFLOW');
     for (const [x, y] of [[2, 2], [60, 60], [100, 75], [0, 0]]) {
       const point = designToOutputPoint(preview.geometry, x!, y!);
       expect(point.xMm).toBeGreaterThanOrEqual(-1e-6);
@@ -84,10 +98,25 @@ describe('print preview is the production document', () => {
     }
   });
 
-  it('warns instead of silently shrinking when a turn cannot fit the sheet', () => {
-    const preview = buildPrintPreview({ ...FORM, rotation: 90 }, FIELDS);
-    expect(preview.issues.map((issue) => issue.code)).toContain('ROTATION_FIT_SCALED');
-    expect(preview.summary.fitScale).toBeLessThan(1);
+  it('reports the overflow at 100% and only scales when fit is chosen', () => {
+    // Actual is the default: 100%, no silent shrink, and a warning that says so.
+    const actual = buildPrintPreview({ ...FORM, rotation: 90 }, FIELDS);
+    expect(actual.geometry.outputPolicy).toBe('actual');
+    expect(actual.issues.map((issue) => issue.code)).toContain('OUTPUT_OVERFLOW');
+    expect(actual.summary.fitScale).toBe(1);
+
+    // Fit is opt-in and states the scale it chose: 75 x 100 mm needs 0.75 of a
+    // 100 x 75 mm page.
+    const fitted = buildPrintPreview({ ...FORM, rotation: 90 }, FIELDS, { outputPolicy: 'fit' });
+    expect(fitted.issues.map((issue) => issue.code)).toContain('OUTPUT_FIT_SCALED');
+    expect(fitted.summary.fitScale).toBeCloseTo(0.75, 6);
+
+    // Rotate-media prints at full size on the turned page and reports no overflow.
+    const rotated = buildPrintPreview({ ...FORM, rotation: 90 }, FIELDS, { outputPolicy: 'rotate-media' });
+    expect(rotated.issues.map((issue) => issue.code)).not.toContain('OUTPUT_OVERFLOW');
+    expect(rotated.summary.fitScale).toBe(1);
+    expect(rotated.summary.widthMm).toBe(75);
+    expect(rotated.summary.heightMm).toBe(100);
   });
 
   it('shows the printer calibration it prints with', () => {

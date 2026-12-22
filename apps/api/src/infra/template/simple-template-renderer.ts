@@ -72,6 +72,10 @@ function labelGeometryForProfile(
     rotation: renderOptions?.rotate ?? paperProfile.rotation ?? 0,
     flipHorizontal: renderOptions?.flipHorizontal ?? Boolean(paperProfile.flipHorizontal),
     flipVertical: renderOptions?.flipVertical ?? Boolean(paperProfile.flipVertical),
+    // The stored policy is part of the print, not a preview nicety: `actual`
+    // (the default) keeps 100% and reports overflow, `rotate-media` swaps the
+    // page, and only `fit` may shrink the document.
+    outputPolicy: paperProfile.outputPolicy ?? 'actual',
   });
 }
 

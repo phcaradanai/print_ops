@@ -1,3 +1,11 @@
+import type { PaperOutputPolicy } from '@printerops/domain';
+
+/**
+ * How an output that does not fit the fed sheet is resolved. The type is the
+ * domain's, so the editor, the API and every transport whitelist one list.
+ */
+export type { PaperOutputPolicy };
+
 export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
 export type PaperOrientation = 'portrait' | 'landscape';
 export type DisplayUnit = 'mm' | 'cm' | 'px';
@@ -74,14 +82,20 @@ export interface PaperForm {
   rotation?: number;
   flipHorizontal?: boolean;
   flipVertical?: boolean;
+  /**
+   * What happens when the rotated page does not fit the sheet. Omitted means
+   * `actual`: print at 100% and report the overflow instead of shrinking it.
+   */
+  outputPolicy?: PaperOutputPolicy;
   layout?: PaperProfileLayout;
 }
 
-export interface PaperProfile extends Omit<PaperForm, 'rotation' | 'flipHorizontal' | 'flipVertical'> {
+export interface PaperProfile extends Omit<PaperForm, 'rotation' | 'flipHorizontal' | 'flipVertical' | 'outputPolicy'> {
   id: string;
   rotation?: number;
   flipHorizontal?: boolean;
   flipVertical?: boolean;
+  outputPolicy?: PaperOutputPolicy;
   fields: DynamicField[];
   createdAt: Date;
   updatedAt: Date;

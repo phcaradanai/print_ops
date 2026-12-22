@@ -82,7 +82,7 @@ describe('calibration sheet rendering', () => {
     expect(sheet.diagnostics.matrix.f).toBeCloseTo(-10 * DOTS_TO_MM, 6);
   });
 
-  it('reports the quarter-turn shrink that a non-square sheet forces', () => {
+  it('reports the quarter-turn overflow instead of silently shrinking the sheet', () => {
     const rotated = buildCalibrationSheet({
       printer: PRINTER,
       paperProfile: paper({ rotation: 90 }),
@@ -90,11 +90,24 @@ describe('calibration sheet rendering', () => {
 
     expect(rotated.html).toContain('rotate(90deg)');
     expect(rotated.diagnostics.rotation).toBe(90);
-    // A 90° turn makes the page 50 × 100 mm inside a 100 × 50 mm label.
-    expect(rotated.diagnostics.fitScale).toBe(0.5);
-    expect(rotated.diagnostics.effectiveDpi).toEqual({ x: 101.5, y: 101.5 });
+    // `actual` (the default) keeps 100 dpi-for-dpi: the 50 × 100 mm turned page
+    // overflows a 100 × 50 mm label, and the sheet says so instead of scaling the
+    // whole design to 50% behind the operator's back.
+    expect(rotated.diagnostics.fitScale).toBe(1);
+    expect(rotated.diagnostics.effectiveDpi).toEqual({ x: 203, y: 203 });
     expect(rotated.diagnostics.issues).toEqual([
-      expect.objectContaining({ code: 'ROTATION_FIT_SCALED', messageKey: 'geometry.issue.rotationFitScaled' }),
+      expect.objectContaining({ code: 'OUTPUT_OVERFLOW', messageKey: 'geometry.issue.outputOverflow' }),
+    ]);
+
+    // Fitting is an explicit profile choice, and then it may shrink — reported.
+    const fitted = buildCalibrationSheet({
+      printer: PRINTER,
+      paperProfile: paper({ rotation: 90, outputPolicy: 'fit' }),
+    });
+    expect(fitted.diagnostics.fitScale).toBe(0.5);
+    expect(fitted.diagnostics.effectiveDpi).toEqual({ x: 101.5, y: 101.5 });
+    expect(fitted.diagnostics.issues).toEqual([
+      expect.objectContaining({ code: 'OUTPUT_FIT_SCALED', messageKey: 'geometry.issue.outputFitScaled' }),
     ]);
   });
 

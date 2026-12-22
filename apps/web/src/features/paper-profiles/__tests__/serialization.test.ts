@@ -66,6 +66,15 @@ describe('Paper Profile serialization', () => {
     expect(result.profiles[0].layout).toEqual({ columns: 3, cellWidthMm: 30, cellHeightMm: 11, columnGapMm: 2, rowPitchMm: 11 });
   });
 
+  it('round-trips the stored output policy and keeps an unset one unset', () => {
+    const turned = serializeProfiles([{ ...profile, outputPolicy: 'rotate-media' }], '2026-07-30T00:00:00.000Z');
+    expect(turned.profiles[0]).toMatchObject({ outputPolicy: 'rotate-media' });
+    // A profile saved before policies existed exports no policy, so importing it
+    // later keeps the documented `actual` default rather than inventing a value.
+    expect(serializeProfiles([profile], '2026-07-30T00:00:00.000Z').profiles[0]).not.toHaveProperty('outputPolicy');
+    expect(JSON.parse(stringifyProfiles([{ ...profile, outputPolicy: 'crop' }])).profiles[0].outputPolicy).toBe('crop');
+  });
+
   it('keeps the established two-space formatted JSON representation', () => {
     const json = stringifyProfiles([profile], '2026-07-30T00:00:00.000Z');
     expect(json).toContain('\n  "version": "1.0"');

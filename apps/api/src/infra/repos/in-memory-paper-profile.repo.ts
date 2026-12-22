@@ -37,6 +37,9 @@ export class InMemoryPaperProfileRepository implements PaperProfileRepositoryPor
       rotation: input.rotation ?? 0,
       flipHorizontal: input.flipHorizontal ?? false,
       flipVertical: input.flipVertical ?? false,
+      // Objects are stored whole, so the policy just travels with the profile;
+      // an omitted one is the documented `actual` (print at 100%).
+      outputPolicy: input.outputPolicy ?? 'actual',
       id: generateId(),
       createdAt: now,
       updatedAt: now,

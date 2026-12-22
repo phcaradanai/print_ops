@@ -57,9 +57,11 @@ describe('HTML rendering transforms', () => {
       expect(output).toContain('data-printops-label-page="true"');
       expect(output).toContain('width:100mm;height:50mm;');
       expect(output).toContain('data-printops-label-layer="true"');
-      // A quarter turn cannot fit a 100 x 50 sheet, so the page is fitted at 50%
-      // instead of being cropped; the mirror keeps its sign.
-      expect(output).toContain('transform:rotate(90deg) scaleX(-0.5) scaleY(0.5)');
+      // `actual` — the default — prints at 100%: the quarter turn is a pure
+      // rotation and the mirror keeps its sign, with no page-wide shrink. The
+      // over-sized page is reported through the geometry issues instead.
+      expect(output).toContain('transform:rotate(90deg) scaleX(-1)');
+      expect(output).not.toContain('scaleY(');
       expect(output).toContain('Sample label');
       expect(output).toContain('data:image/svg+xml;base64,');
     }
@@ -71,13 +73,26 @@ describe('HTML rendering transforms', () => {
     const options = { rotate: 270, flipHorizontal: false, flipVertical: true };
     const result = await renderer.renderPreview(makeTemplate(), { label: 'Override', code: 'JOB-1' }, paper, options);
 
-    expect(result.renderedPrintPayload).toContain('transform:rotate(270deg) scaleX(0.5) scaleY(-0.5)');
-    expect(result.renderedPreview).toContain('transform:rotate(270deg) scaleX(0.5) scaleY(-0.5)');
+    // A 270 deg turn about the page centre, mirrored vertically, at 100%.
+    expect(result.renderedPrintPayload).toContain('transform:rotate(270deg) scaleY(-1)');
+    expect(result.renderedPreview).toContain('transform:rotate(270deg) scaleY(-1)');
     expect(result.renderedPrintPayload).not.toContain('rotate(15deg)');
     expect(result.renderedPreview).not.toContain('rotate(15deg)');
     // The physical page never changes because a job overrides the transform.
     expect(result.renderedPrintPayload).toContain('width:100mm;height:50mm;');
     expect(result.renderedPreview).toContain('width:100mm;height:50mm;');
+  });
+
+  it('only shrinks the page when the profile explicitly asks to fit', async () => {
+    const renderer = new SimpleTemplateRenderer();
+    const turned = makePaper({ rotation: 90, flipHorizontal: true, flipVertical: false, outputPolicy: 'fit' });
+    const payload = { label: 'Fitted', code: 'ABC123' };
+
+    const print = await renderer.renderPrintPayload(makeTemplate(), payload, turned);
+    // The same quarter turn, now explicitly fitted: a uniform 50% scale inside
+    // the unchanged 100 x 50 mm page, with the mirror keeping its sign.
+    expect(print.renderedPrintPayload).toContain('width:100mm;height:50mm;');
+    expect(print.renderedPrintPayload).toContain('transform:rotate(90deg) scaleX(-0.5) scaleY(0.5)');
   });
 
   it('previews one cell of a multi-column profile, the size each job prints', async () => {

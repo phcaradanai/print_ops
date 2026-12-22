@@ -148,6 +148,9 @@ function baseReducer(state: EditorState, action: EditorAction): EditorState {
           rotation: action.profile.rotation ?? 0,
           flipHorizontal: action.profile.flipHorizontal ?? false,
           flipVertical: action.profile.flipVertical ?? false,
+          // A saved policy is part of the profile: dropping it here would save
+          // `actual` back over a profile the operator set to rotate-media/fit.
+          outputPolicy: action.profile.outputPolicy ?? 'actual',
           layout: action.profile.layout ? { ...action.profile.layout } : undefined,
         },
         ux: { ...state.ux, dynamicFields: [...(action.profile.fields ?? [])] },

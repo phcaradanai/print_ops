@@ -238,6 +238,7 @@ export class DynamicIntakeService {
             rotation: paper.rotation ?? 0,
             flipHorizontal: paper.flipHorizontal ?? false,
             flipVertical: paper.flipVertical ?? false,
+            outputPolicy: paper.outputPolicy ?? 'actual',
             geometry: snapshotPaperProfileGeometry(paper),
           },
         },

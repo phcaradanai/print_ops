@@ -154,39 +154,6 @@
   font-weight: 600;
 }
 
-/* Calibration actions had no styles: stacked, touching, unequal widths.
- * Same two-column grid and gap as the X/Y offset inputs above them. */
-.paper-profiles-page .pp-calibration-actions {
-  display: grid;
-  /* Side by side when both labels fit on one line, otherwise stacked. */
-  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
-  gap: var(--spacing-sm);
-  margin-top: var(--spacing-lg);
-}
-
-.paper-profiles-page .pp-calibration-copy,
-.paper-profiles-page .pp-calibration-status {
-  color: var(--neutral-text-muted);
-  font-size: var(--font-label-size);
-  line-height: 1.45;
-}
-
-.paper-profiles-page .pp-calibration-copy {
-  margin-bottom: var(--spacing-md);
-}
-
-.paper-profiles-page .pp-calibration-status {
-  margin-top: var(--spacing-md);
-}
-
-.paper-profiles-page .pp-calibration-status[role='alert'] {
-  color: var(--state-danger-text);
-}
-
-.paper-profiles-page .pp-calibration-actions > .ui-button {
-  width: 100%;
-}
-
 /* Fields section: helper line was unstyled (inherited heading size) and the
  * field cards were stacked with no gap. */
 .paper-profiles-page .pp-preview-only-hint {

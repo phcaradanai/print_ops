@@ -81,9 +81,11 @@ import {
   PRINT_FONT_FAMILY,
   PRINT_LINE_HEIGHT,
   resolveLabelGeometry,
+  toLabelOutputPolicy,
   withPrintFontFace,
   wrapInLabelPage,
   type LabelGeometry,
+  type LabelOutputPolicy,
 } from '@printerops/shared';
 import { captureCupsCommand } from '../cups/cups-command.js';
 import type { RawPrinterLanguage } from './raw-printer-status.js';
@@ -194,9 +196,14 @@ export interface NativePageGeometry {
    */
   rotationDeg?: 0 | 90 | 180 | 270;
   /** Mirror the page horizontally (`profile.flipHorizontal`). */
-  flipHorizontal?: boolean;
+  flipHorizontal: boolean;
   /** Mirror the page vertically (`profile.flipVertical`). */
-  flipVertical?: boolean;
+  flipVertical: boolean;
+  /**
+   * How an over-sized transform is resolved (`profile.outputPolicy`). Always
+   * resolved, so the raster path prints the same page as the HTML transports.
+   */
+  outputPolicy: LabelOutputPolicy;
   /** Device resolution the bitmap is rendered at. */
   dpi: number;
   /** Die-cut gap between labels, when the profile records it. */
@@ -374,11 +381,12 @@ export function createNativeFallbackRenderer(
           ...(input.page.flipHorizontal !== undefined ? { flipHorizontal: input.page.flipHorizontal } : {}),
           ...(input.page.flipVertical !== undefined ? { flipVertical: input.page.flipVertical } : {}),
           ...(input.calibration ? { calibration: input.calibration } : {}),
+          ...(input.page.outputPolicy ? { outputPolicy: input.page.outputPolicy } : {}),
         });
         const writeDocument = async (scale: number): Promise<void> => {
           const html = sourceKind === 'html'
             ? htmlDocumentForContent(input.bytes.toString('utf8'), labelGeometry)
-            : htmlDocumentForText(input.bytes.toString('utf8'), labelGeometry, scale);
+            : htmlDocumentForText(input.bytes.toString('utf8'), labelGeometry);
           await writeFile(htmlPath, html, 'utf8');
         };
         const printDocument = async (): Promise<NativeCommandOutcome> => {
@@ -638,6 +646,19 @@ export function resolveNativePageGeometry(
     positiveNumber(profileValue(profile, 'rotation') ?? metadata?.['rotation'])
     ?? positiveNumber(profileValue(profile, 'rotate') ?? metadata?.['rotate']),
   );
+  // The mirrors and the output policy are part of the same page: leaving them
+  // out here is how a flipped profile printed upright on a 9100 device while the
+  // HTML transports printed it correctly.
+  const flipHorizontal = booleanValue(profileValue(profile, 'flipHorizontal') ?? metadata?.['flipHorizontal']) ?? false;
+  const flipVertical = booleanValue(profileValue(profile, 'flipVertical') ?? metadata?.['flipVertical']) ?? false;
+  // The policy arrives on the snapshot, or on the geometry snapshot inside it
+  // (snapshotPaperProfileGeometry also carries it). Anything unknown is `actual`.
+  const geometrySnapshot = asRecord(profile?.['geometry']);
+  const outputPolicy = toLabelOutputPolicy(
+    profileValue(profile, 'outputPolicy')
+    ?? profileValue(geometrySnapshot, 'outputPolicy')
+    ?? metadata?.['outputPolicy'],
+  );
 
   const geometry = getOrientedPaperGeometry({
     widthMm,
@@ -669,6 +690,9 @@ export function resolveNativePageGeometry(
       orientation,
       rotated: geometry.rotated,
       rotationDeg,
+      flipHorizontal,
+      flipVertical,
+      outputPolicy,
       dpi,
       gapMm: nonNegative(profileValue(profile, 'gapMm') ?? metadata?.['gapMm']),
       widthDots: mmToDots(geometry.widthMm, dpi),
@@ -984,21 +1008,6 @@ function escPosRasterBand(image: PbmImage, startRow: number, rowCount: number): 
   return Buffer.concat([header, image.data.subarray(start, start + rowCount * image.bytesPerRow)]);
 }
 
-/**
- * The stylesheet shared with the CUPS/Windows HTML path, so a label looks the same.
- *
- * `scale` is the fit-to-one-label shrink factor: `zoom` (not `transform`) is used
- * because only `zoom` re-flows the document, which is what changes pagination.
- */
-function pageStyleSheet(page: NativePageGeometry, scale = 1): string {
-  return `<style>@page{size:${cssMm(page.widthMm)}mm ${cssMm(page.heightMm)}mm;margin:0}` +
-    'html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
-    'html{contain:paint}' +
-    `body{position:relative;left:${cssMm(page.marginLeftMm)}mm;top:${cssMm(page.marginTopMm)}mm}` +
-    (scale < 1 ? `body{zoom:${scale}}` : '') +
-    '</style>';
-}
-
 /** HTML content (already laid out at paper size) plus the print page rules. */
 function htmlDocumentForContent(html: string, geometry: LabelGeometry, scale = 1): string {
   // A payload that is already a composed label page only needs the page rule;
@@ -1013,7 +1022,7 @@ function htmlDocumentForContent(html: string, geometry: LabelGeometry, scale = 1
 
 /** The `@page` rule that makes Chromium emit one media-sized PDF page. */
 function pageRule(geometry: LabelGeometry): string {
-  return `<style>@page{size:${cssMm(geometry.media.widthMm)}mm ${cssMm(geometry.media.heightMm)}mm;margin:0}`
+  return `<style>@page{size:${cssMm(geometry.page.widthMm)}mm ${cssMm(geometry.page.heightMm)}mm;margin:0}`
     + 'html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}</style>';
 }
 
@@ -1206,6 +1215,10 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
+}
+
+function booleanValue(value: unknown): boolean | undefined {
+  return typeof value === 'boolean' ? value : undefined;
 }
 
 function positiveNumber(value: unknown): number | undefined {

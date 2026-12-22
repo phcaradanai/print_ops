@@ -22,6 +22,7 @@ export interface PaperProfileExport {
       | 'rotation'
       | 'flipHorizontal'
       | 'flipVertical'
+      | 'outputPolicy'
       | 'layout'
       | 'fields'
     >
@@ -52,6 +53,7 @@ export function serializeProfiles(
       ...(profile.rotation !== undefined ? { rotation: profile.rotation } : {}),
       ...(profile.flipHorizontal !== undefined ? { flipHorizontal: profile.flipHorizontal } : {}),
       ...(profile.flipVertical !== undefined ? { flipVertical: profile.flipVertical } : {}),
+      ...(profile.outputPolicy !== undefined ? { outputPolicy: profile.outputPolicy } : {}),
       ...(profile.layout ? { layout: { ...profile.layout } } : {}),
       fields: profile.fields ?? [],
     })),

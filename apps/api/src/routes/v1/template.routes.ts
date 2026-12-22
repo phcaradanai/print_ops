@@ -208,6 +208,7 @@ export async function templateRoutes(
         rotation: profile.rotation ?? 0,
         flipHorizontal: profile.flipHorizontal ?? false,
         flipVertical: profile.flipVertical ?? false,
+        outputPolicy: profile.outputPolicy ?? 'actual',
         marginLeftMm: profile.marginLeftMm,
         dpi: profile.dpi,
         orientation: profile.orientation,
@@ -294,6 +295,9 @@ export async function templateRoutes(
         rotation: numbers['rotation']!,
         flipHorizontal: item.flipHorizontal ?? false,
         flipVertical: item.flipVertical ?? false,
+        // Validated by validatePaperProfileCreate below, so a mistyped policy
+        // in an import file is a 400 instead of a silent `actual`.
+        outputPolicy: item.outputPolicy ?? 'actual',
         layout: item.layout,
         fields: Array.isArray(item.fields) ? item.fields : [],
       };
@@ -383,6 +387,7 @@ export async function templateRoutes(
           rotation: profile.rotation ?? 0,
           flipHorizontal: profile.flipHorizontal ?? false,
           flipVertical: profile.flipVertical ?? false,
+          outputPolicy: profile.outputPolicy ?? 'actual',
           layout: profile.layout,
           fields: profile.fields ?? [],
         },

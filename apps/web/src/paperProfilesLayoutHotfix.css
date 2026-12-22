@@ -40,28 +40,6 @@
   margin-left: auto;
 }
 
-/*
- * Use a deterministic two-pane grid at desktop sizes. The previous flex-wrap
- * implementation interacted with the legacy sticky preview and allowed panels
- * to occupy the same painted region.
- */
-.paper-profiles-page .pp-main-layout {
-  display: grid !important;
-  grid-template-columns: minmax(0, 1.35fr) minmax(360px, 0.65fr);
-  align-items: stretch !important;
-  gap: 0.75rem !important;
-  width: 100%;
-  min-width: 0;
-  min-height: 0;
-  height: clamp(520px, calc(100dvh - 190px), 780px) !important;
-  overflow: visible;
-}
-
-.paper-profiles-page .pp-main-layout > * {
-  min-width: 0;
-  min-height: 0;
-}
-
 /* Preview is left, editor is right. Override the legacy sticky rules fully. */
 .paper-profiles-page .pp-preview-panel {
   grid-column: 1 !important;
@@ -195,13 +173,6 @@
  * a sticky/zero-height panel from overlaying its sibling.
  */
 @media (max-width: 1180px) {
-  .paper-profiles-page .pp-main-layout {
-    display: flex !important;
-    flex-direction: column;
-    flex-wrap: nowrap;
-    height: auto !important;
-    min-height: 0;
-  }
 
   .paper-profiles-page .pp-preview-panel,
   .paper-profiles-page .pp-form-panel {
@@ -260,8 +231,3 @@
   }
 }
 
-@media (max-height: 600px) and (min-width: 1181px) {
-  .paper-profiles-page .pp-main-layout {
-    height: 520px !important;
-  }
-}

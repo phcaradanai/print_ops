@@ -1,4 +1,5 @@
-import type { PaperProfile, PaperProfileLayout } from './template.js';
+import type { PaperOutputPolicy, PaperProfile, PaperProfileLayout } from './template.js';
+import { toPaperOutputPolicy } from './template.js';
 
 const MILLIMETERS_PER_INCH = 25.4;
 const FIT_EPSILON_MM = 1e-9;
@@ -20,13 +21,20 @@ export interface ResolvedPaperProfileGeometry {
   heightDots: number;
   printableWidthMm: number;
   printableHeightMm: number;
+  /**
+   * The profile's output policy, resolved (`actual` when the profile does not
+   * store one). Carried in the job snapshot so every transport prints the same
+   * page the profile chose, and an over-sized output is reported rather than
+   * silently shrunk.
+   */
+  outputPolicy: PaperOutputPolicy;
   layout: PaperProfileLayout;
   cells: PaperCellOrigin[];
 }
 
 type GeometryInput = Pick<
   PaperProfile,
-  'widthMm' | 'heightMm' | 'marginTopMm' | 'marginRightMm' | 'marginBottomMm' | 'marginLeftMm' | 'gapMm' | 'dpi' | 'layout'
+  'widthMm' | 'heightMm' | 'marginTopMm' | 'marginRightMm' | 'marginBottomMm' | 'marginLeftMm' | 'gapMm' | 'dpi' | 'layout' | 'outputPolicy'
 >;
 
 function assertFinite(name: string, value: number, minimum: number, inclusive = true): void {
@@ -100,6 +108,7 @@ export function resolvePaperProfileGeometry(profile: GeometryInput): ResolvedPap
     heightDots: millimetersToIntegerDots(profile.heightMm, profile.dpi),
     printableWidthMm,
     printableHeightMm,
+    outputPolicy: toPaperOutputPolicy(profile.outputPolicy),
     layout: { ...layout },
     cells,
   };

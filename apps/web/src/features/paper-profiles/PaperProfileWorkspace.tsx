@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale } from '../../i18n/index.js';
 import { CanvasToolbar, type CanvasOptions } from './components/CanvasToolbar.js';
 import { DeleteProfileDialog } from './components/DeleteProfileDialog.js';
@@ -7,6 +7,7 @@ import { FullPreviewDialog } from './components/FullPreviewDialog.js';
 import { ImportDesignDrawer } from './components/ImportDesignDrawer.js';
 import { PaperProfilePageHeader } from './components/PaperProfilePageHeader.js';
 import { PreviewPanel } from './components/PreviewPanel.js';
+import { GeometryInspector } from './components/GeometryInspector.js';
 import { ProfileFormPanel } from './components/ProfileFormPanel.js';
 import { SavedProfilesTable } from './components/SavedProfilesTable.js';
 import { useCanvasInteraction } from './hooks/useCanvasInteraction.js';
@@ -16,11 +17,13 @@ import { usePaperProfilePersistence } from './hooks/usePaperProfilePersistence.j
 import { usePaperProfilePopups } from './hooks/usePaperProfilePopups.js';
 import { PaperProfileIcon } from './components/PaperProfileIcon.js';
 import { UnsavedChangesDialog } from './components/UnsavedChangesDialog.js';
-import type { PaperProfile } from './model/types.js';
+import type { PaperOutputPolicy, PaperProfile } from './model/types.js';
 import { PrintPreview } from './components/PrintPreview.js';
+import { EditorViewModes, OutputPolicyControl } from './components/EditorViewModes.js';
 import { StudioLayersPanel } from './components/StudioLayersPanel.js';
 import { StudioShell, type StudioMode } from './components/StudioShell.js';
 import { resolveFormGeometry } from './model/labelGeometry.js';
+import { countAffectedElements, effectiveScalePercent } from './model/outputPolicy.js';
 import { PageLayout } from '../../components/PageLayout.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
 import { Button, Inline } from '../../components/ui/index.js';
@@ -39,11 +42,29 @@ export default function PaperProfileWorkspace() {
   const { t } = useLocale();
   const editor = usePaperProfileEditor();
   const [stage, setStage] = useState<'library' | 'editor'>('library');
-  // Design and Print Preview are two views of one document: the preview renders
-  // the exact HTML an HTML transport receives, not a lookalike.
+  // Design, Live Output and Split are three views of one document: the output
+  // renders the exact HTML an HTML transport receives, not a lookalike.
   const [mode, setMode] = useState<StudioMode>('design');
-  const [railCollapsed, setRailCollapsed] = useState(false);
-  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  // Output policy is a view setting (persisting it per profile is a separate
+  // workstream). It is resolved by the same model the transports use, so the
+  // preview and the diagnostics never disagree about the page.
+  const [outputPolicy, setOutputPolicy] = useState<PaperOutputPolicy>('actual');
+  // A saved profile's policy seeds the view when a profile is opened. The
+  // control itself is view state here: turning the selector must not silently
+  // rewrite the document the operator is editing (persisting it per profile is
+  // the policy workstream's job).
+  useEffect(() => {
+    setOutputPolicy(editor.form.outputPolicy ?? 'actual');
+    // Only a profile change reseeds the view, never a keystroke.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor.state.editingProfileId]);
+  // Below 1025 px the rail and inspector are overlay drawers, so they start
+  // collapsed: an operator opening the editor must see the sheet first.
+  const drawerStart = useCallback(() => (
+    typeof window !== 'undefined' && window.innerWidth <= 1024
+  ), []);
+  const [railCollapsed, setRailCollapsed] = useState(drawerStart);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(drawerStart);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [discardPromptOpen, setDiscardPromptOpen] = useState(false);
   const popups = usePaperProfilePopups(editor.state.editingProfileId);
@@ -65,6 +86,19 @@ export default function PaperProfileWorkspace() {
   const setCanvasOptions = useCallback((patch: Partial<CanvasOptions>) => {
     setCanvasOptionsState((current) => ({ ...current, ...patch }));
   }, []);
+
+  // The numbers the view-mode chrome states: one geometry resolution shared by
+  // the status bar, the policy readout and the live output. `editor.form` gets a
+  // new object only when a value changes, and the preview memoises on a
+  // serialized signature, so every edit re-renders the document immediately.
+  const outputGeometry = useMemo(
+    () => resolveFormGeometry(editor.form, { outputPolicy }),
+    [editor.form, outputPolicy],
+  );
+  const affectedCount = useMemo(
+    () => countAffectedElements(outputGeometry, editor.ux.dynamicFields),
+    [outputGeometry, editor.ux.dynamicFields],
+  );
 
   const persistence = usePaperProfilePersistence(editor, {
     saveFailed: t('page.paperProfiles.saveFailed'),
@@ -239,19 +273,41 @@ export default function PaperProfileWorkspace() {
               emptyLabel={t('studio.layers.empty' as never)}
             />
           }
-          canvas={mode === 'design' ? (
-            <PreviewPanel editor={editor} popups={popups} interaction={interaction}
-              options={canvasOptions} setOptions={setCanvasOptions} sheetRef={mainSheetRef}
-              artwork={importDesign.currentArtwork} t={t} />
-          ) : (
-            <PrintPreview form={editor.form} fields={editor.ux.dynamicFields}
-              values={sampleValues(editor.ux.dynamicFields)} />
-          )}
-          inspector={
-            <ProfileFormPanel editor={editor} persistence={persistence} popups={popups} t={t}
-              onNotice={showNotice} onSaved={finishSave} onCancel={returnToLibrary} profiles={persistence.profiles} />
+          canvas={
+            <EditorViewModes
+              mode={mode}
+              design={
+                <PreviewPanel editor={editor} popups={popups} interaction={interaction}
+                  options={canvasOptions} setOptions={setCanvasOptions} sheetRef={mainSheetRef}
+                  artwork={importDesign.currentArtwork} t={t} />
+              }
+              output={
+                <PrintPreview form={editor.form} fields={editor.ux.dynamicFields}
+                  values={sampleValues(editor.ux.dynamicFields)}
+                  outputPolicy={outputPolicy} />
+              }
+            />
           }
-          status={statusFor(editor, t)}
+          actions={
+            <OutputPolicyControl
+              value={outputPolicy}
+              onChange={setOutputPolicy}
+              scalePercent={effectiveScalePercent(outputGeometry)}
+              affectedCount={affectedCount}
+            />
+          }
+          inspector={
+            <div className="pp-studio-inspector">
+              <ProfileFormPanel editor={editor} persistence={persistence} popups={popups} t={t}
+              onNotice={showNotice} onSaved={finishSave} onCancel={returnToLibrary} profiles={persistence.profiles} />
+              <GeometryInspector
+                form={editor.form}
+                field={editor.selectedField}
+                policy={outputPolicy}
+              />
+            </div>
+          }
+          status={statusFor(editor, t, outputPolicy)}
         />
       )}
       {popups.fullPreviewOpen && (
@@ -288,8 +344,9 @@ function sampleValues(fields: { key: string; defaultValue: string; label: string
 function statusFor(
   editor: ReturnType<typeof usePaperProfileEditor>,
   t: (key: never) => string,
+  outputPolicy: PaperOutputPolicy,
 ) {
-  const geometry = resolveFormGeometry(editor.form);
+  const geometry = resolveFormGeometry(editor.form, { outputPolicy });
   const selected = editor.state.selectedFieldId;
   return {
     sizeLabel: `${Number(geometry.output.widthMm.toFixed(1))} × ${Number(geometry.output.heightMm.toFixed(1))} mm`,

@@ -199,6 +199,9 @@ export class AcceptExternalJobService {
             rotation: paper.rotation ?? 0,
             flipHorizontal: paper.flipHorizontal ?? false,
             flipVertical: paper.flipVertical ?? false,
+            // The transport decides how an over-sized output is resolved, so
+            // the policy has to travel with the job, not be re-guessed later.
+            outputPolicy: paper.outputPolicy ?? 'actual',
             geometry: snapshotPaperProfileGeometry(paper),
           };
           // Two very different failure classes meet here and must not be

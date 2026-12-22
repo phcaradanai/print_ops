@@ -317,6 +317,7 @@ export async function webhookRoutes(
             marginLeftMm: paper.marginLeftMm,
             orientation: paper.orientation,
             dpi: paper.dpi,
+            outputPolicy: paper.outputPolicy ?? 'actual',
             geometry: snapshotPaperProfileGeometry(paper),
           },
         },

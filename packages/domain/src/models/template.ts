@@ -11,6 +11,34 @@ export type TemplateEngine =
 export type TemplateStatus = 'DRAFT' | 'PUBLISHED' | 'DISABLED' | 'ARCHIVED';
 export type Orientation = 'portrait' | 'landscape';
 export type PaperUnit = 'mm' | 'inch';
+
+/**
+ * How an output that does not fit the fed sheet is resolved.
+ *
+ * - `actual` (default): print at 100%. Element sizes never change; anything that
+ *   leaves the sheet is reported as a geometry issue instead of silently shrunk.
+ * - `rotate-media`: turn the document and swap the output page dimensions, so it
+ *   still prints at 100% when the printer can be fed that way.
+ * - `fit`: uniformly scale down (never up) so everything fits. Explicit opt-in.
+ * - `crop`: keep 100% and clip to the sheet, with the clipped area reported.
+ */
+export type PaperOutputPolicy = 'actual' | 'rotate-media' | 'fit' | 'crop';
+
+/** The four stored policies, for whitelisting a request body. */
+export const PAPER_OUTPUT_POLICIES: readonly PaperOutputPolicy[] = ['actual', 'rotate-media', 'fit', 'crop'];
+
+/** The default every profile without an explicit policy prints with. */
+export const DEFAULT_PAPER_OUTPUT_POLICY: PaperOutputPolicy = 'actual';
+
+/** True only for one of the four stored policies. */
+export function isPaperOutputPolicy(value: unknown): value is PaperOutputPolicy {
+  return typeof value === 'string' && (PAPER_OUTPUT_POLICIES as readonly string[]).includes(value);
+}
+
+/** A stored/loose value to a usable policy: anything unknown prints at 100%. */
+export function toPaperOutputPolicy(value: unknown): PaperOutputPolicy {
+  return isPaperOutputPolicy(value) ? value : DEFAULT_PAPER_OUTPUT_POLICY;
+}
 export type WebhookAuthMode = 'NONE' | 'API_KEY';
 
 export interface PrintTemplate {
@@ -128,6 +156,12 @@ export interface PaperProfile {
   rotation?: number;
   flipHorizontal?: boolean;
   flipVertical?: boolean;
+  /**
+   * What happens when the rotated/mirrored page does not fit the fed sheet.
+   * Omitted means `actual` — the stored geometry is unchanged and an over-sized
+   * output is reported instead of being silently shrunk.
+   */
+  outputPolicy?: PaperOutputPolicy;
   /** Optional so existing stored profiles remain valid as a one-cell layout. */
   layout?: PaperProfileLayout;
   fields: PaperProfileField[];

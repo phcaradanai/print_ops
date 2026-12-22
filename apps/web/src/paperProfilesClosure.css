@@ -27,14 +27,6 @@
    change the containing block used by fixed drawers and modals.
    -------------------------------------------------------------------------- */
 
-.paper-profiles-page .pp-main-layout {
-  display: flex !important;
-  flex-wrap: wrap;
-  align-items: stretch;
-  height: auto !important;
-  min-height: 0;
-}
-
 .paper-profiles-page .pp-preview-panel,
 .paper-profiles-page .pp-form-panel,
 .paper-profiles-page .pp-preview-panel__body,
@@ -168,22 +160,6 @@
    Hover, focus, selected and drag states.
    -------------------------------------------------------------------------- */
 
-.paper-profiles-page .pp-section__toggle {
-  border-radius: 0;
-  transition: background-color 0.15s ease, color 0.15s ease;
-}
-
-.paper-profiles-page .pp-section__toggle:hover {
-  background: var(--neutral-page) !important;
-}
-
-.paper-profiles-page .pp-section__toggle:focus-visible {
-  position: relative;
-  z-index: 1;
-  outline: 2px solid var(--primary);
-  outline-offset: -2px;
-}
-
 .paper-profiles-page .pp-field-row {
   cursor: default;
 }
@@ -309,36 +285,6 @@
   overflow-wrap: anywhere;
 }
 
-.paper-profiles-page .pp-selection-status {
-  flex-wrap: wrap;
-  align-items: flex-start;
-}
-
-.paper-profiles-page .pp-selection-status strong,
-.paper-profiles-page .pp-selection-status span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.paper-profiles-page .pp-selection-status span {
-  flex: 1 1 260px;
-  margin-left: 0;
-}
-
-/* Keep the measurement callout inside the clipped paper surface instead of
-   placing it below the field where the sheet's intentional overflow:hidden
-   cuts it off. The persistent selection strip still provides the full value. */
-.paper-profiles-page .pp-field-measurement {
-  top: 100%;
-  left: 50%;
-  transform: translate(-50%, -100%);
-  width: max-content;
-  max-width: min(240px, 80vw);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-align: center;
-}
-
 .paper-profiles-page .pp-barcode-preview {
   max-width: 100%;
   overflow: auto;
@@ -386,12 +332,6 @@
 @media (max-width: 720px) {
   .paper-profiles-page .pp-preview-quick-info {
     grid-template-columns: 1fr 1fr;
-  }
-
-  .paper-profiles-page .pp-selection-status strong,
-  .paper-profiles-page .pp-selection-status span {
-    flex-basis: 100%;
-    text-align: left;
   }
 }
 
