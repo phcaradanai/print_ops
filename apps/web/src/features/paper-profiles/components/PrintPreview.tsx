@@ -47,8 +47,13 @@ export interface PrintPreviewProps {
   outputPolicy?: PaperOutputPolicy;
   /** Side-by-side with the design canvas. */
   className?: string;
-  /** `fit` shrinks the sheet to its box (Split View); `actual` is 1:1. */
-  layout?: 'actual' | 'fit';
+  /**
+   * `fit` shrinks the sheet to its box, `linked` follows the design canvas zoom so
+   * Split View compares like with like, `actual` is 1:1.
+   */
+  layout?: 'actual' | 'fit' | 'linked';
+  /** Design-canvas zoom used by `linked`; 1 = 100 %. */
+  linkedZoom?: number;
   /** `bare` renders the sheet only: the studio shows diagnostics in its status bar. */
   chrome?: 'full' | 'bare';
 }
@@ -100,6 +105,7 @@ export function PrintPreview({
   className,
   layout = 'actual',
   chrome = 'full',
+  linkedZoom,
 }: PrintPreviewProps) {
   const { t } = useLocale();
   // Serialized inputs, not object identity — see the header comment. The
@@ -118,6 +124,9 @@ export function PrintPreview({
   );
   const { geometry, summary, issues } = preview;
   const fit = useFitZoom(layout === 'fit', geometry.output.widthMm, geometry.output.heightMm);
+  // Linked scale: the sheet is displayed at exactly the design canvas's zoom, so the
+  // two panes can be compared without a mental conversion.
+  const zoom = layout === 'linked' && linkedZoom && linkedZoom > 0 ? linkedZoom : fit.zoom;
   const transform = geometry.transform;
   const transformLabel = [
     `${transform.rotation}°`,
@@ -134,7 +143,7 @@ export function PrintPreview({
       data-output-policy={geometry.outputPolicy}
     >
       <div className="print-preview__stage" ref={fit.stageRef}>
-        <div className="print-preview__paper" style={{ zoom: fit.zoom,
+        <div className="print-preview__paper" style={{ zoom,
           // The iframe is sized in real CSS millimetres: 100% zoom is 1:1 with the
           // sheet, so a printer that prints 1 mm at the wrong place is visible here.
           // Under `rotate-media` the page is the turned box, which is the document

@@ -560,6 +560,43 @@ html[data-pp-studio='on'] .app-content {
 /* The canvas header becomes the floating zoom bar: its title, hint and size
    read-outs are noise in a canvas-first workspace, but its controls are the
    viewport controls. */
+.pp-studio .pp-canvas-zoom {
+  display: none;
+}
+
+.pp-studio__zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.pp-studio__zoom button {
+  display: grid;
+  width: 20px;
+  height: 18px;
+  place-items: center;
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--neutral-text-muted);
+  cursor: pointer;
+}
+
+.pp-studio__zoom button:hover {
+  background: var(--neutral-subtle);
+  color: var(--neutral-text);
+}
+
+.pp-studio__zoom button svg {
+  width: 12px;
+  height: 12px;
+}
+
+.pp-studio__zoom-value {
+  min-width: 4.5rem;
+  text-align: center;
+}
+
 .pp-studio .pp-preview-header {
   position: absolute;
   right: var(--spacing-md);
@@ -980,4 +1017,179 @@ html[data-pp-studio='on'] .app-content {
    refits when the pane grows; this is the transition, not a scale. */
 .pp-studio__canvas {
   transition: width 120ms ease-out;
+}
+
+.pp-studio__status-toggle {
+  height: 18px;
+  padding: 0 var(--spacing-2xs);
+  border: 1px solid transparent;
+  border-radius: var(--rounded-full);
+  background: transparent;
+  color: var(--neutral-text-muted);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pp-studio__status-toggle[aria-pressed='true'] {
+  color: var(--neutral-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pp-studio__status-toggle:hover {
+  background: var(--neutral-subtle);
+}
+
+/* One switch per row: two side-by-side toggles clipped inside a 264 px inspector. */
+.pp-studio .pp-props .ui-switch,
+.pp-studio .pp-form-panel .ui-switch {
+  width: 100%;
+  min-height: 1.75rem;
+}
+
+.pp-studio .pp-props .ui-switch__copy,
+.pp-studio .pp-form-panel .ui-switch__copy {
+  min-width: 0;
+}
+
+.pp-studio .pp-props .ui-switch__label,
+.pp-studio .pp-form-panel .ui-switch__label {
+  overflow-wrap: anywhere;
+}
+
+/* The output pane centres its sheet like the design pane does. */
+.pp-studio .print-preview[data-chrome='bare'] .print-preview__stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* The inspector body is the container: below 320 px the two-up grids collapse to
+   one column, which is what clips "Landscape" and the flip switches. */
+.pp-studio__inspector-body {
+  container-type: inline-size;
+}
+
+@container (max-width: 320px) {
+  .pp-studio .pp-props .ui-grid,
+  .pp-studio .pp-props__grid,
+  .pp-studio .pp-form-panel .ui-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+
+/* Switch rows: the track must never sit on top of its own label. */
+.pp-studio .ui-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--spacing-xs);
+}
+
+.pp-studio .ui-switch__copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pp-studio .ui-switch__track {
+  order: 2;
+}
+
+.pp-studio .ui-switch__copy {
+  order: 1;
+}
+
+/* Split View: both stages centre their sheet on the same axis. */
+.pp-studio .print-preview {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.pp-studio .print-preview__stage {
+  flex: 0 0 auto;
+}
+
+/* Layer rows keep a one-line name and reveal the full label on hover. */
+.pp-studio__layer-name {
+  text-overflow: ellipsis;
+}
+
+/* The canvas-local header duplicated the primary toolbar and carried the zoom
+   cluster that now lives in the status bar: hide it entirely in the studio. */
+.pp-studio .pp-preview-header {
+  display: none !important;
+}
+
+/* Flip switches take a full row each and never truncate their label. */
+.pp-studio .pp-props .ui-switch,
+.pp-studio .pp-form-panel .ui-switch {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+
+.pp-studio .ui-switch__label,
+.pp-studio .ui-switch__state {
+  white-space: normal;
+  text-overflow: clip;
+  overflow: visible;
+}
+
+.pp-studio .pp-props select,
+.pp-studio .pp-form-panel select {
+  text-overflow: clip;
+}
+
+/* Layer names get a tooltip instead of a mid-word cut. */
+.pp-studio__layer-name {
+  max-width: 100%;
+}
+
+/* The inspector is 288 px wide: every grid inside it is single-column so no value
+   or label can ever be squeezed ("Lan", "203 (", "Flip hor izont ally"). */
+.pp-studio__inspector-body .ui-grid,
+.pp-studio__inspector-body .pp-props__grid {
+  grid-template-columns: minmax(0, 1fr) !important;
+  gap: var(--spacing-sm) !important;
+}
+
+.pp-studio .pp-rotation-control,
+.pp-studio .pp-rotation-presets,
+.pp-studio .pp-layout-controls {
+  flex-wrap: wrap;
+}
+
+.pp-studio .pp-section-anchor .ui-switch {
+  grid-column: 1 / -1;
+}
+
+/* Stable primary-control footprint at every width, whatever the label says. */
+.pp-studio__bar [data-save-status] {
+  min-width: 5rem;
+  justify-content: center;
+}
+
+/* A 120 px rail has no room for a count badge beside its collapse control. */
+.pp-studio__rail {
+  container-type: inline-size;
+  container-name: pp-rail;
+}
+
+@container pp-rail (max-width: 150px) {
+  .pp-studio__rail .pp-studio__panel-count {
+    display: none;
+  }
+}
+
+/* P1: legacy @media (max-width: 1180px) rules in the page stylesheets set
+   `flex: none !important` and a clamped height on the preview panel, which matched
+   inside the studio too and collapsed the canvas to a 76 px strip on laptop and
+   tablet widths. Doubled class = higher specificity than those rules. */
+.pp-studio .pp-preview-panel.pp-preview-panel,
+.pp-studio .pp-preview-panel.pp-preview-panel .pp-preview-panel__body,
+.pp-studio .pp-preview-stage.pp-preview-stage {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
 }

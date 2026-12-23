@@ -33,6 +33,8 @@ export interface StudioToolbarProps {
   onOpenAcceptance: () => void;
   /** Fields / appearance / design-import drawers, previously in the page header. */
   onOpenDrawer: (drawer: 'fields' | 'appearance' | 'import') => void;
+  /** Full-preview dialog; the canvas toolbar that used to open it is hidden here. */
+  onOpenFullPreview: () => void;
   onExport: () => void;
   /** Hide both side panels: maximum canvas without leaving the page. */
   focusMode: boolean;
@@ -45,7 +47,7 @@ const MODES: readonly StudioMode[] = ['design', 'output', 'split'];
 
 export function StudioToolbar({
   title, meta, mode, onModeChange, saveStatus, onBack, onSave, canSave,
-  onUndo, onRedo, canUndo, canRedo, onOpenCalibration, onOpenAcceptance, onOpenDrawer,
+  onUndo, onRedo, canUndo, canRedo, onOpenCalibration, onOpenAcceptance, onOpenDrawer, onOpenFullPreview,
   onExport, focusMode, onToggleFocus, actions,
 }: StudioToolbarProps) {
   const { t } = useLocale();
@@ -124,6 +126,9 @@ export function StudioToolbar({
               {t('page.paperProfiles.importDesign')}
             </button>
             <span className="pp-studio__menu-sep" aria-hidden="true" />
+            <button type="button" role="menuitem" onClick={onOpenFullPreview}>
+              {t('page.paperProfiles.expandCanvas')}
+            </button>
             <button type="button" role="menuitem" onClick={onOpenCalibration}>
               {t('page.paperProfiles.calibrationTitle')}
             </button>

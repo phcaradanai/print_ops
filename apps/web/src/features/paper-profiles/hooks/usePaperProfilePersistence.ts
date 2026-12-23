@@ -84,6 +84,9 @@ export function usePaperProfilePersistence(
     const profile = await saveAction.run();
     const err = saveAction.getError();
     if (err) {
+      // The studio shows persistence failures through the shared feedback banner;
+      // a rejected save without its reason leaves the operator with no next step.
+      setFeedback({ tone: 'error', text: errorMessage(err, messages.saveFailed) });
       editor.saveFailed(errorMessage(err, messages.saveFailed));
       return false;
     }

@@ -268,6 +268,24 @@ export function getZoomReadout(): number {
   return studioZoomReadout;
 }
 
+/** Commands the status bar can drive; the mounted canvas registers them. */
+export interface StudioZoomCommands {
+  zoomIn: () => void;
+  zoomOut: () => void;
+  fitPage: () => void;
+  actualSize: () => void;
+}
+
+let studioZoomCommands: StudioZoomCommands | null = null;
+
+export function registerStudioZoomCommands(commands: StudioZoomCommands | null): void {
+  studioZoomCommands = commands;
+}
+
+export function getStudioZoomCommands(): StudioZoomCommands | null {
+  return studioZoomCommands;
+}
+
 function subscribeZoomReadout(listener: () => void): () => void {
   zoomReadoutListeners.add(listener);
   return () => { zoomReadoutListeners.delete(listener); };
@@ -590,6 +608,13 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
       if (dx !== 0 || dy !== 0) commitView(zoomRef.current, { x: panRef.current.x + dx, y: panRef.current.y + dy });
       // Keep the whole sheet visible: if the pane shrank below the current zoom,
       // pull the viewport back to fit instead of cropping the paper.
+      // A pane that is not laid out (another mode is showing) has no box: it must not
+      // refit, or the hidden canvas drags the viewport to the minimum zoom and the
+      // linked output scale follows it down.
+      if (!(next.width > 0) || !(next.height > 0) || element.offsetParent === null) {
+        last = next;
+        return;
+      }
       const sheetWidth = widthRef.current * baseScaleRef.current * zoomRef.current;
       const sheetHeight = heightRef.current * baseScaleRef.current * zoomRef.current;
       if (sheetWidth > next.width - 8 || sheetHeight > next.height - 8) {
@@ -606,6 +631,17 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     observer.observe(element);
     return () => observer.disconnect();
   }, [enabled, centerInViewport, commitView, viewportRef]);
+
+  // Status-bar controls: the canvas owns zoom, the chrome only asks for it.
+  useEffect(() => {
+    registerStudioZoomCommands({
+      zoomIn: () => zoomBy(1),
+      zoomOut: () => zoomBy(-1),
+      fitPage: () => zoomToFit(),
+      actualSize: () => reset(),
+    });
+    return () => registerStudioZoomCommands(null);
+  }, [zoomBy, zoomToFit, reset]);
 
   // Status-bar readout: the canvas owns the number while it is mounted.
   useEffect(() => {

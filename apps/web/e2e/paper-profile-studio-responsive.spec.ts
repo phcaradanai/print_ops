@@ -245,7 +245,9 @@ for (const viewport of VIEWPORTS) {
     await expect(status, `status bar is missing at ${tag}`).toBeVisible();
     const sizeItem = status.locator('[data-status="size"]');
     const dpiItem = status.locator('[data-status="dpi"]');
-    const zoomItem = status.locator('[data-status="zoom"]');
+    // `[data-status="zoom"]` is the status bar's zoom cluster (read-out + the
+    // zoom in/out, Fit page and actual-size controls); the read-out is its value.
+    const zoomItem = status.locator('.pp-studio__zoom-value');
     await expect(sizeItem).toBeVisible();
     await expect(dpiItem).toBeVisible();
     await expect(zoomItem).toBeVisible();
@@ -257,7 +259,7 @@ for (const viewport of VIEWPORTS) {
       /(\d+(?:[.,]\d+)?)\s*[×x]\s*(\d+(?:[.,]\d+)?)\s*(mm|มม\.)/i,
     );
     expect(dpiText, `status bar DPI is not a numeric DPI at ${tag}: "${dpiText}"`).toMatch(/\b(1\d{2}|2\d{2}|3\d{2}|4\d{2}|6\d{2})\s*DPI\b/i);
-    expect(zoomText, `status bar zoom is not a percentage at ${tag}: "${zoomText}"`).toMatch(/^\d+%$/);
+    expect(zoomText, `status bar zoom is not a percentage at ${tag}: "${zoomText}"`).toMatch(/\d+\s*%/);
 
     // ── Visual record ───────────────────────────────────────────────────────
     await page.screenshot({ path: `artifacts/browser/paper-profile-studio-${tag}.png`, fullPage: false });

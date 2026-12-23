@@ -175,8 +175,12 @@ async function pixelsPerMm(page: Page): Promise<number> {
 
 /** The zoom percentage the Studio status bar states. */
 async function zoomPercent(page: Page): Promise<number> {
-  const text = await page.locator('.pp-studio__status [data-status="zoom"]').innerText();
-  return Number.parseInt(text, 10);
+  // `[data-status="zoom"]` is the status bar's zoom *cluster* (read-out plus the
+  // zoom in/out, Fit page and actual-size controls); the number itself is the
+  // cluster's value node.
+  const text = await page.locator('.pp-studio__zoom-value').innerText();
+  const match = text.match(/(\d+)\s*%/);
+  return match ? Number(match[1]) : Number.NaN;
 }
 
 async function blurActiveElement(page: Page): Promise<void> {
@@ -194,7 +198,7 @@ async function blurActiveElement(page: Page): Promise<void> {
  * sheet at 100%, so the fitted zoom is above 100% rather than below it.
  */
 async function fitPage(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Reset zoom to fit' }).click();
+  await page.locator('.pp-studio__zoom').getByRole('button', { name: 'Fit page' }).click();
   await expect.poll(async () => {
     const [sheet, viewport] = [await sheetBox(page), await viewportBox(page)];
     return sheet.width <= viewport.width - 2 && sheet.height <= viewport.height - 2;
@@ -399,13 +403,21 @@ test.describe('paper profile studio interactions', () => {
     await page.keyboard.press('Control+z');
     await expect(header).toHaveAttribute('aria-label', 'header at 2, 2 mm');
 
-    // ~400% — zoom steps are x1.25, so 400% is not a detent. Framing the
-    // selected field lands at 767%; three steps down is 393%, the 400%
-    // neighbourhood. The drag must still commit the same 12.00 mm.
-    await page.locator('.pp-canvas-zoom').getByRole('button', { name: /^Zoom in · Selection/ }).click();
-    await expect.poll(() => zoomPercent(page)).toBeGreaterThan(700);
+    // ~400% — the zoom steps are x1.25 from the documented 100 % baseline (the `0`
+    // key), so six steps up land at 381 %, the 400 % neighbourhood. (The old
+    // zoom-to-selection button is not part of the status bar's zoom controls any
+    // more.) The drag must still commit the same 12.00 mm.
+    await page.keyboard.press('0');
+    await expect.poll(() => zoomPercent(page), { message: 'the documented 0 key is the 100 % baseline' }).toBe(100);
     await blurActiveElement(page);
-    for (let step = 0; step < 3; step += 1) await page.keyboard.press('-');
+    // Zoom about the drag target (ctrl+wheel, x1.1 per event), so the field stays
+    // under the pointer and therefore on screen: 14 events land at 380 %.
+    const targetAt100 = await canvasField(page, 'f-header').boundingBox();
+    if (!targetAt100) throw new Error('drag target is not rendered at 100 %');
+    await page.mouse.move(targetAt100.x + targetAt100.width / 2, targetAt100.y + targetAt100.height / 2);
+    await page.keyboard.down('Control');
+    for (let step = 0; step < 14; step += 1) await page.mouse.wheel(0, -120);
+    await page.keyboard.up('Control');
     const near400 = await zoomPercent(page);
     expect(near400, 'the 400% neighbourhood of the x1.25 zoom ladder').toBeGreaterThan(350);
     expect(near400).toBeLessThan(420);
@@ -626,7 +638,7 @@ test.describe('paper profile studio interactions', () => {
 
     // Ctrl+wheel changes the on-screen size and keeps the document point under
     // the cursor fixed (within 2 screen px).
-    await page.getByRole('button', { name: 'Reset zoom to fit' }).click();
+    await page.locator('.pp-studio__zoom').getByRole('button', { name: 'Fit page' }).click();
     await expect.poll(() => zoomPercent(page)).toBe(fittedZoom);
     const beforeZoom = await sheetBox(page);
     const cursor = { x: beforeZoom.x + beforeZoom.width * 0.3, y: beforeZoom.y + beforeZoom.height * 0.4 };
@@ -710,9 +722,11 @@ test.describe('paper profile studio interactions', () => {
     const frameBefore = await frame.boundingBox();
     if (!frameBefore) throw new Error('live output iframe is not rendered');
 
-    // Rotate the paper in the design view: this is a print transform only.
+    // Rotate the paper in the design view: this is a print transform only. The turn
+    // lives in the paper inspector's transform group (the studio does not paint a
+    // canvas toolbar), and nothing is selected here, so the paper context is shown.
     await page.getByRole('tab', { name: 'Design' }).click();
-    await page.getByRole('button', { name: /Rotate paper 90° right/ }).click();
+    await page.locator('.pp-studio__inspector').getByRole('button', { name: 'Rotate 90° clockwise' }).click();
     const designAfter = await sheetBox(page);
     expect(designAfter.width / designAfter.height, 'the design sheet stays 100 x 75 mm (upright)').toBeCloseTo(100 / 75, 1);
     const headerBox = await canvasField(page, 'f-header').boundingBox();

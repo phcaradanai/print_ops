@@ -2168,7 +2168,7 @@ const en: TranslationDict = {
   'studio.status.label': 'Studio status',
   'studio.status.size': 'Paper size',
   'studio.status.dpi': 'Resolution',
-  'studio.status.zoom': 'Zoom',
+  'studio.status.zoom': 'Zoom {percent}%',
   'studio.status.selection': 'Selection',
   'studio.status.selectionOne': '1 selected',
   'studio.status.selectionNone': 'Nothing selected',
@@ -2242,6 +2242,10 @@ const en: TranslationDict = {
   'page.paperProfiles.fieldsTitle': 'Fields',
   'page.paperProfiles.appearanceTitle': 'Appearance',
   'page.paperProfiles.save': 'Save',
+  'studio.status.printScale': 'Print scale: {scale}',
+  'studio.status.linkedScale': 'Linked scale',
+  'studio.status.independentScale': 'Independent fit',
+  'studio.status.linkedScaleHint': 'Both panes share the Design zoom. Turn off to let the output pane fit its own pane.',
 };
 
 const th: TranslationDict = {
@@ -4398,7 +4402,7 @@ const th: TranslationDict = {
   'studio.status.label': 'สถานะของสตูดิโอ',
   'studio.status.size': 'ขนาดกระดาษ',
   'studio.status.dpi': 'ความละเอียด',
-  'studio.status.zoom': 'ซูม',
+  'studio.status.zoom': 'ซูม {percent}%',
   'studio.status.selection': 'สิ่งที่เลือก',
   'studio.status.selectionOne': 'เลือก 1 รายการ',
   'studio.status.selectionNone': 'ยังไม่ได้เลือก',
@@ -4472,6 +4476,10 @@ const th: TranslationDict = {
   'page.paperProfiles.fieldsTitle': 'ฟิลด์',
   'page.paperProfiles.appearanceTitle': 'รูปลักษณ์',
   'page.paperProfiles.save': 'บันทึก',
+  'studio.status.printScale': 'อัตราส่วนการพิมพ์: {scale}',
+  'studio.status.linkedScale': 'สเกลเชื่อมกัน',
+  'studio.status.independentScale': 'พอดีแผงแยกอิสระ',
+  'studio.status.linkedScaleHint': 'ทั้งสองแผงใช้ซูมเดียวกับโหมดออกแบบ ปิดเพื่อให้แผงผลพิมพ์ย่อพอดีแผงของตนเอง',
 };
 
 export const translations: Record<Locale, TranslationDict> = { en, th };

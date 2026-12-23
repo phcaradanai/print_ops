@@ -38,8 +38,8 @@
  *                        the canvas / inspector / layer-rail / modal containers
  *                        and, inside them, on the actual field nodes — the canvas
  *                        fields carry `[data-field-id]` (class `.pp-canvas-field`)
- *                        and the inspector cards carry `id="paper-field-<id>"`
- *                        (class `.pp-field-row`). A MutationObserver callback
+ *                        and the inspector's selection panel is `.pp-studio__inspector`,
+ *                        whose rows carry class `.pp-props__row`. A MutationObserver callback
  *                        batch is one React commit, so `commits` is a commit
  *                        count and `records` is a DOM-write count.
  *
@@ -157,20 +157,21 @@ type WindowedKey = Exclude<InteractionKey, 'selection'>;
 /**
  * The three surfaces that share one viewport model, each measured with the same
  * selection probe: the studio's design canvas, the expanded-canvas dialog, and
- * fullscreen editing. The modal and the fullscreen shell each contain a second
- * canvas, so every probe is scoped to its own subtree.
+ * the studio's focus mode (`data-focus="true"`, both panels unmounted) — what
+ * fullscreen editing became in the redesign. The modal and the focus state each
+ * contain a canvas, so every probe is scoped to its own subtree.
  */
 const SELECTION_SURFACES = ['canvas', 'expanded', 'fullscreen'] as const;
 type SelectionSurface = (typeof SELECTION_SURFACES)[number];
 const SURFACE_CONTAINERS: Record<SelectionSurface, string> = {
   canvas: '.pp-preview-panel',
   expanded: '.paper-preview-modal',
-  fullscreen: '.studio-shell[data-fullscreen="true"]',
+  fullscreen: '.pp-studio[data-focus="true"]',
 };
 const SURFACE_TITLES: Record<SelectionSurface, string> = {
   canvas: 'design canvas',
   expanded: 'expanded canvas (dialog)',
-  fullscreen: 'fullscreen editor',
+  fullscreen: 'focus mode (panels hidden)',
 };
 
 const SCHEMA_VERSION = 'perf-matrix/1';
@@ -532,7 +533,7 @@ async function observeCanvas(page: Page, selector: string, force = false): Promi
         const element = target instanceof Element ? target : (target.parentElement as Element | null);
         if (!element || typeof element.closest !== 'function') continue;
         if (element.closest('[data-field-id]')) fieldRecords += 1;
-        else if (element.closest('.pp-field-row')) cardRecords += 1;
+        else if (element.closest('.pp-props__row, .pp-field-row')) cardRecords += 1;
       }
       render.timeline.push([now, records.length, fieldRecords, cardRecords, sel]);
       render.commits += 1;
@@ -980,7 +981,7 @@ async function panPreviewStage(page: Page): Promise<Record<string, unknown>> {
 }
 
 async function typeIntoInspectorX(page: Page): Promise<Record<string, unknown>> {
-  const input = page.locator('.pp-props input[aria-label="X (mm)"]').first();
+  const input = page.locator('.pp-studio__inspector .pp-props input[aria-label="X (mm)"]').first();
   await expect(input).toBeVisible();
   const valueBefore = await input.inputValue();
   const pace = createPacer(KEY_GAP_MS);
@@ -1104,13 +1105,7 @@ async function measureSelection(page: Page, surface: SelectionSurface = 'canvas'
   const container = SURFACE_CONTAINERS[surface];
   let deselects = 0;
   for (let index = 0; index < SELECTION_SAMPLES; index += 1) {
-    if (surface === 'expanded') {
-      const rows = page.locator(`${container} .paper-preview-modal__field`);
-      const rowCount = await rows.count();
-      await rows.nth(rowCount > 1 ? 1 : 0).click();
-    } else {
-      await page.keyboard.press('Escape');
-    }
+    await clearSelectionOnSurface(page, surface);
     deselects += 1;
     await page.waitForTimeout(70);
     await page.evaluate(() => {
@@ -1137,16 +1132,36 @@ interface SurfaceSelection {
   window: WindowResult;
 }
 
-/** One unmeasured gesture on the surface, so the first measured click is not the one paying its layout. */
-async function warmUpSelection(page: Page, surface: SelectionSurface): Promise<void> {
+/**
+ * Clears the current selection on one surface, without leaving that surface.
+ *
+ * The design canvas and the expanded dialog clear with Escape; focus mode must
+ * not (the studio treats Escape as "leave focus mode" when nothing is selected,
+ * which would unmount the probe container), so there the selection is cleared by
+ * clicking empty canvas — the same operator gesture, from the documented stage
+ * contract.
+ */
+async function clearSelectionOnSurface(page: Page, surface: SelectionSurface): Promise<void> {
   const container = SURFACE_CONTAINERS[surface];
   if (surface === 'expanded') {
     const rows = page.locator(`${container} .paper-preview-modal__field`);
     const rowCount = await rows.count();
     await rows.nth(rowCount > 1 ? 1 : 0).click();
-  } else {
-    await page.keyboard.press('Escape');
+    return;
   }
+  if (surface === 'fullscreen') {
+    const viewport = await page.locator(`${container} .pp-canvas-viewport`).boundingBox();
+    if (!viewport) throw new Error('focus-mode canvas viewport has no box');
+    await page.mouse.click(viewport.x + 4, viewport.y + 4);
+    return;
+  }
+  await page.keyboard.press('Escape');
+}
+
+/** One unmeasured gesture on the surface, so the first measured click is not the one paying its layout. */
+async function warmUpSelection(page: Page, surface: SelectionSurface): Promise<void> {
+  const container = SURFACE_CONTAINERS[surface];
+  await clearSelectionOnSurface(page, surface);
   await page.waitForTimeout(120);
   await page.locator(`${container} [data-field-id="${TARGET_FIELD_ID}"]`).click();
   await page.waitForTimeout(180);
@@ -1193,7 +1208,7 @@ async function installEditProbe(page: Page): Promise<void> {
     const state = (window as unknown as { __ppMatrix?: Record<string, any> }).__ppMatrix;
     if (!state) throw new Error('instrumentation was not installed');
     const fieldSelector = `[data-field-id="${CSS.escape(fieldId)}"]`;
-    const inputSelector = '.pp-props input[aria-label="X (mm)"]';
+    const inputSelector = '.pp-studio__inspector .pp-props input[aria-label="X (mm)"]';
     const field = document.querySelector(fieldSelector) as HTMLElement | null;
     const input = document.querySelector(inputSelector) as HTMLInputElement | null;
     if (!field || !input) throw new Error('edit probe targets are missing');
@@ -1937,16 +1952,17 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
       await page.goto('/paper-profiles');
       await expect(page.locator('.paper-profiles-page')).toBeVisible();
       await page.getByRole('button', { name: `Edit: Perf ${count} fields` }).click();
-      await expect(page.locator('.studio-shell')).toBeVisible({ timeout: 60_000 });
+      await expect(page.locator('.pp-studio')).toBeVisible({ timeout: 60_000 });
       await expect(page.locator('.pp-canvas-field')).toHaveCount(count, { timeout: 120_000 });
-      await expect(page.locator('.studio-shell')).toHaveAttribute('data-mode', 'design');
+      await expect(page.locator('.pp-studio')).toHaveAttribute('data-mode', 'design');
+      await expect(page.locator('.pp-studio__mode[data-mode="design"]')).toHaveAttribute('aria-selected', 'true');
     });
     const openMs = Date.now() - openStart;
 
     await installInstrumentation(page);
     await observeCanvas(page, '.pp-preview-stage', true);
-    await observeCanvas(page, '.pp-studio-inspector', true);
-    await observeCanvas(page, '.studio-shell__rail', true);
+    await observeCanvas(page, '.pp-studio__inspector', true);
+    await observeCanvas(page, '.pp-studio__rail', true);
 
     if (!environment) {
       const hardwareConcurrency = await page.evaluate(() => navigator.hardwareConcurrency);
@@ -1959,14 +1975,14 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
       appRenderCounter.found = keys.length > 0;
       appRenderCounter.note = keys.length > 0
         ? `window exposes ${keys.join(', ')} — candidate render counters`
-        : 'the app exposes no render counter and no [data-pp-field] hook; renders are counted as MutationObserver records on the canvas/inspector/rail containers and on the field nodes that carry [data-field-id] (canvas) / #paper-field-<id> (inspector cards)';
+        : 'the app exposes no render counter and no [data-pp-field] hook; renders are counted as MutationObserver records on the canvas/inspector/rail containers and on the field nodes that carry [data-field-id] (canvas) / .pp-props__row (inspector rows)';
     }
     const uaMemory = await probeUaSpecificMemory(page);
 
     const dom = await page.evaluate((count) => ({
       nodes: document.querySelectorAll('*').length,
       canvasFields: document.querySelectorAll('[data-field-id]').length,
-      fieldCards: document.querySelectorAll('.pp-field-row').length,
+      propertyRows: document.querySelectorAll('.pp-studio__inspector .pp-props__row').length,
       sheets: document.querySelectorAll('.pp-preview-stage').length,
       expected: count,
     }), count);
@@ -2006,7 +2022,10 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
 
     // Expanded canvas: the same viewport model as the design canvas. Measure
     // selection inside the dialog first, then zoom and pan the same stage.
-    await page.getByRole('button', { name: 'Expand canvas' }).click();
+    // The command is the studio toolbar's overflow-menu item (the design pane's
+    // canvas toolbar is not painted inside the studio).
+    await page.locator('.pp-studio__menu summary').click();
+    await page.locator('.pp-studio__menu').getByRole('menuitem', { name: 'Expand canvas' }).click();
     await expect(page.locator('.paper-preview-modal__sheet-stage')).toBeVisible();
     await observeCanvas(page, '.paper-preview-modal__canvas', true);
     const expandedSelection = await measureSelectionSurface(page, 'expanded', uaMemory);
@@ -2034,11 +2053,22 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
 
     await page.getByRole('button', { name: 'Close Preview' }).click();
     await expect(page.locator('.paper-preview-modal')).toHaveCount(0);
+    // Choosing an item in the toolbar's overflow menu leaves the <details> open;
+    // its sheet floats over the inspector, so the operator dismisses it explicitly
+    // before the measured interactions continue.
+    if (await page.locator('.pp-studio__menu-sheet').isVisible()) {
+      await page.locator('.pp-studio__menu summary').click();
+    }
+    await expect(page.locator('.pp-studio__menu-sheet')).toBeHidden();
 
     // Fullscreen editing: the shell grows, the canvas viewport is the same object,
     // so the same probe must produce the same behaviour.
-    await page.getByRole('button', { name: 'Enter fullscreen editing' }).click();
-    await expect(page.locator('.studio-shell[data-fullscreen="true"]')).toBeVisible();
+    await page.getByRole('button', { name: 'Hide panels (focus canvas)' }).click();
+    await expect(page.locator('.pp-studio[data-focus="true"]')).toBeVisible();
+    // "Fullscreen" is the panels leaving the screen; the canvas keeps the same
+    // viewport object, so the published state stays directly comparable.
+    await expect(page.locator('.pp-studio__inspector')).toHaveCount(0);
+    await expect(page.locator('.pp-studio__rail')).toHaveCount(0);
     await page.evaluate(() => new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
     }));
@@ -2049,10 +2079,10 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     // Fullscreen only hands the shell the whole viewport; the canvas viewport is
     // the same PreviewPanel instance. Assert the published state and both gesture
     // paths still work there, so fullscreen is not a separate navigation model.
-    const fullscreenContent = '.studio-shell[data-fullscreen="true"] .pp-canvas-viewport__content';
+    const fullscreenContent = '.pp-studio[data-focus="true"] .pp-canvas-viewport__content';
     const fullscreenBefore = await canvasViewportState(page, fullscreenContent);
     expect(fullscreenBefore.baseScale, 'fullscreen must publish data-canvas-base-scale').not.toBeNull();
-    const fullscreenViewport = page.locator('.studio-shell[data-fullscreen="true"] .pp-canvas-viewport');
+    const fullscreenViewport = page.locator('.pp-studio[data-focus="true"] .pp-canvas-viewport');
     const fullscreenBox = await fullscreenViewport.boundingBox();
     if (!fullscreenBox) throw new Error('fullscreen canvas viewport has no box');
     await page.mouse.move(fullscreenBox.x + fullscreenBox.width / 2, fullscreenBox.y + fullscreenBox.height / 2);
@@ -2068,8 +2098,8 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     const fullscreenPanned = await canvasViewportState(page, fullscreenContent);
     const fullscreenPanMoved = fullscreenPanned.panX !== fullscreenZoomed.panX || fullscreenPanned.panY !== fullscreenZoomed.panY;
     expect(fullscreenPanMoved, 'plain wheel must pan the fullscreen canvas').toBe(true);
-    await page.getByRole('button', { name: 'Exit fullscreen editing' }).click();
-    await expect(page.locator('.studio-shell[data-fullscreen="true"]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Show panels' }).click();
+    await expect(page.locator('.pp-studio[data-focus="true"]')).toHaveCount(0);
     (zoomEvidence as Record<string, unknown>).panMoved = panMoved;
     (zoomEvidence as Record<string, unknown>).fullscreen = {
       baseScale: fullscreenBefore.baseScale,
@@ -2080,15 +2110,21 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
 
     // Split view: the production preview is mounted, so the edit is measured
     // with the live document updating next to the canvas — the real condition.
-    await page.locator('[role="tab"][data-mode="split"]').click();
-    await expect(page.locator('.studio-shell')).toHaveAttribute('data-mode', 'split');
+    await page.locator('.pp-studio__mode[data-mode="split"]').click();
+    await expect(page.locator('.pp-studio')).toHaveAttribute('data-mode', 'split');
     await expect(page.locator('iframe[data-printops-preview-html]')).toBeVisible();
     await observeCanvas(page, '.pp-preview-stage', true);
-    await observeCanvas(page, '.pp-studio-inspector', true);
-    await observeCanvas(page, '.studio-shell__rail', true);
+    await observeCanvas(page, '.pp-studio__inspector', true);
+    await observeCanvas(page, '.pp-studio__rail', true);
     await observeCanvas(page, '.print-preview', true);
     await installPreviewProbe(page);
     await installEditProbe(page);
+
+    // With nothing selected the inspector shows the paper settings, so the edit
+    // target is selected on the canvas first and the keystroke window opens on the
+    // element properties — the same operator path the old form panel's X input was.
+    await page.locator(`.pp-studio__pane--design [data-field-id="${TARGET_FIELD_ID}"]`).click();
+    await expect(page.locator('.pp-studio__inspector .pp-props input[aria-label="X (mm)"]')).toBeVisible();
 
     const editHandle = await beginWindow(page);
     const editWall = Date.now();
@@ -2111,8 +2147,8 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
       integrity = await test.step(`${count} fields: document integrity + save round-trip`, async () => {
         const canvasFieldsAfter = await page.locator('.pp-canvas-field').count();
         expect(canvasFieldsAfter, 'the stress interactions lost canvas field nodes').toBe(count);
-        const inspectorX = Number(await page.locator('.pp-props input[aria-label="X (mm)"]').first().inputValue());
-        await page.getByRole('button', { name: 'Update Profile' }).click();
+        const inspectorX = Number(await page.locator('.pp-studio__inspector .pp-props input[aria-label="X (mm)"]').first().inputValue());
+        await page.locator('.pp-studio__bar button[data-save-status]').click();
         await expect
           .poll(() => harness.writes.filter((write) => write.method === 'PUT').length, { timeout: 30_000 })
           .toBeGreaterThan(0);
@@ -2154,7 +2190,7 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
         };
       });
       // Saving returns to the library; the editor is gone.
-      await expect(page.locator('.studio-shell')).toHaveCount(0, { timeout: 30_000 });
+      await expect(page.locator('.pp-studio')).toHaveCount(0, { timeout: 30_000 });
     }
 
     const base: Omit<CaseResult, 'verdict'> = {
@@ -2453,9 +2489,10 @@ test('selection cost breakdown (instrumented build only)', async ({ page }) => {
   await page.goto('/paper-profiles');
   await expect(page.locator('.paper-profiles-page')).toBeVisible();
   await page.getByRole('button', { name: `Edit: Perf ${count} fields` }).click();
-  await expect(page.locator('.studio-shell')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('.pp-studio')).toBeVisible({ timeout: 60_000 });
   await expect(page.locator('.pp-canvas-field')).toHaveCount(count, { timeout: 120_000 });
-  await expect(page.locator('.studio-shell')).toHaveAttribute('data-mode', 'design');
+  await expect(page.locator('.pp-studio')).toHaveAttribute('data-mode', 'design');
+  await expect(page.locator('.pp-studio__mode[data-mode="design"]')).toHaveAttribute('aria-selected', 'true');
   await page.waitForTimeout(800);
   const samples = Number(process.env.PERF_PROFILE_SAMPLES ?? '6');
   const round = (value: number | null) => (value === null ? null : Math.round(value * 100) / 100);
@@ -2523,8 +2560,8 @@ test('selection cost breakdown (instrumented build only)', async ({ page }) => {
   // Fullscreen: same viewport object, larger shell. The first click after the
   // shell grows is the one that pays the document's reflow, so two warm-up
   // gestures run before the measured window.
-  await page.getByRole('button', { name: 'Enter fullscreen editing' }).click();
-  await expect(page.locator('.studio-shell[data-fullscreen="true"]')).toBeVisible();
+  await page.getByRole('button', { name: 'Hide panels (focus canvas)' }).click();
+  await expect(page.locator('.pp-studio[data-focus="true"]')).toBeVisible();
   await page.waitForTimeout(300);
   const fullscreenCycles = await measureSurface(2);
 

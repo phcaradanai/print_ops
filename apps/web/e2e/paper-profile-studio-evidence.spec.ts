@@ -166,9 +166,10 @@ const LEGACY_PROFILE: MockProfile = {
 const EN = {
   overflow: 'The turned label is larger than the sheet, so part of it will not print at 100%.',
   scaled: 'The label is scaled down to fit the sheet, so element sizes change.',
-  policyActual: 'Actual size',
-  policyRotateMedia: 'Rotate media',
-  policyFit: 'Fit to media',
+  // The status bar states the active policy as "Print scale: <label>".
+  policyActual: 'Print scale: Actual size',
+  policyRotateMedia: 'Print scale: Rotate media',
+  policyFit: 'Print scale: Fit to media',
   insidePrintable: 'Inside printable area',
   notClipped: 'Not clipped',
   outsidePaper: 'Outside the paper',
@@ -318,7 +319,7 @@ async function setPolicy(page: Page, policy: 'actual' | 'rotate-media' | 'fit'):
   await clearSelection(page);
   await policySelect(page).selectOption(policy);
   const label = policy === 'actual' ? 'Actual size' : policy === 'rotate-media' ? 'Rotate media' : 'Fit to media';
-  await expect(page.locator('.pp-studio__status [data-status="policy"]')).toHaveText(label);
+  await expect(page.locator('.pp-studio__status [data-status="policy"]')).toHaveText(`Print scale: ${label}`);
 }
 
 /** Which way the paper is turned as it leaves the printer, read from the feed read-out. */
@@ -351,17 +352,22 @@ async function setRotation(page: Page, degrees: 0 | 90 | 180 | 270): Promise<voi
   await inDesign(page, async () => {
     const steps = ((degrees - (await currentRotation(page)) + 360) % 360) / 90;
     expect(Number.isInteger(steps), 'rotation must move in quarter turns').toBe(true);
-    const right = page.locator('.pp-studio__pane--design .pp-canvas-toolbar')
-      .getByRole('button', { name: /Rotate paper 90° right/ });
+    // Rotation is the paper inspector's transform group now; the print-side feed
+    // read-out states the result.
+    const right = page.locator('.pp-studio__inspector')
+      .getByRole('button', { name: 'Rotate 90° clockwise' });
     for (let step = 0; step < steps; step += 1) await right.click();
   });
   await expect.poll(() => currentRotation(page)).toBe(degrees);
 }
 
-/** Sets one paper mirror through the canvas toolbar and asserts its pressed state. */
+/** Sets one paper mirror through the inspector's transform group and asserts its pressed state. */
 async function setFlip(page: Page, axis: 'horizontal' | 'vertical', on: boolean): Promise<void> {
+  // The mirrors live in the paper context, so a field selection must be cleared
+  // first (the element context replaces the paper settings).
+  await clearSelection(page);
   await inDesign(page, async () => {
-    const button = page.locator('.pp-studio__pane--design .pp-canvas-toolbar')
+    const button = page.locator('.pp-studio__inspector')
       .getByRole('button', { name: axis === 'horizontal' ? 'Flip horizontally' : 'Flip vertically' });
     const pressed = (await button.getAttribute('aria-pressed')) === 'true';
     if (pressed !== on) await button.click();
@@ -600,13 +606,16 @@ test('three views at 1440x900 across rail/inspector chrome states', async ({ pag
         else await expect(page.locator('.pp-studio__inspector')).toBeVisible();
       });
       await verify(checked, mode === 'design'
-        ? 'the design canvas (label sheet + canvas toolbar) is rendered'
+        ? 'the design canvas (label sheet + canvas viewport) is rendered'
         : mode === 'preview'
           ? 'the live output renders the production document iframe'
           : 'split view renders both the design pane and the output pane', async () => {
         if (mode === 'design') {
-          await expect(page.locator('.pp-studio__pane--design .pp-preview-panel .pp-canvas-toolbar')).toBeVisible();
           await expect(page.locator('.pp-studio__pane--design .pp-canvas-viewport')).toBeVisible();
+          expect(
+            await page.locator('.pp-studio__pane--design .pp-canvas-field').count(),
+            'the design pane must draw the label fields',
+          ).toBeGreaterThan(0);
         } else if (mode === 'preview') {
           await expect(page.locator('.pp-studio__pane--output iframe[data-printops-preview-html]')).toBeVisible();
           // The output pane is the production document with bare chrome: the policy
@@ -737,17 +746,22 @@ test('workspace parity: zoom readout and canvas scale in studio, expanded dialog
   await setMode(page, 'design');
 
   const studioBaseScale = page.locator('.pp-studio__canvas [data-canvas-base-scale]').first();
-  const studioReadout = page.locator('.pp-studio__canvas .pp-canvas-zoom__value');
+  // The status bar's zoom cluster holds the read-out (the floating canvas pill is
+  // not painted inside the studio).
+  const studioReadout = page.locator('.pp-studio__status .pp-studio__zoom-value');
   const studioChecks: string[] = [];
-  await verify(studioChecks, 'studio: zoom controls are present (zoom out, readout, zoom in, reset to fit, fit selection)', async () => {
-    const controls = page.locator('.pp-studio__canvas .pp-canvas-zoom');
+  await verify(studioChecks, 'studio: zoom controls are present in the status bar (zoom out, readout, zoom in, fit page, actual size)', async () => {
+    // The floating canvas pill is not part of the studio chrome any more; the zoom
+    // cluster is the status bar's `.pp-studio__zoom` (read-out + four controls).
+    const controls = page.locator('.pp-studio__status .pp-studio__zoom');
     await expect(controls).toBeVisible();
-    await expect(controls).toHaveAttribute('role', 'group');
-    await expect(controls.getByRole('button')).toHaveCount(5);
+    await expect(controls).toHaveAttribute('data-status', 'zoom');
+    await expect(controls.getByRole('button')).toHaveCount(4);
+    await expect(controls.locator('.pp-studio__zoom-value')).toHaveText(/\d+\s*%/);
   });
   await verify(studioChecks, 'studio: the zoom readout states a whole percentage', async () => {
     await expect(studioReadout).toBeVisible();
-    expect(((await studioReadout.textContent()) ?? '').trim()).toMatch(/^\d+%$/);
+    expect(((await studioReadout.textContent()) ?? '').trim()).toMatch(/\d+\s*%/);
   });
   await verify(studioChecks, 'studio: data-canvas-base-scale is published as a finite px-per-mm scale', async () => {
     await expect(studioBaseScale).toHaveCount(1);
@@ -764,8 +778,9 @@ test('workspace parity: zoom readout and canvas scale in studio, expanded dialog
     group: '2-workspace-parity',
   });
 
-  // Expanded canvas dialog: the studio's own "Expand canvas" command.
-  await page.locator('.pp-studio__pane--design .pp-canvas-toolbar').getByRole('button', { name: 'Expand canvas' }).click();
+  // Expanded canvas dialog: the studio toolbar's own "Expand canvas" menu command.
+  await page.locator('.pp-studio__menu summary').click();
+  await page.locator('.pp-studio__menu').getByRole('menuitem', { name: 'Expand canvas' }).click();
   const dialog = page.locator('.paper-preview-modal');
   await expect(dialog).toBeVisible();
   const dialogChecks: string[] = [];
@@ -811,23 +826,28 @@ test('workspace parity: zoom readout and canvas scale in studio, expanded dialog
     await expect(page.locator('.pp-studio__rail')).toHaveCount(0);
     await expect(page.locator('.pp-studio__inspector')).toHaveCount(0);
   });
-  await verify(fullscreenChecks, 'focus mode: zoom controls and the readout remain on the canvas header', async () => {
-    const controls = page.locator('.pp-studio[data-focus="true"] .pp-canvas-zoom');
+  await verify(fullscreenChecks, 'focus mode: zoom controls and the readout remain in the status bar', async () => {
+    const controls = page.locator('.pp-studio[data-focus="true"] .pp-studio__status .pp-studio__zoom');
     await expect(controls).toBeVisible();
-    await expect(controls.getByRole('button')).toHaveCount(5);
-    await expect(page.locator('.pp-studio[data-focus="true"] .pp-canvas-zoom__value')).toBeVisible();
+    await expect(controls.getByRole('button')).toHaveCount(4);
+    await expect(controls.locator('.pp-studio__zoom-value')).toBeVisible();
   });
   await verify(fullscreenChecks, 'focus mode: data-canvas-base-scale is published', async () => {
     const base = page.locator('.pp-studio[data-focus="true"] [data-canvas-base-scale]').first();
     await expect(base).toHaveCount(1);
     expect(Number(await base.getAttribute('data-canvas-base-scale'))).toBeGreaterThan(0);
   });
-  const fullscreenReadout = page.locator('.pp-studio[data-focus="true"] .pp-canvas-zoom__value');
-  const fullscreenBefore = Number((((await fullscreenReadout.textContent()) ?? '0%').replace('%', '')));
+  const fullscreenReadout = page.locator('.pp-studio[data-focus="true"] .pp-studio__zoom-value');
+  // The read-out is "Zoom 380%": take the number, not the label.
+  const readoutPercent = async () => Number((((await fullscreenReadout.textContent()) ?? '').match(/\d+/) ?? ['0'])[0]);
+  const fullscreenBefore = await readoutPercent();
   await ctrlWheel(page, page.locator('.pp-studio[data-focus="true"] .pp-canvas-viewport'));
   await verify(fullscreenChecks, `focus mode: ctrl+wheel zooms and the status bar follows (readout ${fullscreenBefore}% -> higher)`, async () => {
-    await expect.poll(async () => Number((((await fullscreenReadout.textContent()) ?? '0%').replace('%', '')))).toBeGreaterThan(fullscreenBefore);
-    await expect.poll(async () => (await statusValue(page, 'zoom'))).toBe(((await fullscreenReadout.textContent()) ?? '').trim());
+    await expect.poll(readoutPercent).toBeGreaterThan(fullscreenBefore);
+    // The status bar states the same number the canvas publishes (one controller).
+    await expect
+      .poll(async () => ((await page.locator('.pp-studio__status .pp-studio__zoom').innerText()) ?? '').replace(/\s+/g, ' '))
+      .toContain(((await fullscreenReadout.textContent()) ?? '').trim());
   });
   await shot(page, 'parity-fullscreen-zoom.png', {
     locale: 'en',

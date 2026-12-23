@@ -203,15 +203,11 @@ function contains(outer: { x: number; y: number; width: number; height: number }
 }
 
 /**
- * BLOCKED — Presets has no reachable entry point in the studio.
+ * Presets entry point.
  *
- * The Presets trigger lives in `PaperProfileCommandBar`/`PaperProfilePageHeader`,
- * which the full-bleed studio now paints over: the header is still in the DOM but
- * cannot receive input, so the two preset-menu tests below cannot open it. The fix
- * is a Presets entry in the studio toolbar menu (`.pp-studio__menu`); when it lands
- * `presetEntryPoint()` resolves and every assertion in both tests runs unchanged.
- * Until then they fail on the missing entry point immediately instead of burning a
- * full 30 s actionability timeout.
+ * The preset menu is the shared `PresetMenu` component, hosted in the studio
+ * toolbar's actions slot: its trigger is a button inside `.pp-studio__bar`
+ * (beside Save) and the sheet it opens is `.pp-presets-menu` with role="menu".
  */
 function presetEntryPoint(page: Page) {
   return page.locator('.pp-studio__bar').getByRole('button', { name: /preset/i }).first();
@@ -219,9 +215,11 @@ function presetEntryPoint(page: Page) {
 
 async function openPresetMenu(page: Page) {
   const trigger = presetEntryPoint(page);
-  await expect(trigger, 'BLOCKED: entry point missing from the studio toolbar menu — see report').toHaveCount(1);
+  await expect(trigger, 'the studio toolbar must expose the Presets trigger').toHaveCount(1);
   await trigger.click();
-  return { trigger, menu: page.locator('.pp-presets-menu') };
+  const menu = page.locator('.pp-presets-menu');
+  await expect(menu).toBeVisible();
+  return { trigger, menu };
 }
 
 for (const viewport of DESKTOP_VIEWPORTS) {
@@ -259,7 +257,6 @@ for (const viewport of DESKTOP_VIEWPORTS) {
       expect(bodyScrolls, 'application shell must not double-scroll the editor').toBe(false);
     });
 
-    // BLOCKED: entry point missing from the studio toolbar menu — see report.
     test(`preset menu is not clipped by the editor chrome ${tag}`, async ({ page }) => {
       await openEditor(page);
       await editMixedProfile(page);
@@ -453,9 +450,17 @@ test.describe('paper profile controls', () => {
     await expect(props.getByLabel('X (mm)')).toBeVisible();
     await expect(props.getByRole('button', { name: 'Bold' })).toBeVisible();
 
-    await page.getByRole('button', { name: /Rotate paper 90° right/ }).click();
+    // Rotate/flip are the paper inspector's transform group now (the studio does
+    // not paint a canvas toolbar): deselect to reach them, turn the paper, then
+    // pick the field back up for the resize step below.
+    await firstField.focus();
+    await page.keyboard.press('Escape');
+    await expect(context).toContainText('Paper');
+    await inspector.getByRole('button', { name: 'Rotate 90° clockwise' }).click();
     await expect(page.locator('.pp-feed-preview')).toContainText('90°');
     await expect(page.locator('[data-printops-transform-layer]')).toHaveCount(0);
+    await firstField.click();
+    await expect(props.getByLabel('X (mm)')).toBeVisible();
     await page.screenshot({ path: process.env.PP_SCREENSHOT ?? 'test-results/pp-properties.png' });
 
     // Drag the corner grip: a text field's box height scales its font size, so the
@@ -734,7 +739,6 @@ test.describe('paper profile popup layers', () => {
     await page.setViewportSize({ width: 1100, height: 720 });
   });
 
-  // BLOCKED: entry point missing from the studio toolbar menu — see report.
   test('preset menu closes on Escape, outside click and selection', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
@@ -756,23 +760,32 @@ test.describe('paper profile popup layers', () => {
     await expect(trigger).toBeFocused();
   });
 
-  // BLOCKED: entry point missing from the studio toolbar menu — see report.
   test('drawers fit the viewport and scroll internally', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
 
-    // The fields / appearance / import drawers are opened from the page header,
-    // which the full-bleed studio now covers. They need entries in the studio
-    // toolbar menu before the drawer contract below can run.
+    // The fields / appearance / import drawers moved from the page header into the
+    // studio toolbar's overflow menu (`.pp-studio__menu`), the only chrome the
+    // full-bleed studio leaves reachable.
     const studioMenu = page.locator('.pp-studio__menu');
-    await studioMenu.locator('summary').click();
+    const sheet = studioMenu.locator('.pp-studio__menu-sheet');
+    // <details> keeps the sheet in the DOM but not rendered while closed, so the
+    // menu is reopened between drawers instead of assuming it stayed open.
+    const openMenu = async () => {
+      if (!(await studioMenu.evaluate((el) => (el as HTMLDetailsElement).open))) {
+        await studioMenu.locator('summary').click();
+      }
+      await expect(sheet).toBeVisible();
+    };
+    await openMenu();
     for (const name of [/fields/i, /style|appearance/i, /import/i]) {
       await expect(
         studioMenu.getByRole('menuitem', { name }),
-        'BLOCKED: entry point missing from the studio toolbar menu — see report',
+        `the studio overflow menu must offer a "${String(name)}" entry`,
       ).toHaveCount(1);
     }
     for (const name of [/fields/i, /style|appearance/i, /import/i]) {
+      await openMenu();
       await studioMenu.getByRole('menuitem', { name }).first().click();
       const drawer = page.locator('.ui-drawer');
       await expect(drawer).toBeVisible();
@@ -790,7 +803,10 @@ test.describe('paper profile popup layers', () => {
 
     // The expanded canvas is the studio's own "Expand canvas" command in the
     // canvas toolbar (the page-header full-screen button is no longer reachable).
-    await page.locator('.pp-canvas-toolbar').getByRole('button', { name: 'Expand canvas' }).click();
+    // The command lives in the studio toolbar's overflow menu: the design pane no
+    // longer paints a canvas toolbar.
+    await page.locator('.pp-studio__menu summary').click();
+    await page.locator('.pp-studio__menu').getByRole('menuitem', { name: 'Expand canvas' }).click();
     const modal = page.locator('.paper-preview-modal').first();
     await expect(modal).toBeVisible();
     const bodyOverflow = await page.evaluate(() => document.body.style.overflow);

@@ -154,9 +154,9 @@
   align-items: center;
   padding: 0.14rem;
   margin-top: 0.05rem;
-  border: 2px solid var(--state-danger-text);
+  border: 2px solid var(--neutral-border-strong);
   border-radius: var(--rounded-pill);
-  background: var(--state-danger-surface);
+  background: var(--neutral-subtle);
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 .ui-switch__thumb {
@@ -164,10 +164,10 @@
   width: 1.25rem;
   height: 1.25rem;
   place-items: center;
-  border: 1px solid var(--state-danger-text);
+  border: 1px solid var(--neutral-border-strong);
   border-radius: 50%;
   background: var(--neutral-surface);
-  color: var(--state-danger-text);
+  color: var(--neutral-text-muted);
   transform: translateX(0);
   transition: color 120ms ease, border-color 120ms ease, transform 120ms ease;
 }
@@ -179,9 +179,9 @@
 }
 .ui-switch__copy { display: grid; min-width: 0; gap: 0.1rem; }
 .ui-switch__label { font-size: var(--font-body-size); font-weight: 600; line-height: 1.4; }
-.ui-switch__state { font-size: var(--font-label-size); font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; white-space: nowrap; }
+.ui-switch__state { font-size: var(--font-label-size); font-weight: 650; line-height: 1.4; overflow-wrap: anywhere; white-space: normal; }
 .ui-switch__state--on { color: var(--state-success-text); }
-.ui-switch__state--off { color: var(--state-danger-text); }
+.ui-switch__state--off { color: var(--neutral-text-muted); }
 /* Thai copy has no spaces between words, so it only breaks with an explicit
    overflow-wrap; without white-space:normal the inherited nowrap (removed above,
    but kept here for safety) pushed the description out of the panel. */

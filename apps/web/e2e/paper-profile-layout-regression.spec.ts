@@ -162,7 +162,17 @@ test.describe('Paper Profile screenshot regression', () => {
     await expect(saveButton).toHaveAttribute('data-save-status', /clean|dirty|saving|saved|error/);
     const saveBox = await saveButton.boundingBox();
     expect(saveBox).not.toBeNull();
-    expect(saveBox!.width, 'save status collapsed under the icons').toBeGreaterThan(80);
+    // 5rem is the control's own floor; what the operator needs is the label itself
+    // to be whole inside the control and the control not to leave the toolbar.
+    expect(saveBox!.width, 'save status collapsed under the icons').toBeGreaterThanOrEqual(80);
+    const saveLabel = await saveButton.evaluate((element) => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+      text: (element.textContent ?? '').trim(),
+    }));
+    expect(saveLabel.text, 'the save control lost its label').not.toBe('');
+    expect(saveLabel.scrollWidth, 'the save label is clipped inside its control')
+      .toBeLessThanOrEqual(saveLabel.clientWidth + 1);
     expect(saveBox!.x + saveBox!.width, 'save status leaves the toolbar').toBeLessThanOrEqual(901);
 
     const sectionToggle = inspector.locator('.ui-collapsible__toggle').first();

@@ -33,7 +33,7 @@ import { StudioInspector } from './studio/StudioInspector.js';
 import { StudioRail } from './studio/StudioRail.js';
 import { StudioToolbar } from './studio/StudioToolbar.js';
 import { PresetMenu } from './components/PresetMenu.js';
-import { useStudioZoomReadout } from './hooks/useCanvasViewport.js';
+import { getStudioZoomCommands, useStudioZoomReadout } from './hooks/useCanvasViewport.js';
 import {
   INSPECTOR_MIN_PX, RAIL_MIN_PX, clampSplit, type StudioMode,
 } from './studio/studioTypes.js';
@@ -90,11 +90,27 @@ export function PaperStudio({
   const [mode, setMode] = useState<StudioMode>('design');
   const [railOpen, setRailOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [railWidth, setRailWidth] = useState(RAIL_MIN_PX + 8);
-  const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_MIN_PX + 4);
+  const [railWidth, setRailWidth] = useState(RAIL_MIN_PX);
+  const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_MIN_PX);
   const [split, setSplit] = useState(0.5);
   const [focusMode, setFocusMode] = useState(false);
   const zoom = useStudioZoomReadout();
+  // Split View compares the design with the printed page, so both panes share one
+  // display scale by default; an operator can still let the output pane fit itself.
+  const [linkedScale, setLinkedScale] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('printops.studio.linkedScale') !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('printops.studio.linkedScale', linkedScale ? 'on' : 'off');
+    } catch {
+      // Storage is optional: a blocked localStorage must not break the editor.
+    }
+  }, [linkedScale]);
   const canvasAreaRef = useRef<HTMLDivElement>(null);
 
   // Full bleed also means the application's navigation leaves the screen; the
@@ -164,6 +180,7 @@ export function PaperStudio({
         onOpenCalibration={onOpenCalibration}
         onOpenAcceptance={onOpenAcceptance}
         onOpenDrawer={popups.openDrawer}
+        onOpenFullPreview={popups.openFullPreview}
         onExport={() => persistence.exportAll()}
         focusMode={focusMode}
         onToggleFocus={() => setFocusMode((value) => !value)}
@@ -207,7 +224,8 @@ export function PaperStudio({
               fields={editor.ux.dynamicFields}
               values={sampleValues(editor.ux.dynamicFields)}
               outputPolicy={outputPolicy}
-              layout="fit"
+              layout={linkedScale ? 'linked' : 'fit'}
+              linkedZoom={zoom / 100}
               chrome="bare"
             />
           </section>
@@ -279,13 +297,57 @@ export function PaperStudio({
         <span data-status="size">{`${Number(geometry.output.widthMm.toFixed(1))} × ${Number(geometry.output.heightMm.toFixed(1))} mm`}</span>
         <span data-status="dots">{`${geometry.output.widthDots} × ${geometry.output.heightDots} dots`}</span>
         <span data-status="dpi">{`${geometry.dpi} DPI`}</span>
-        <span data-status="zoom">{`${zoom}%`}</span>
+        <span className="pp-studio__zoom" data-status="zoom">
+          <button
+            type="button"
+            aria-label={t('page.paperProfiles.zoomOut')}
+            onClick={() => getStudioZoomCommands()?.zoomOut()}
+          >
+            <PaperProfileIcon name="minus" />
+          </button>
+          <span className="pp-studio__zoom-value">
+            {t('studio.status.zoom').replace('{percent}', String(zoom))}
+          </span>
+          <button
+            type="button"
+            aria-label={t('page.paperProfiles.zoomIn')}
+            onClick={() => getStudioZoomCommands()?.zoomIn()}
+          >
+            <PaperProfileIcon name="plus" />
+          </button>
+          <button
+            type="button"
+            aria-label={t('page.paperProfiles.fitPage')}
+            onClick={() => getStudioZoomCommands()?.fitPage()}
+          >
+            <PaperProfileIcon name="expand" />
+          </button>
+          <button
+            type="button"
+            aria-label={t('page.paperProfiles.actualSize')}
+            onClick={() => getStudioZoomCommands()?.actualSize()}
+          >
+            <PaperProfileIcon name="ruler" />
+          </button>
+        </span>
+        <button
+          type="button"
+          className="pp-studio__status-toggle"
+          data-status="linked-scale"
+          aria-pressed={linkedScale}
+          onClick={() => setLinkedScale((value) => !value)}
+          title={t('studio.status.linkedScaleHint')}
+        >
+          {linkedScale ? t('studio.status.linkedScale') : t('studio.status.independentScale')}
+        </button>
         <span data-status="selection">
           {selectionCount === 0 ? t('studio.status.selectionNone')
             : selectionCount === 1 ? t('studio.status.selectionOne')
               : t('studio.status.selectionMany').replace('{count}', String(selectionCount))}
         </span>
-        <span data-status="policy">{outputPolicyLabel(translate, outputPolicy)}</span>
+        <span data-status="policy">
+          {t('studio.status.printScale').replace('{scale}', outputPolicyLabel(translate, outputPolicy))}
+        </span>
         <span className="pp-studio__grow" />
         {geometry.issues.length > 0 && (
           <span className="pp-studio__status-warn" role="alert" title={translate(geometry.issues[0]!.messageKey as never)}>
