@@ -23,7 +23,7 @@
  * stale document equal-by-reference to the previous one.
  */
 
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PaperOutputPolicy } from '@printerops/domain';
 import { getErrorAdvice } from '../../../lib/jobErrorAdvice.js';
 import { useLocale } from '../../../i18n/index.js';
@@ -80,7 +80,12 @@ function useFitZoom(enabled: boolean, widthMm: number, heightMm: number) {
       const paperHeight = heightMm * (96 / 25.4);
       if (!(box.width > 0) || !(box.height > 0) || !(paperWidth > 0) || !(paperHeight > 0)) return;
       const next = Math.min(1, (box.width - 56) / paperWidth, (box.height - 56) / paperHeight);
-      setZoom(Number.isFinite(next) && next > 0 ? Number(next.toFixed(4)) : 1);
+      setZoom((current) => {
+        if (!(Number.isFinite(next) && next > 0)) return current === 1 ? current : 1;
+        const rounded = Number(next.toFixed(4));
+        // Sub-pixel jitter must not re-render the pane.
+        return Math.abs(rounded - current) < 0.0015 ? current : rounded;
+      });
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -95,6 +100,11 @@ function useFitZoom(enabled: boolean, widthMm: number, heightMm: number) {
   }, [enabled, widthMm, heightMm]);
   return { stageRef, zoom };
 }
+
+/** A third change inside this window starts trailing-edge coalescing. */
+const BURST_WINDOW_MS = 300;
+const BURST_THRESHOLD = 3;
+const TRAILING_COMMIT_MS = 180;
 
 export function PrintPreview({
   form,
@@ -123,6 +133,60 @@ export function PrintPreview({
     [deferredForm, deferredFields, calibration, values, outputPolicy],
   );
   const { geometry, summary, issues } = preview;
+  // Hold the last committed document: a new document is swapped in on the next frame,
+  // so the pane never blanks between renders. React compares the string, so an
+  // unchanged document never touches the iframe at all.
+  // Commit policy: a discrete edit reaches the production preview immediately, but no
+  // swap happens while a pointer gesture is in flight - the document is committed once
+  // on release, so dragging and resizing never re-load the sandboxed document.
+  const [committedHtml, setCommittedHtml] = useState(preview.html);
+  const gestureRef = useRef(false);
+  const commitTimesRef = useRef<number[]>([]);
+  const trailingRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (preview.html === committedHtml || gestureRef.current) return undefined;
+    const now = Date.now();
+    const recent = commitTimesRef.current.filter((time) => now - time < BURST_WINDOW_MS);
+    commitTimesRef.current = recent;
+    // A burst (typing, holding an arrow key) commits on the trailing edge so the
+    // sandboxed document is not reloaded per keystroke; a discrete edit stays instant.
+    if (recent.length >= BURST_THRESHOLD) {
+      if (trailingRef.current !== null) window.clearTimeout(trailingRef.current);
+      trailingRef.current = window.setTimeout(() => {
+        trailingRef.current = null;
+        commitTimesRef.current.push(Date.now());
+        setCommittedHtml(preview.html);
+      }, TRAILING_COMMIT_MS);
+      return undefined;
+    }
+    recent.push(now);
+    setCommittedHtml(preview.html);
+    return undefined;
+  }, [preview.html, committedHtml]);
+  useEffect(() => () => {
+    if (trailingRef.current !== null) window.clearTimeout(trailingRef.current);
+  }, []);
+  useEffect(() => {
+    // A press anywhere in the studio holds the preview; release commits the final
+    // document immediately.
+    const end = () => {
+      if (!gestureRef.current) return;
+      gestureRef.current = false;
+      setCommittedHtml((current) => (current === preview.html ? current : preview.html));
+    };
+    const start = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      gestureRef.current = true;
+    };
+    document.addEventListener('pointerdown', start, true);
+    document.addEventListener('pointerup', end, true);
+    document.addEventListener('pointercancel', end, true);
+    return () => {
+      document.removeEventListener('pointerdown', start, true);
+      document.removeEventListener('pointerup', end, true);
+      document.removeEventListener('pointercancel', end, true);
+    };
+  }, [preview.html]);
   const fit = useFitZoom(layout === 'fit', geometry.output.widthMm, geometry.output.heightMm);
   // Linked scale: the sheet is displayed at exactly the design canvas's zoom, so the
   // two panes can be compared without a mental conversion.
@@ -155,7 +219,7 @@ export function PrintPreview({
             className="print-preview__frame"
             title={t('page.paperProfiles.previewFrameTitle')}
             data-printops-preview-html="true"
-            srcDoc={preview.html}
+            srcDoc={committedHtml}
             sandbox=""
           />
         </div>

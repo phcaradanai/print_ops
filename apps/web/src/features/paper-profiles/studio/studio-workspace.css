@@ -1099,16 +1099,24 @@ html[data-pp-studio='on'] .app-content {
   order: 1;
 }
 
-/* Split View: both stages centre their sheet on the same axis. */
+/* Split View centring: the stage owns a fixed box and centres the sheet inside it.
+   An auto-basis stage made the box follow the sheet, and the fit scaler measured
+   that box - sheet and stage chased each other at 60 Hz with Linked scale off. */
 .pp-studio .print-preview {
   display: flex;
+  min-height: 0;
   flex-direction: column;
-  justify-content: center;
 }
 
 .pp-studio .print-preview__stage {
-  flex: 0 0 auto;
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
 }
+
 
 /* Layer rows keep a one-line name and reveal the full label on hover. */
 .pp-studio__layer-name {

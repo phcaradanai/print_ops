@@ -97,6 +97,9 @@ export function PaperStudio({
   const [split, setSplit] = useState(0.5);
   const [focusMode, setFocusMode] = useState(false);
   const zoom = useStudioZoomReadout();
+  // The production preview memo depends on this object's identity: rebuilding it per
+  // render reloaded the sandboxed iframe on every pointer move (the flicker).
+  const previewValues = useMemo(() => sampleValues(editor.ux.dynamicFields), [editor.ux.dynamicFields]);
   const zoomLimits = canvasZoomLimits(zoom / 100);
   // Split View compares the design with the printed page, so both panes share one
   // display scale by default; an operator can still let the output pane fit itself.
@@ -231,7 +234,7 @@ export function PaperStudio({
             <PrintPreview
               form={editor.form}
               fields={editor.ux.dynamicFields}
-              values={sampleValues(editor.ux.dynamicFields)}
+              values={previewValues}
               outputPolicy={outputPolicy}
               layout={linkedScale ? 'linked' : 'fit'}
               linkedZoom={zoom / 100}
