@@ -91,7 +91,7 @@ export function PaperStudio({
   const [railOpen, setRailOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [railWidth, setRailWidth] = useState(RAIL_MIN_PX + 8);
-  const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_MIN_PX + 8);
+  const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_MIN_PX + 4);
   const [split, setSplit] = useState(0.5);
   const [focusMode, setFocusMode] = useState(false);
   const zoom = useStudioZoomReadout();
