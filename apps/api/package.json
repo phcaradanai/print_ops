@@ -1,6 +1,6 @@
 {
   "name": "@printerops/api",
-  "version": "0.1.86",
+  "version": "0.1.87",
   "private": true,
   "type": "module",
   "main": "dist/server.js",
