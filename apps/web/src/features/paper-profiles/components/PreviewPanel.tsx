@@ -1,9 +1,11 @@
 import { useLayoutEffect, useRef, type RefObject, useState, useEffect } from 'react';
+import type { PaperLayoutDiagnostic } from '@printerops/shared';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import type { PaperProfilePopups } from '../hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from '../hooks/useCanvasInteraction.js';
 import { CANVAS_ZOOM_STEP, useCanvasViewport } from '../hooks/useCanvasViewport.js';
-import { actualSizePercent, CSS_PX_PER_MM, getDesignPaperGeometry } from '../model/geometry.js';
+import { actualSizePercent, CSS_PX_PER_MM, getDesignPaperGeometry, getVisualPaperGeometry } from '../model/geometry.js';
+import { paperRectMm } from '../model/fieldPlacement.js';
 import { displayValue, toPixels } from '../model/units.js';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection.js';
 import { CanvasToolbar, type CanvasOptions } from './CanvasToolbar.js';
@@ -14,7 +16,7 @@ import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
 import { perfBegin, perfEnd, perfEndCycle, perfSpan } from '../model/perfTrace.js';
 
-export function PreviewPanel({ editor, popups, interaction, options, setOptions, sheetRef, artwork, t }: {
+export function PreviewPanel({ editor, popups, interaction, options, setOptions, sheetRef, artwork, layoutDiagnostic = null, t }: {
   editor: PaperProfileEditor;
   popups: PaperProfilePopups;
   interaction: ReturnType<typeof useCanvasInteraction>;
@@ -22,11 +24,15 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   setOptions: (patch: Partial<CanvasOptions>) => void;
   sheetRef: RefObject<HTMLDivElement>;
   artwork?: { objectUrl: string; fitMode: 'contain' | 'cover' | 'stretch' };
+  /** Shared layout diagnostic, for the canvas boundary highlight. */
+  layoutDiagnostic?: PaperLayoutDiagnostic | null;
   t: Translate;
 }) {
   const __ppRenderStart = perfBegin('PreviewPanel');
   const { form, ux } = editor;
-  const geometry = getDesignPaperGeometry(form);
+  // The canvas, its rulers and the viewport fit frame the sheet (the media), so
+  // an active tiling shows every cell with its gaps around the design surface.
+  const geometry = getVisualPaperGeometry(form);
   const marquee = useMarqueeSelection(sheetRef, editor.selectedFieldIds, editor.setSelection);
   // Right-click menu: pointer position plus the field it belongs to.
   const [fieldMenu, setFieldMenu] = useState<{ x: number; y: number; fieldId: string } | null>(null);
@@ -74,6 +80,31 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   });
   const effectiveScale = scale * viewport.zoom;
   effectiveScaleRef.current = effectiveScale;
+  // What a pointer gesture snaps against: the six switches and the grid interval,
+  // both owned by the canvas options, captured when the gesture starts.
+  const snapGesture = { options, gridMm: options.gridSpacingMm };
+  // The keyboard nudge snaps through the same `snapPoint` a pointer drag uses, so
+  // the canvas registers what it snaps against (measured footprints and the six
+  // switches) instead of the editor reaching into the DOM.
+  useEffect(() => {
+    const design = getDesignPaperGeometry(form);
+    editor.setSnapRuntime({
+      options,
+      gridMm: options.gridSpacingMm,
+      paper: paperRectMm(form),
+      printable: { xMm: 0, yMm: 0, widthMm: design.printableWidthMm, heightMm: design.printableHeightMm },
+      measure: () => {
+        const sheet = sheetRef.current;
+        if (!sheet) return [];
+        const ids = Array.from(sheet.querySelectorAll<HTMLElement>('[data-field-id]'))
+          .map((element) => element.dataset['fieldId'])
+          .filter((id): id is string => Boolean(id));
+        return measureFieldBoxes(sheet, effectiveScaleRef.current, getDesignPaperGeometry(form), ids)
+          .map((box) => ({ id: box.id, rect: { xMm: box.left, yMm: box.top, widthMm: box.width, heightMm: box.height } }));
+      },
+    });
+    return () => editor.setSnapRuntime(null);
+  }, [editor, form, options]);
   // Profiling hook: React commits every mutation before layout effects run, so
   // this closes the selection cycle after the last DOM write of the commit.
   useLayoutEffect(() => {
@@ -161,8 +192,10 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
                 <PaperCanvas form={form} ux={ux} scale={scale} sheetRef={sheetRef}
                   selectedFieldId={editor.state.selectedFieldId}
                   selectedFieldIds={editor.selectedFieldIds}
-                  onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale)}
-                  onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, effectiveScale)}
+                  onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale, snapGesture)}
+                  onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, effectiveScale, sheetRef.current, snapGesture)}
+                  onFieldRotatePointerDown={(event, id) => interaction.startRotate(event, id, sheetRef.current, effectiveScale, snapGesture)}
+                  rotationPreview={interaction.rotationPreview}
                   onFieldSelect={(id, event) => {
                     // Modifier clicks already toggled the selection on pointerdown; a
                     // plain click on a member of a group keeps the group, as in Figma.
@@ -192,8 +225,10 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
                   onFieldNudge={editor.nudgeField}
                   showVerticalGrid={options.verticalGrid} showHorizontalGrid={options.horizontalGrid}
                   showAlignmentGuides={Boolean(editor.state.selectedFieldId)}
+                  snapGuides={interaction.snapGuides}
                   showDimensions={options.dimensions} gridIntervalMm={options.gridSpacingMm}
-                  artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode} />
+                  artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode}
+                  layoutDiagnostic={layoutDiagnostic} />
               </RulerSheet>
             </div>
           </div>
@@ -213,6 +248,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
           <span>{t('page.paperProfiles.quickFields')}: {ux.dynamicFields.length}</span>
         </div>
         <PropertiesPanel editor={editor} t={t}
+          snapOptions={options} onSnapOptionsChange={setOptions}
           measureSelection={() => measureFieldBoxes(sheetRef.current, effectiveScale, geometry, editor.selectedFieldIds)} />
       </div>
 

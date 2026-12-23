@@ -1,5 +1,6 @@
 import {
   getOrientedPaperGeometry,
+  isTilingLayout,
   mapPrintablePointToVisual as mapPrintablePointToVisualShared,
   mapVisualPointToPrintable as mapVisualPointToPrintableShared,
   type PaperGeometry,
@@ -31,7 +32,9 @@ export function getDesignPaperGeometry(
   form: Parameters<typeof getVisualPaperGeometry>[0] & Pick<PaperForm, 'layout'>,
 ): PaperGeometry {
   const layout = form.layout;
-  if (!layout || layout.columns <= 1) return getOrientedPaperGeometry(form);
+  // The persisted switch decides the surface: OFF designs on the whole printable
+  // area even though the block still stores its columns (see isTilingLayout).
+  if (!isTilingLayout(layout)) return getOrientedPaperGeometry(form);
   return getOrientedPaperGeometry({
     widthMm: layout.cellWidthMm,
     heightMm: layout.cellHeightMm,

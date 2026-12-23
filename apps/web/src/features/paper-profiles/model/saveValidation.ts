@@ -31,6 +31,7 @@ export type PaperProfileFormField =
   | 'marginRightMm'
   | 'marginBottomMm'
   | 'marginLeftMm'
+  | 'layout.enabled'
   | 'layout.columns'
   | 'layout.cellWidthMm'
   | 'layout.cellHeightMm'
@@ -49,6 +50,7 @@ const FORM_FIELDS: readonly PaperProfileFormField[] = [
   'marginRightMm',
   'marginBottomMm',
   'marginLeftMm',
+  'layout.enabled',
   'layout.columns',
   'layout.cellWidthMm',
   'layout.cellHeightMm',

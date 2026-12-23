@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { printedFieldElement } from '../model/canvasFieldDom.js';
 import { registerPointerDragListeners } from './useCanvasInteraction.js';
 
 export interface MarqueeRect {
@@ -47,7 +48,8 @@ export function useMarqueeSelection(
       setRect(next);
       const hits = Array.from(sheet.querySelectorAll<HTMLElement>('[data-field-id]'))
         .filter((element) => {
-          const box = element.getBoundingClientRect();
+          // The printed layer, so a turned field is caught by the box it draws.
+          const box = printedFieldElement(element).getBoundingClientRect();
           return rectsTouch(next, { left: box.left, top: box.top, width: box.width, height: box.height });
         })
         .map((element) => element.dataset.fieldId!);

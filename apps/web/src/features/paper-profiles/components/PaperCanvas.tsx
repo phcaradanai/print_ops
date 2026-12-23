@@ -2,10 +2,13 @@ import { memo, useCallback, useMemo, useRef, useState, type CSSProperties, type 
 import type { PaperGeometry } from '@printerops/shared';
 import './canvas.css';
 import { qrQuietZoneMm, renderBarcodeSvg } from '../../../lib/barcode.js';
-import { DEFAULT_STATIC_BOX_MM, fitFontSizePt, formatFieldValue, IMAGE_DATA_URI_PATTERN, isStaticFieldType, MAX_IMAGE_DATA_URI_CHARS, PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, staticBoxMm } from '@printerops/shared';
+import { DEFAULT_STATIC_BOX_MM, fieldTransformCss, fieldTransformOrigin, fitFontSizePt, formatFieldValue, IMAGE_DATA_URI_PATTERN, isStaticFieldType, MAX_IMAGE_DATA_URI_CHARS, normaliseFieldRotation, PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, staticBoxMm, type PaperLayoutDiagnostic, type QuarterTurn } from '@printerops/shared';
 import { useLocale } from '../../../i18n/index.js';
-import { anchorTransform, anchorTransformOrigin } from '../model/fieldGeometry.js';
-import { fontPointSizeToPreviewPixels, getDesignPaperGeometry, mapPrintablePointToVisual } from '../model/geometry.js';
+import { alignAnchorOffsetPercent } from '../model/fieldGeometry.js';
+import { PRINTED_FIELD_LAYER_CLASS, measureFieldBoxes } from '../model/canvasFieldDom.js';
+import type { SnapGuideMm } from '../model/snapping.js';
+import { fontPointSizeToPreviewPixels, getVisualPaperGeometry, mapPrintablePointToVisual } from '../model/geometry.js';
+import { layoutCellRectsMm, layoutGapRectsMm } from '../model/layout.js';
 import { DEFAULT_BARCODE_HEIGHT_MM, DEFAULT_BARCODE_WIDTH_MM, DEFAULT_QR_SIZE_MM } from '../model/defaults.js';
 import type {
   DynamicField,
@@ -17,6 +20,7 @@ import type {
 } from '../model/types.js';
 import type { FieldBox } from '../model/align.js';
 import type { CanvasViewportBounds } from '../hooks/useCanvasViewport.js';
+
 import { IconButton } from './editorPrimitives.js';
 import { DraftNumberInput } from './DraftNumberInput.js';
 import { perfBegin, perfBump, perfEnd } from '../model/perfTrace.js';
@@ -82,7 +86,8 @@ export function RulerSheet({
   if (!showRulers) return <>{children}</>;
 
   // The design view is always upright; rotation/flip apply only at print time.
-  const { widthMm, heightMm } = getDesignPaperGeometry(form);
+  // The ruler frames the SHEET (the media), so a tiling's cells line up with it.
+  const { widthMm, heightMm } = getVisualPaperGeometry(form);
   const frame = { width: widthMm, height: heightMm };
   const pvW = frame.width * scale;
   const pvH = frame.height * scale;
@@ -510,7 +515,6 @@ export interface CanvasFieldProps {
   field: DynamicField;
   /** Field anchor mapped onto the upright sheet, in mm from its top-left. */
   pointMm: { xMm: number; yMm: number };
-  geometry: PaperGeometry;
   scale: number;
   selected: boolean;
   /** Selected and alone: the only case that shows the pointer resize grip. */
@@ -522,6 +526,16 @@ export interface CanvasFieldProps {
   onSelect: (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => void;
   onNudge?: (id: string, deltaVisualXmm: number, deltaVisualYmm: number) => void;
   onResizeStart?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
+  /**
+   * Quarter turn being dragged on the rotation grip. It overrides the stored
+   * angle for the duration of the drag only, so the preview never reaches the
+   * document and Escape leaves nothing to undo.
+   */
+  /** Degrees; a free preview angle is possible while rotation snapping is off. */
+  rotationPreview?: number | undefined;
+  onRotateStart?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
+  /** Tooltip of the rotation grip, translated by the canvas. */
+  rotateHandleLabel?: string;
 }
 
 /**
@@ -558,7 +572,6 @@ export function __resetCanvasFieldRenderCounts(): void {
 export const CanvasField = memo(function CanvasField({
   field,
   pointMm,
-  geometry,
   scale,
   selected,
   singleSelected,
@@ -569,12 +582,44 @@ export const CanvasField = memo(function CanvasField({
   onSelect,
   onNudge,
   onResizeStart,
+  rotationPreview,
+  onRotateStart,
+  rotateHandleLabel,
 }: CanvasFieldProps) {
   perfBump('CanvasField');
   if (canvasFieldRenderCounts) {
     canvasFieldRenderCounts.set(field.id, (canvasFieldRenderCounts.get(field.id) ?? 0) + 1);
   }
   const symbol = isSymbol(field);
+  // The stored angle is a quarter turn; a rotation drag may preview one of the
+  // four (rotation snapping on) or a free angle (snapping off). Either way the
+  // canvas draws exactly the angle the grip reports, and a free angle never
+  // reaches the document - the release normalises it.
+  const rotation = rotationPreview !== undefined
+    ? normaliseFieldRotation(rotationPreview)
+    : normaliseFieldRotation(field.rotation);
+  // The printed field's own CSS, emitted by the same helpers the HTML transport
+  // uses: one transform string and the pivot that pairs with it. The canvas only
+  // decides *which element* carries it (see the inner layer below).
+  const alignTransform = fieldTransformCss({ align: field.align });
+  const contentTransform = rotationPreview !== undefined && normaliseFieldRotation(rotationPreview) !== rotationPreview
+    ? [alignTransform, `rotate(${Number(rotationPreview.toFixed(3))}deg)`].filter(Boolean).join(' ')
+    : fieldTransformCss({ align: field.align, rotation });
+  const contentOrigin = contentTransform === undefined
+    ? undefined
+    : fieldTransformOrigin({ align: field.align, rotation })
+      // A free-angle preview has no storable transform to borrow its pivot from,
+      // so it uses the one the shared pair would emit for this alignment.
+      ?? (field.align === 'center' ? 'center top' : field.align === 'right' ? 'right top' : 'left top');
+  // The measured wrapper carries the alignment half only. Its box therefore stays
+  // the unrotated, aligned field box, which is what getBoundingClientRect-based
+  // measurement, hit testing, dragging and the resize's physical height rely on.
+  const wrapperTransform = alignTransform;
+  const wrapperOrigin = fieldTransformOrigin({ align: field.align });
+  const lines = maxLines(field);
+  // Symbols print their own box, not lines: vertical alignment is a text-only
+  // rule in the renderer, so the canvas does not apply it to a barcode's ink.
+  const verticalAlign = symbol ? 'top' : field.verticalAlign ?? 'top';
   return (
     <button
       type="button"
@@ -608,33 +653,76 @@ export const CanvasField = memo(function CanvasField({
         // printable width; the printed span has no cap, and a capped box
         // shifts centre/right anchors and misleads align/distribute.
         maxWidth: 'none',
-        ...(field.displayWidthMm ? { width: field.displayWidthMm * scale, overflow: 'hidden', textAlign: field.align } : {}),
+        ...(field.displayWidthMm ? { width: field.displayWidthMm * scale, textAlign: field.align } : {}),
         fontFamily: PRINT_FONT_FAMILY, pointerEvents: interactive ? 'auto' : 'none',
         cursor: interactive ? 'grab' : 'default',
-        // No padding and no border: this element's box IS the printed
-        // field. Both are layout-affecting, so either one offsets the text
-        // from `left`/`top` — the exact anchor the printer uses — and
-        // because they are fixed px they represent more millimetres the
-        // smaller the canvas gets. The affordance moved to `outline` and a
-        // `::before` hit area in paperProfilesEditor.css, neither of which
-        // takes part in layout. See __tests__/fieldPreviewFidelity.
+        // No padding and no border: this wrapper positions the printed field
+        // and its boxes must not move the content off `left`/`top` — the exact
+        // anchor the printer uses. Both are layout-affecting, and fixed px
+        // represent more millimetres the smaller the canvas gets. The affordance
+        // moved to `outline` and a `::before` hit area in paperProfilesEditor.css,
+        // neither of which takes part in layout. See __tests__/fieldPreviewFidelity.
         padding: 0,
         border: 'none',
-        outline: selected ? '1px solid var(--primary)' : 'none',
-        outlineOffset: 2,
-        background: field.bgColor ?? (selected ? 'var(--state-info-surface)' : 'transparent'),
-        transform: anchorTransform(field.align, geometry.rotated),
-        transformOrigin: anchorTransformOrigin(field.align),
+        // The selection ring is drawn on the inner content layer: an outline here
+        // would frame the unturned box while the field itself points elsewhere.
+        outline: 'none',
+        transform: wrapperTransform,
+        transformOrigin: wrapperOrigin,
         zIndex: 4,
       }}
     >
-      <FieldPreviewContent field={field} scale={scale} />
-      {/* Pointer-only resize grip; keyboard users resize from the Properties panel. */}
-      {canResize && singleSelected && !locked && onResizeStart && (
-        <span aria-hidden="true" className={`pp-resize-handle pp-resize-handle--${resizeHandleSide(field)}`}
-          onPointerDown={(event) => onResizeStart(event, field.id)}
-          onClick={(event) => event.stopPropagation()} />
-      )}
+      <span
+        className={PRINTED_FIELD_LAYER_CLASS}
+        style={{
+          position: 'relative',
+          display: 'block',
+          // The renderer's element starts at the anchor (`left:<anchor>`) and then
+          // translates itself by its alignment; this layer starts there too, so the
+          // identical transform pair lands the content exactly where the paper does.
+          left: `${alignAnchorOffsetPercent(field.align)}%`,
+          // The field's own clipping and fill belong to the printed box; they stay off
+          // this layer so the pointer grips below are not clipped by them.
+          ...(selected ? { outline: '1px solid var(--primary)', outlineOffset: 2 } : {}),
+          transform: contentTransform,
+          transformOrigin: contentOrigin,
+        }}
+      >
+        <span
+          className="pp-canvas-field__ink"
+          style={{
+            // Vertical alignment lives inside the field's own box: the element
+            // still starts at the anchor (the box's top edge), and the lines are
+            // positioned within the whole-line block the print clips to. A
+            // single-line field (or `top`, the default) emits exactly the markup
+            // it always did.
+            display: verticalAlign === 'top' ? 'block' : 'flex',
+            ...(verticalAlign === 'top' ? {} : {
+              flexDirection: 'column' as const,
+              justifyContent: verticalAlign === 'middle' ? 'center' : 'flex-end',
+              ...(lines > 1 ? { height: `${lines * PRINT_LINE_HEIGHT}em`, overflow: 'hidden' } : {}),
+            }),
+            ...(field.displayWidthMm ? { width: '100%', overflow: 'hidden', textAlign: field.align } : {}),
+            background: field.bgColor ?? (selected ? 'var(--state-info-surface)' : 'transparent'),
+          }}
+        >
+          <FieldPreviewContent field={field} scale={scale} />
+        </span>
+        {/* Pointer-only resize grip; keyboard users resize from the Properties panel.
+            It lives inside the turned layer so it sits on the field's real corner. */}
+        {canResize && singleSelected && !locked && onResizeStart && (
+          <span aria-hidden="true" className={`pp-resize-handle pp-resize-handle--${resizeHandleSide(field)}`}
+            onPointerDown={(event) => onResizeStart(event, field.id)}
+            onClick={(event) => event.stopPropagation()} />
+        )}
+        {/* Pointer-only rotation grip: drag it round the anchor. Only quarter turns
+            are storable, so the preview snaps to them while the pointer moves. */}
+        {singleSelected && !locked && interactive && onRotateStart && (
+          <span aria-hidden="true" className="pp-rotate-handle" title={rotateHandleLabel}
+            onPointerDown={(event) => onRotateStart(event, field.id)}
+            onClick={(event) => event.stopPropagation()} />
+        )}
+      </span>
     </button>
   );
 });
@@ -650,13 +738,17 @@ export function PaperCanvas({
   onFieldSelect,
   onFieldNudge,
   onFieldResizePointerDown,
+  onFieldRotatePointerDown,
+  rotationPreview = null,
   showVerticalGrid = false,
   showHorizontalGrid = false,
   showAlignmentGuides = false,
+  snapGuides = [],
   gridIntervalMm = 10,
   artworkUrl,
   artworkFitMode,
   showDimensions = false,
+  layoutDiagnostic = null,
 }: {
   form: PaperForm;
   ux: UxOptions;
@@ -669,13 +761,28 @@ export function PaperCanvas({
   onFieldSelect?: (id: string, event?: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => void;
   onFieldNudge?: (id: string, deltaVisualXmm: number, deltaVisualYmm: number) => void;
   onFieldResizePointerDown?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
+  onFieldRotatePointerDown?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
+  /** Quarter turn being dragged on the rotation grip; display only. */
+  /** Angle being dragged on the rotation grip, in degrees; display only. */
+  rotationPreview?: { id: string; degrees: number } | null;
   showVerticalGrid?: boolean;
   showHorizontalGrid?: boolean;
   showAlignmentGuides?: boolean;
+  /**
+   * Guides from the last snap, drawn exactly where the snap result says and only
+   * while it lasts: each line explains which boundary the field caught on.
+   */
+  snapGuides?: readonly SnapGuideMm[];
   gridIntervalMm?: number;
   artworkUrl?: string;
   artworkFitMode?: ImportFitMode;
   showDimensions?: boolean;
+  /**
+   * The shared layout diagnostic. Its `error` severity draws the printable
+   * boundary the tiling crosses, so the operator sees *where* the overflow is
+   * and not only a number in the inspector.
+   */
+  layoutDiagnostic?: PaperLayoutDiagnostic | null;
 }) {
   const __ppRenderStart = perfBegin('PaperCanvas');
   const { t } = useLocale();
@@ -683,7 +790,14 @@ export function PaperCanvas({
   // describe how the paper sits in the printer and are applied only at print.
   // Memoised so the field buttons' `geometry` prop keeps its identity across
   // the canvas's per-frame drag re-renders; it only changes with the form.
-  const geometry = useMemo(() => getDesignPaperGeometry(form), [form]);
+  // The sheet is the media: a tiling is drawn on it as individual label cells,
+  // so the operator sees the real sheet, the gaps and any overflow. A single
+  // label's media and design surface are the same surface, so nothing changes.
+  const geometry = useMemo(() => getVisualPaperGeometry(form), [form]);
+  // Field anchors are relative to the printable origin, which is also cell 0's
+  // origin, so they do not move when the sheet gains the tiling around them.
+  const cells = useMemo(() => layoutCellRectsMm(form), [form]);
+  const gaps = useMemo(() => layoutGapRectsMm(form), [form]);
   const pvW = geometry.widthMm * scale;
   const pvH = geometry.heightMm * scale;
   const pvMT = geometry.marginTopMm * scale;
@@ -703,12 +817,14 @@ export function PaperCanvas({
     onFieldSelect,
     onFieldNudge,
     onFieldResizePointerDown,
+    onFieldRotatePointerDown,
   });
   fieldHandlersRef.current = {
     onFieldPointerDown,
     onFieldSelect,
     onFieldNudge,
     onFieldResizePointerDown,
+    onFieldRotatePointerDown,
   };
   const handleFieldPointerDown = useCallback((event: ReactPointerEvent<HTMLButtonElement>, id: string) => {
     fieldHandlersRef.current.onFieldPointerDown?.(event, id);
@@ -721,6 +837,9 @@ export function PaperCanvas({
   }, []);
   const handleFieldResizeStart = useCallback((event: ReactPointerEvent<HTMLElement>, id: string) => {
     fieldHandlersRef.current.onFieldResizePointerDown?.(event, id);
+  }, []);
+  const handleFieldRotateStart = useCallback((event: ReactPointerEvent<HTMLElement>, id: string) => {
+    fieldHandlersRef.current.onFieldRotatePointerDown?.(event, id);
   }, []);
   const canResize = Boolean(onFieldResizePointerDown);
   // A field's mapped anchor changes only when that field (or the geometry)
@@ -792,6 +911,38 @@ export function PaperCanvas({
         // off the anchor the printer uses.
         outline: '1px dashed var(--pp-canvas-outline)', outlineOffset: -1, zIndex: 1,
       }}>
+        {/* Tiling overlay: one outline per label cell and one band per gap, so
+            the repeats, the die-cut gaps and the printable boundary are visible. */}
+        {cells.map((cell) => (
+          <div
+            key={`cell-${cell.column}`}
+            className="pp-canvas-layout-cell"
+            data-layout-cell={cell.column}
+            data-design-cell={cell.column === 0 ? 'true' : 'false'}
+            aria-hidden="true"
+            style={{
+              left: (cell.xMm - geometry.marginLeftMm) * scale,
+              top: (cell.yMm - geometry.marginTopMm) * scale,
+              width: cell.widthMm * scale,
+              height: cell.heightMm * scale,
+            }}
+          />
+        ))}
+        {gaps.map((gap) => (
+          <div
+            key={`gap-${gap.column}`}
+            className="pp-canvas-layout-gap"
+            data-layout-gap={gap.column}
+            aria-hidden="true"
+            style={{
+              left: (gap.xMm - geometry.marginLeftMm) * scale,
+              top: (gap.yMm - geometry.marginTopMm) * scale,
+              width: gap.widthMm * scale,
+              height: gap.heightMm * scale,
+            }}
+          />
+        ))}
+
         {/* Grid lines */}
         {gridLinesVertical.map((x) => (
           <div key={`vg-${x}`} style={{
@@ -828,12 +979,28 @@ export function PaperCanvas({
           }} />
         )}
 
+        {/* Snap guides. Each line is drawn where the snap result says, over the
+            span that relates the field to what it caught on, so the operator sees
+            *why* the position changed instead of a line through the anchor. */}
+        {snapGuides.map((guide, index) => (
+          <div
+            key={`snap-${guide.axis}-${guide.kind}-${guide.positionMm}-${index}`}
+            className="pp-canvas-snap-guide"
+            data-snap-guide={guide.kind}
+            data-snap-axis={guide.axis}
+            data-snap-position-mm={guide.positionMm}
+            aria-hidden="true"
+            style={guide.axis === 'x'
+              ? { left: guide.positionMm * scale, top: guide.fromMm * scale, height: (guide.toMm - guide.fromMm) * scale }
+              : { top: guide.positionMm * scale, left: guide.fromMm * scale, width: (guide.toMm - guide.fromMm) * scale }}
+          />
+        ))}
+
         {ux.dynamicFields.map((f) => (
           <CanvasField
             key={f.id}
             field={f}
             pointMm={pointFor(f)}
-            geometry={geometry}
             scale={scale}
             selected={selectedIds.has(f.id)}
             singleSelected={singleSelectedId === f.id}
@@ -842,11 +1009,35 @@ export function PaperCanvas({
             canResize={canResize}
             onPointerDown={handleFieldPointerDown}
             onSelect={handleFieldSelect}
+            rotationPreview={rotationPreview && rotationPreview.id === f.id ? rotationPreview.degrees : undefined}
             onNudge={onFieldNudge ? handleFieldNudge : undefined}
             onResizeStart={canResize ? handleFieldResizeStart : undefined}
+            onRotateStart={onFieldRotatePointerDown ? handleFieldRotateStart : undefined}
+            rotateHandleLabel={t('page.paperProfiles.rotateFieldHint')}
           />
         ))}
       </div>
+
+      {layoutDiagnostic?.severity === 'error' && (
+        <>
+          {(layoutDiagnostic.axis === 'width' || layoutDiagnostic.axis === 'both') && (
+            <div
+              className="pp-canvas-layout-warning pp-canvas-layout-warning--width"
+              data-overflow-mm={layoutDiagnostic.overflow.widthMm}
+              style={{ left: pvML + pvPrintW, top: pvMT, height: pvPrintH }}
+              aria-hidden="true"
+            />
+          )}
+          {(layoutDiagnostic.axis === 'height' || layoutDiagnostic.axis === 'both') && (
+            <div
+              className="pp-canvas-layout-warning pp-canvas-layout-warning--height"
+              data-overflow-mm={layoutDiagnostic.overflow.heightMm}
+              style={{ top: pvMT + pvPrintH, left: pvML, width: pvPrintW }}
+              aria-hidden="true"
+            />
+          )}
+        </>
+      )}
 
       {/* Imported artwork layer — below grid/guides/fields, no interaction */}
       {artworkUrl && (
@@ -911,22 +1102,7 @@ export function PaperCanvas({
  * printable-area origin. The canvas uses the print's own units and font, so
  * this box is the printed one; align/distribute works on it like Figma does.
  */
-export function measureFieldBoxes(sheet: HTMLElement | null, scale: number, geometry: { marginLeftMm: number; marginTopMm: number }, ids: string[]): FieldBox[] {
-  if (!sheet || scale <= 0) return [];
-  const origin = sheet.getBoundingClientRect();
-  return ids.flatMap((id) => {
-    const element = sheet.querySelector<HTMLElement>(`[data-field-id="${CSS.escape(id)}"]`);
-    if (!element) return [];
-    const rect = element.getBoundingClientRect();
-    return [{
-      id,
-      left: (rect.left - origin.left) / scale - geometry.marginLeftMm,
-      top: (rect.top - origin.top) / scale - geometry.marginTopMm,
-      width: rect.width / scale,
-      height: rect.height / scale,
-    }];
-  });
-}
+export { measureFieldBoxes } from '../model/canvasFieldDom.js';
 
 /**
  * Union of the selected fields' rendered boxes, in millimetres from the sheet's

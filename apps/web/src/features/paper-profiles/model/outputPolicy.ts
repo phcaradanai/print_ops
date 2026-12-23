@@ -7,7 +7,13 @@
  */
 
 import { PAPER_OUTPUT_POLICIES, isPaperOutputPolicy, type PaperOutputPolicy } from '@printerops/domain';
-import { applyMatrix, printableToDesignPoint, type LabelGeometry } from '@printerops/shared';
+import {
+  applyMatrix,
+  fieldContentCornersMm,
+  normaliseFieldRotation,
+  printableToDesignPoint,
+  type LabelGeometry,
+} from '@printerops/shared';
 import {
   DEFAULT_BARCODE_HEIGHT_MM,
   DEFAULT_BARCODE_WIDTH_MM,
@@ -93,21 +99,27 @@ export function countAffectedElements(geometry: LabelGeometry, fields: DynamicFi
   for (const field of fields) {
     const anchor = printableToDesignPoint(geometry, field.xMm, field.yMm);
     const box = fieldExtentMm(field);
-    // Text anchors can be centred or right-aligned, so the box extends to the
-    // left of the anchor for those. Left-aligned fields start at the anchor.
-    const boxLeftMm = anchor.xMm
-      - (field.align === 'center' ? box.widthMm / 2 : field.align === 'right' ? box.widthMm : 0);
-    const corners: [number, number][] = [
-      [0, 0],
-      [box.widthMm, 0],
-      [0, box.heightMm],
-      [box.widthMm, box.heightMm],
-    ];
-    const outside = corners.some(([dx, dy]) => {
+    // The four corners come from the one shared footprint rule, so a field the
+    // renderer turns is counted against the paper where it actually prints. Text
+    // anchors can be centred or right-aligned and the box extends left of the
+    // anchor for those; that rule lives in `fieldContentCornersMm`, not here.
+    const corners = fieldContentCornersMm(
+      {
+        xMm: field.xMm,
+        yMm: field.yMm,
+        widthMm: box.widthMm,
+        heightMm: box.heightMm,
+        align: field.align,
+        rotationDeg: normaliseFieldRotation(field.rotation),
+      },
+      anchor.xMm,
+      anchor.yMm,
+    );
+    const outside = corners.some((corner) => {
       const point = applyMatrix(
         geometry.matrix,
-        geometry.design.xMm + boxLeftMm + dx,
-        geometry.design.yMm + anchor.yMm + dy,
+        geometry.design.xMm + corner.xMm,
+        geometry.design.yMm + corner.yMm,
       );
       return point.xMm < -EDGE_TOLERANCE_MM
         || point.xMm > pageWidthMm + EDGE_TOLERANCE_MM

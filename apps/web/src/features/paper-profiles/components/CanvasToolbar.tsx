@@ -1,11 +1,21 @@
 import { normalizeRotation, renderTransformCss, resolveRenderTransform } from '@printerops/shared';
 import { Button } from '../../../components/ui/index.js';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
+import type { SnapOptions } from '../model/snapping.js';
 import { IconButton } from './editorPrimitives.js';
 import type { Translate } from './types.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 
-export interface CanvasOptions {
+/**
+ * The canvas switches, persisted as one object.
+ *
+ * The six snapping toggles live here too, so every pointer gesture reads them
+ * from the same place the operator set them and a saved preference travels with
+ * the rest of the canvas options. They are optional in the type: an options
+ * object stored before they existed is still valid, and `snapOptionsOf` supplies
+ * the defaults for whatever is missing.
+ */
+export interface CanvasOptions extends Partial<SnapOptions> {
   verticalGrid: boolean;
   horizontalGrid: boolean;
   rulers: boolean;

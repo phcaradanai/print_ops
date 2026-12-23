@@ -103,9 +103,144 @@
   line-height: 1.45;
 }
 
-.paper-profiles-page .pp-layout-error {
-  color: var(--state-danger-text);
+/*
+ * Layout diagnostics card: one compact block in the Dimensions section that
+ * replaces the old number-less error strip. It is a grid of min-0 tracks so
+ * the mm/dots values and the Thai copy wrap instead of overflowing at the
+ * inspector 288 px minimum width.
+ */
+.paper-profiles-page .pp-layout-diagnostics {
+  display: grid;
+  gap: var(--spacing-xs);
+  min-width: 0;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--state-warning-text) 35%, var(--neutral-border));
+  border-radius: var(--rounded-md);
+  background: var(--state-warning-surface);
+  color: var(--neutral-text);
   font-size: var(--font-label-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.paper-profiles-page .pp-layout-diagnostics[data-severity="error"] {
+  border-color: color-mix(in srgb, var(--state-danger-text) 40%, var(--neutral-border));
+  background: var(--state-danger-surface);
+}
+.paper-profiles-page .pp-layout-diagnostics__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+.paper-profiles-page .pp-layout-diagnostics__title {
+  font-size: var(--font-body-size);
+  color: var(--neutral-text);
+}
+.paper-profiles-page .pp-layout-diagnostics__badge,
+.paper-profiles-page .pp-layout-diagnostics__responsible,
+.paper-profiles-page .pp-layout-diagnostics__hint,
+.paper-profiles-page .pp-layout-diagnostics__fixes-title {
+  color: var(--neutral-text-muted);
+  min-width: 0;
+}
+.paper-profiles-page .pp-layout-diagnostics__category {
+  color: var(--state-danger-text);
+  font-weight: 650;
+}
+.paper-profiles-page .pp-layout-diagnostics[data-severity="info"] .pp-layout-diagnostics__category {
+  color: var(--state-warning-text);
+}
+.paper-profiles-page .pp-layout-diagnostics__message {
+  margin: 0;
+  min-width: 0;
+  color: var(--neutral-text);
+}
+.paper-profiles-page .pp-layout-diagnostics__values {
+  display: grid;
+  gap: 0.1rem;
+  margin: 0;
+  min-width: 0;
+}
+.paper-profiles-page .pp-layout-diagnostics__row {
+  display: grid;
+  grid-template-columns: minmax(4.5rem, 38%) minmax(0, 1fr);
+  gap: var(--spacing-xs);
+  align-items: baseline;
+  min-width: 0;
+}
+.paper-profiles-page .pp-layout-diagnostics__row dt {
+  color: var(--neutral-text-muted);
+  min-width: 0;
+}
+.paper-profiles-page .pp-layout-diagnostics__row dd {
+  margin: 0;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.paper-profiles-page .pp-layout-diagnostics__row--wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+.paper-profiles-page .pp-layout-diagnostics__calculation {
+  display: block;
+  margin-top: 0.1rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--font-label-size);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.paper-profiles-page .pp-layout-diagnostics__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+.paper-profiles-page .pp-layout-diagnostics__fixes {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.paper-profiles-page .pp-layout-diagnostics__fix {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-width: 0;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.paper-profiles-page .pp-layout-diagnostics__fix:hover {
+  border-color: var(--neutral-border-strong);
+}
+.paper-profiles-page .pp-layout-diagnostics__fix:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.paper-profiles-page .pp-layout-diagnostics__fix-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.paper-profiles-page .pp-layout-diagnostics__fix-apply {
+  flex: none;
+  color: var(--primary);
+  font-weight: 650;
+}
+.paper-profiles-page .pp-layout-diagnostics__hint {
+  margin: 0;
+}
+/* The control the "go to setting" link moved to, briefly ringed. */
+.paper-profiles-page .is-layout-diagnostic-target {
+  outline: 2px solid color-mix(in srgb, var(--state-danger-text) 65%, transparent);
+  outline-offset: 1px;
+  border-radius: var(--rounded-sm);
 }
 
 /* Full preview sidebar: every block shares the heading's inset. */

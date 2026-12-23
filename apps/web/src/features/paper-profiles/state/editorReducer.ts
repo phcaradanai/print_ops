@@ -1,7 +1,9 @@
 import { DEFAULT_FORM, DEFAULT_UX } from '../model/defaults.js';
 import { resolveSelectionAfterDelete } from '../model/fieldGeometry.js';
+import { anchoredPrintablePosition, isUsableFieldAnchor } from '../model/fieldPlacement.js';
 import { getDesignPaperGeometry, mapPrintablePointToVisual, mapVisualPointToPrintable } from '../model/geometry.js';
-import type { DynamicField, PaperForm, PaperProfile, PaperProfileUx, SaveStatus } from '../model/types.js';
+import { disableMultiColumnLayout, enableMultiColumnLayout } from '../model/layout.js';
+import type { DynamicField, FieldAnchor, PaperForm, PaperProfile, PaperProfileUx, SaveStatus } from '../model/types.js';
 import type { EditorSnapshot, EditorState, SectionKey } from './editorState.js';
 
 export function nextSaveStatus(
@@ -43,6 +45,19 @@ export type EditorAction =
   | { type: 'SET_SECTION'; section: SectionKey; open: boolean }
   | { type: 'SET_SECTIONS'; open: boolean }
   | { type: 'APPLY_PRESET'; widthMm: number; heightMm: number; dpi: number }
+  /**
+   * The multi-column printing switch. OFF preserves every stored cell number;
+   * ON re-activates the block, or gives a one-column block a real tiling.
+   */
+  | { type: 'SET_LAYOUT_ENABLED'; enabled: boolean; columns?: number }
+  /**
+   * Turn persistent anchoring on for a field (or change its preset): the
+   * placement is the one the anchor projects to, so the change of state and the
+   * move that keeps the document truthful are one undo step.
+   */
+  | { type: 'SET_FIELD_ANCHOR'; placements: { id: string; anchor: FieldAnchor; xMm: number; yMm: number }[] }
+  /** Back to free positioning: the stored X/Y stay exactly where the field is. */
+  | { type: 'CLEAR_FIELD_ANCHOR'; ids: string[] }
   | { type: 'MARK_DIRTY' }
   | { type: 'SAVE_STARTED' }
   | { type: 'SAVE_SUCCEEDED'; profileId?: string }
@@ -62,7 +77,9 @@ function historyKeyFor(action: EditorAction): string | null | undefined {
     case 'UPDATE_FIELDS': return `fields:${action.patches.map((p) => `${p.id}=${Object.keys(p.patch).sort().join(',')}`).join(';')}`;
     case 'ADD_FIELDS': case 'DELETE_FIELDS': case 'REORDER_FIELDS': return null;
     case 'PATCH_FORM': return `form:${Object.keys(action.patch).sort().join(',')}`;
-    case 'ADD_FIELD': case 'DELETE_FIELD': case 'APPLY_PRESET': return null;
+    case 'ADD_FIELD': case 'DELETE_FIELD': case 'APPLY_PRESET': case 'SET_LAYOUT_ENABLED':
+    // Anchoring is a document change like any other: one press, one undo step.
+    case 'SET_FIELD_ANCHOR': case 'CLEAR_FIELD_ANCHOR': return null;
     default: return undefined;
   }
 }
@@ -177,10 +194,26 @@ function baseReducer(state: EditorState, action: EditorAction): EditorState {
       }
       const before = getDesignPaperGeometry(state.form);
       const after = getDesignPaperGeometry(form);
-      const dynamicFields = resizing ? state.ux.dynamicFields.map((field) => {
-        const visual = mapPrintablePointToVisual(field.xMm, field.yMm, before);
-        return { ...field, ...mapVisualPointToPrintable(visual.xMm, visual.yMm, after) };
-      }) : state.ux.dynamicFields;
+      // A free field keeps its saved coordinates (the point map below only
+      // rewrites them when the stored media turns). An anchored field is
+      // re-projected onto the surface it is pinned to, so the relationship the
+      // operator asked for survives the resize — the two promises are distinct
+      // and are stated distinctly in the inspector.
+      const surfaceChanged = resizing || 'orientation' in action.patch || 'layout' in action.patch;
+      const anchored = state.ux.dynamicFields.some((field) => isUsableFieldAnchor(field.anchor));
+      const dynamicFields = resizing || (surfaceChanged && anchored)
+        ? state.ux.dynamicFields.map((field) => {
+          const visual = resizing ? mapPrintablePointToVisual(field.xMm, field.yMm, before) : null;
+          const next = visual
+            ? { ...field, ...mapVisualPointToPrintable(visual.xMm, visual.yMm, after) }
+            : field;
+          // A malformed anchor (an import, an old snapshot) is treated as free:
+          // the field is never moved by numbers that cannot be trusted.
+          return isUsableFieldAnchor(field.anchor)
+            ? { ...next, ...anchoredPrintablePosition(field.anchor, form) }
+            : next;
+        })
+        : state.ux.dynamicFields;
       return { ...state, form, ux: { ...state.ux, dynamicFields }, saveStatus: nextSaveStatus(state.saveStatus, 'dirty') };
     }
     case 'PATCH_UX':
@@ -292,6 +325,46 @@ function baseReducer(state: EditorState, action: EditorAction): EditorState {
         },
         saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
       };
+    case 'SET_LAYOUT_ENABLED': {
+      const layout = action.enabled
+        ? enableMultiColumnLayout(state.form, action.columns ?? state.form.layout?.columns ?? 2)
+        : disableMultiColumnLayout(state.form.layout);
+      // OFF on a profile that stores no block is already the single-label
+      // workflow: nothing to write, nothing to undo.
+      if (layout === state.form.layout) return state;
+      return { ...state, form: { ...state.form, layout }, saveStatus: nextSaveStatus(state.saveStatus, 'dirty') };
+    }
+    case 'SET_FIELD_ANCHOR': {
+      const placements = new Map(action.placements.map((placement) => [placement.id, placement]));
+      if (placements.size === 0) return state;
+      return {
+        ...state,
+        ux: {
+          ...state.ux,
+          dynamicFields: state.ux.dynamicFields.map((field) => {
+            const placement = placements.get(field.id);
+            return placement
+              ? { ...field, anchor: placement.anchor, xMm: placement.xMm, yMm: placement.yMm }
+              : field;
+          }),
+        },
+        saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
+      };
+    }
+    case 'CLEAR_FIELD_ANCHOR': {
+      const ids = new Set(action.ids);
+      if (!state.ux.dynamicFields.some((field) => ids.has(field.id) && field.anchor)) return state;
+      return {
+        ...state,
+        ux: {
+          ...state.ux,
+          dynamicFields: state.ux.dynamicFields.map((field) => (
+            ids.has(field.id) && field.anchor ? { ...field, anchor: undefined } : field
+          )),
+        },
+        saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
+      };
+    }
     case 'MARK_DIRTY':
       return { ...state, saveStatus: nextSaveStatus(state.saveStatus, 'dirty') };
     case 'SAVE_STARTED':

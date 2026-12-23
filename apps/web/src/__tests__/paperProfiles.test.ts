@@ -1206,17 +1206,20 @@ describe('anchorTransform', () => {
   });
 });
 
+// The origin now comes from the shared `fieldTransformOrigin`, i.e. the pivot the
+// print renderer emits: a field turns about its anchor on the box's *top* edge,
+// which is why a turned centre-aligned field is not mirrored about the centre.
 describe('anchorTransformOrigin', () => {
-  it('left align → left center', () => {
-    expect(anchorTransformOrigin('left')).toBe('left center');
+  it('left align carries no transform, so no origin either', () => {
+    expect(anchorTransformOrigin('left')).toBeUndefined();
   });
 
-  it('center align → center center', () => {
-    expect(anchorTransformOrigin('center')).toBe('center center');
+  it('center align → center top', () => {
+    expect(anchorTransformOrigin('center')).toBe('center top');
   });
 
-  it('right align → right center', () => {
-    expect(anchorTransformOrigin('right')).toBe('right center');
+  it('right align → right top', () => {
+    expect(anchorTransformOrigin('right')).toBe('right top');
   });
 });
 

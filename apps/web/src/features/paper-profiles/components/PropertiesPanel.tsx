@@ -1,11 +1,28 @@
-import type { ReactNode } from 'react';
-import { DEFAULT_STATIC_BOX_MM } from '@printerops/shared';
+import { useState, type ReactNode } from 'react';
+import { FIELD_ROTATIONS } from '@printerops/domain';
+import { DEFAULT_STATIC_BOX_MM, normaliseFieldRotation } from '@printerops/shared';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import { DEFAULT_BARCODE_HEIGHT_MM, DEFAULT_BARCODE_WIDTH_MM, DEFAULT_QR_SIZE_MM } from '../model/defaults.js';
 import { alignBoxes, distributeBoxes, type AlignMode, type DistributeAxis, type FieldBox, type FieldMove } from '../model/align.js';
-import { clampFontSize } from '../model/geometry.js';
+import {
+  anchoredPrintablePosition,
+  captureFieldAnchor,
+  POSITION_PRESET_FRACTIONS,
+  POSITION_PRESETS,
+  positionTargetRectMm,
+  presetMovesForBoxes,
+} from '../model/fieldPlacement.js';
+import { clampFontSize, getDesignPaperGeometry, mapPrintablePointToVisual } from '../model/geometry.js';
+import { isTilingLayout } from '../model/layout.js';
+import { snapOptionsOf, type SnapOptions } from '../model/snapping.js';
 import { displayValue, toMillimeters } from '../model/units.js';
-import type { DynamicField, PaperForm } from '../model/types.js';
+import type {
+  DynamicField,
+  FieldPositionPreset,
+  FieldPositionTarget,
+  PaperForm,
+  TextVerticalAlign,
+} from '../model/types.js';
 import { DraftNumberInput } from './DraftNumberInput.js';
 import { IconButton } from './editorPrimitives.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
@@ -15,20 +32,34 @@ import { perfBegin, perfEnd } from '../model/perfTrace.js';
 /**
  * Figma/Canva-style contextual inspector beside the canvas: the selected
  * field's properties, or the paper's when nothing is selected.
+ *
+ * The panel is organised in the order an operator fixes a label: where the field
+ * is (Position & Size), how it is turned (Rotation), how it relates to the paper
+ * or cell (Alignment), what it says (Text), how it looks (Appearance), and the
+ * canvas-wide switches (Advanced, closed until needed). The three alignment
+ * systems are deliberately separate sections: field placement, text alignment
+ * inside a field, and the snapping toggles.
  */
-export function PropertiesPanel({ editor, t, measureSelection }: {
+export function PropertiesPanel({ editor, t, measureSelection, snapOptions, onSnapOptionsChange }: {
   editor: PaperProfileEditor;
   t: Translate;
-  /** Rendered boxes of the selected fields; align/distribute need it. */
+  /** Rendered boxes of the selected fields; align/distribute/presets need it. */
   measureSelection?: () => FieldBox[];
+  /** The canvas snap switches, persisted with the canvas options. */
+  snapOptions?: Partial<SnapOptions> | undefined;
+  onSnapOptionsChange?: ((patch: Partial<SnapOptions>) => void) | undefined;
 }) {
   const __ppRenderStart = perfBegin('PropertiesPanel');
   const field = editor.selectedField;
   const multi = editor.selectedFieldIds.length > 1;
+  const snapping = (
+    <SnappingControls options={snapOptions} onChange={onSnapOptionsChange} t={t} />
+  );
   const __ppTree = (
     <section className="pp-props" aria-label={t('page.paperProfiles.propertiesTitle')} aria-live="polite">
-      {multi ? <SelectionProperties editor={editor} t={t} measureSelection={measureSelection} />
-        : field ? <FieldProperties field={field} editor={editor} t={t} /> : <PaperProperties editor={editor} t={t} />}
+      {multi ? <SelectionProperties editor={editor} t={t} measureSelection={measureSelection} snapping={snapping} />
+        : field ? <FieldProperties field={field} editor={editor} t={t} measureSelection={measureSelection} snapping={snapping} />
+          : <PaperProperties editor={editor} t={t} snapping={snapping} />}
       <p className="pp-props__hint">{t('page.paperProfiles.canvasShortcutsHint')}</p>
     </section>
   );
@@ -50,16 +81,43 @@ const DISTRIBUTE_ACTIONS: { axis: DistributeAxis; label: string; path: string }[
   { axis: 'vertical', label: 'page.paperProfiles.distributeVertical', path: 'M2 2h12M2 14h12M5 6h6v4H5z' },
 ];
 
-/** Figma-style inspector for a multi-selection: align, distribute, delete. */
-function SelectionProperties({ editor, t, measureSelection }: {
+/** The nine presets' operator-facing labels, in the pad's reading order. */
+const PRESET_LABELS: Record<FieldPositionPreset, string> = {
+  'top-left': 'page.paperProfiles.positionPresetTopLeft',
+  top: 'page.paperProfiles.positionPresetTop',
+  'top-right': 'page.paperProfiles.positionPresetTopRight',
+  left: 'page.paperProfiles.positionPresetLeft',
+  center: 'page.paperProfiles.positionPresetCenter',
+  right: 'page.paperProfiles.positionPresetRight',
+  'bottom-left': 'page.paperProfiles.positionPresetBottomLeft',
+  bottom: 'page.paperProfiles.positionPresetBottom',
+  'bottom-right': 'page.paperProfiles.positionPresetBottomRight',
+};
+
+const VERTICAL_ACTION: { align: TextVerticalAlign; label: string; path: string }[] = [
+  { align: 'top', label: 'page.paperProfiles.textAlignTop', path: 'M3 3h10M4 6h8M6 9h4' },
+  { align: 'middle', label: 'page.paperProfiles.textAlignMiddle', path: 'M3 8h10M4 5h8M6 11h4' },
+  { align: 'bottom', label: 'page.paperProfiles.textAlignBottom', path: 'M3 13h10M4 10h8M6 7h4' },
+];
+
+/** Figma-style inspector for a multi-selection: presets, align, distribute, delete. */
+function SelectionProperties({ editor, t, measureSelection, snapping }: {
   editor: PaperProfileEditor;
   t: Translate;
   measureSelection?: () => FieldBox[];
+  snapping: ReactNode;
 }) {
   const count = editor.selectedFieldIds.length;
+  const positionTarget = usePositionTarget(editor.form);
   const apply = (plan: (boxes: FieldBox[]) => FieldMove[]) => {
     const boxes = measureSelection?.() ?? [];
     editor.moveFields(plan(boxes));
+  };
+  const applyPreset = (preset: FieldPositionPreset) => {
+    const boxes = measureSelection?.() ?? [];
+    const targetRect = positionTargetRectMm(editor.form, positionTarget.target);
+    if (!targetRect || boxes.length === 0) return;
+    editor.moveFields(presetMovesForBoxes(boxes, targetRect, preset));
   };
   return (
     <>
@@ -70,24 +128,31 @@ function SelectionProperties({ editor, t, measureSelection }: {
         <IconButton icon={<PaperProfileIcon name="trash" />} label={t('page.paperProfiles.remove')}
           onClick={() => editor.deleteFields(editor.selectedFieldIds)} />
       </header>
-      <PropRow>
-        <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.alignSelection')}>
-          {ALIGN_ACTIONS.map((action) => (
-            <button key={action.mode} type="button" aria-label={t(action.label)} title={t(action.label)}
-              disabled={!measureSelection} onClick={() => apply((boxes) => alignBoxes(boxes, action.mode))}>
-              <Glyph path={action.path} />
-            </button>
-          ))}
-        </div>
-        <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.distributeSelection')}>
-          {DISTRIBUTE_ACTIONS.map((action) => (
-            <button key={action.axis} type="button" aria-label={t(action.label)} title={t(action.label)}
-              disabled={!measureSelection || count < 3} onClick={() => apply((boxes) => distributeBoxes(boxes, action.axis))}>
-              <Glyph path={action.path} />
-            </button>
-          ))}
-        </div>
-      </PropRow>
+      <PanelSection title={t('page.paperProfiles.alignmentSection')}>
+        <PropRow>
+          <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.alignSelection')}>
+            {ALIGN_ACTIONS.map((action) => (
+              <button key={action.mode} type="button" aria-label={t(action.label)} title={t(action.label)}
+                disabled={!measureSelection} onClick={() => apply((boxes) => alignBoxes(boxes, action.mode))}>
+                <Glyph path={action.path} />
+              </button>
+            ))}
+          </div>
+          <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.distributeSelection')}>
+            {DISTRIBUTE_ACTIONS.map((action) => (
+              <button key={action.axis} type="button" aria-label={t(action.label)} title={t(action.label)}
+                disabled={!measureSelection || count < 3} onClick={() => apply((boxes) => distributeBoxes(boxes, action.axis))}>
+                <Glyph path={action.path} />
+              </button>
+            ))}
+          </div>
+        </PropRow>
+        <PositionTargetControl form={editor.form} target={positionTarget.target} onChange={positionTarget.setTarget} t={t} />
+        <PresetPad presetsLabel="page.paperProfiles.alignmentSection"
+          disabled={!measureSelection} onPreset={applyPreset} t={t} />
+        <p className="pp-props__label">{t('page.paperProfiles.positionPresetHint')}</p>
+      </PanelSection>
+      {snapping}
     </>
   );
 }
@@ -100,10 +165,143 @@ function Glyph({ path }: { path: string }) {
   );
 }
 
-function FieldProperties({ field, editor, t }: { field: DynamicField; editor: PaperProfileEditor; t: Translate }) {
+/** A titled group inside the inspector; the pad and rows live under it. */
+function PanelSection({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="pp-props__section">
+      <h4 className="pp-props__section-title">{title}</h4>
+      {children}
+    </section>
+  );
+}
+
+/**
+ * Which surface the nine-position pad measures against.
+ *
+ * `printable` is always offered; the current label cell only exists while the
+ * tiling is on, so a single-label profile is never shown a choice that would mean
+ * the same rectangle twice.
+ */
+function usePositionTarget(form: PaperForm) {
+  const tiling = isTilingLayout(form.layout);
+  const [requested, setRequested] = useState<FieldPositionTarget>('printable');
+  const target: FieldPositionTarget = requested === 'cell' && tiling ? 'cell' : 'printable';
+  return { target, setTarget: setRequested, tiling };
+}
+
+function PositionTargetControl({ form, target, onChange, t }: {
+  form: PaperForm;
+  target: FieldPositionTarget;
+  onChange: (target: FieldPositionTarget) => void;
+  t: Translate;
+}) {
+  if (!isTilingLayout(form.layout)) return null;
+  return (
+    <div className="pp-props__row">
+      <span className="pp-props__label">{t('page.paperProfiles.positionPresetTarget')}</span>
+      <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.positionPresetTarget')}>
+        {(['printable', 'cell'] as const).map((option) => (
+          <button key={option} type="button" aria-pressed={target === option}
+            aria-label={t(option === 'printable' ? 'page.paperProfiles.positionTargetPrintable' : 'page.paperProfiles.positionTargetCell')}
+            title={t(option === 'printable' ? 'page.paperProfiles.positionTargetPrintable' : 'page.paperProfiles.positionTargetCell')}
+            onClick={() => onChange(option)}>
+            {option === 'printable' ? <Glyph path="M2 2h12v12H2z" /> : <Glyph path="M5 2h9v12H5zM2 2v12" />}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** The 3 × 3 pad: a one-time move of the selection into the chosen position. */
+function PresetPad({ presetsLabel, disabled, onPreset, t, activePreset }: {
+  presetsLabel: string;
+  disabled: boolean;
+  onPreset: (preset: FieldPositionPreset) => void;
+  t: Translate;
+  activePreset?: FieldPositionPreset | undefined;
+}) {
+  return (
+    <div className="pp-props__preset-grid" role="group" aria-label={t(presetsLabel)}>
+      {POSITION_PRESETS.map((preset) => {
+        const label = t(PRESET_LABELS[preset]);
+        return (
+          <button key={preset} type="button" aria-label={label} title={label}
+            aria-pressed={activePreset === preset}
+            disabled={disabled} onClick={() => onPreset(preset)}>
+            <PresetGlyph preset={preset} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** A 3 × 3 square with the preset's point marked: the pad reads like the paper. */
+function PresetGlyph({ preset }: { preset: FieldPositionPreset }) {
+  const fractions = POSITION_PRESET_FRACTIONS[preset];
+  const x = 3 + fractions.xMm * 8;
+  const y = 3 + fractions.yMm * 8;
+  return (
+    <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.3">
+      <rect x="3" y="3" width="10" height="10" rx="0.5" />
+      <rect x={x - 1.2} y={y - 1.2} width="2.4" height="2.4" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+function FieldProperties({ field, editor, t, measureSelection, snapping }: {
+  field: DynamicField;
+  editor: PaperProfileEditor;
+  t: Translate;
+  measureSelection?: () => FieldBox[];
+  snapping: ReactNode;
+}) {
   const update = (patch: Partial<DynamicField>) => editor.updateField(field.id, patch);
   const isStatic = field.type === 'shape' || field.type === 'image';
   const isText = field.type !== 'barcode' && field.type !== 'qrcode' && !isStatic;
+  const positionTarget = usePositionTarget(editor.form);
+  // The pad's current position comes from the persistent anchor when there is
+  // one: it is the only preset the document actually remembers.
+  const activePreset = field.anchor && field.anchor.target === positionTarget.target ? field.anchor.preset : undefined;
+  const targetRect = positionTargetRectMm(editor.form, positionTarget.target);
+
+  const applyAnchor = (preset: FieldPositionPreset, target: FieldPositionTarget) => {
+    const boxes = measureSelection?.() ?? [];
+    const rect = positionTargetRectMm(editor.form, target);
+    if (!rect || boxes.length !== 1 || field.locked) return;
+    const geometry = getDesignPaperGeometry(editor.form);
+    const anchorVisual = mapPrintablePointToVisual(field.xMm, field.yMm, geometry);
+    const anchor = captureFieldAnchor(boxes[0]!, anchorVisual, preset, target);
+    const projected = anchoredPrintablePosition(anchor, editor.form);
+    editor.setFieldAnchors([{ id: field.id, anchor, xMm: projected.xMm, yMm: projected.yMm }]);
+  };
+
+  const applyPreset = (preset: FieldPositionPreset) => {
+    const boxes = measureSelection?.() ?? [];
+    if (!targetRect || boxes.length === 0) return;
+    editor.moveFields(presetMovesForBoxes(boxes, targetRect, preset));
+    // A field that is anchored keeps the relationship it was told to keep: the
+    // pad becomes "move there and stay there", in the same undo step.
+    if (field.anchor) applyAnchor(preset, positionTarget.target);
+  };
+
+  const toggleAnchor = () => {
+    if (field.anchor) {
+      editor.clearFieldAnchors([field.id]);
+      return;
+    }
+    // Turning anchoring on applies the pad's current choice: the control says
+    // "keep this", so the first thing it does is put the field there.
+    applyAnchor(activePreset ?? 'top-left', positionTarget.target);
+  };
+
+  const changeTarget = (next: FieldPositionTarget) => {
+    positionTarget.setTarget(next);
+    if (!field.anchor) return;
+    applyAnchor(field.anchor.preset, next);
+  };
+
   return (
     <>
       <header className="pp-props__header">
@@ -121,88 +319,106 @@ function FieldProperties({ field, editor, t }: { field: DynamicField; editor: Pa
         <IconButton icon={<PaperProfileIcon name="trash" />} label={t('page.paperProfiles.remove')}
           onClick={() => editor.deleteField(field.id)} />
       </header>
-      <PropRow>
-        <Num prefix="X" label={t('page.paperProfiles.fieldXmm')} value={field.xMm} onChange={(xMm) => update({ xMm })} />
-        <Num prefix="Y" label={t('page.paperProfiles.fieldYmm')} value={field.yMm} onChange={(yMm) => update({ yMm })} />
-        <IconButton icon={<PaperProfileIcon name="align-horizontal" />} label={t('page.paperProfiles.centerHorizontally')}
-          onClick={() => editor.centerField(field.id, 'horizontal')} />
-        <IconButton icon={<PaperProfileIcon name="align-vertical" />} label={t('page.paperProfiles.centerVertically')}
-          onClick={() => editor.centerField(field.id, 'vertical')} />
-      </PropRow>
-      {field.type === 'barcode' && (
+
+      <PanelSection title={t('page.paperProfiles.positionAndSize')}>
         <PropRow>
-          <Num prefix="W" label={t('page.paperProfiles.barcodeWidthMm')} value={field.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM}
-            normalize={(v) => Math.max(4, Math.min(100, v))} onChange={(barcodeWidthMm) => update({ barcodeWidthMm })} />
-          <Num prefix="H" label={t('page.paperProfiles.barcodeHeightMm')} value={field.barcodeHeightMm ?? DEFAULT_BARCODE_HEIGHT_MM}
-            normalize={(v) => Math.max(4, Math.min(60, v))} onChange={(barcodeHeightMm) => update({ barcodeHeightMm })} />
+          <Num prefix="X" label={t('page.paperProfiles.fieldXmm')} value={field.xMm} onChange={(xMm) => update({ xMm })} />
+          <Num prefix="Y" label={t('page.paperProfiles.fieldYmm')} value={field.yMm} onChange={(yMm) => update({ yMm })} />
+          <IconButton icon={<PaperProfileIcon name="align-horizontal" />} label={t('page.paperProfiles.centerHorizontally')}
+            onClick={() => editor.centerField(field.id, 'horizontal')} />
+          <IconButton icon={<PaperProfileIcon name="align-vertical" />} label={t('page.paperProfiles.centerVertically')}
+            onClick={() => editor.centerField(field.id, 'vertical')} />
         </PropRow>
-      )}
-      {field.type === 'qrcode' && (
-        <PropRow>
-          <Num prefix="↔" label={t('page.paperProfiles.qrSizeMm')} value={field.qrSizeMm ?? DEFAULT_QR_SIZE_MM}
-            normalize={(v) => Math.max(4, Math.min(100, v))} onChange={(qrSizeMm) => update({ qrSizeMm })} />
-        </PropRow>
-      )}
-      {isStatic && (
-        <PropRow>
-          <Num prefix="W" label={t('page.paperProfiles.boxWidthMm')} value={field.boxWidthMm ?? DEFAULT_STATIC_BOX_MM.widthMm}
-            normalize={(v) => Math.max(0.2, Math.min(500, v))} onChange={(boxWidthMm) => update({ boxWidthMm })} />
-          <Num prefix="H" label={t('page.paperProfiles.boxHeightMm')} value={field.boxHeightMm ?? DEFAULT_STATIC_BOX_MM.heightMm}
-            normalize={(v) => Math.max(0.2, Math.min(500, v))} onChange={(boxHeightMm) => update({ boxHeightMm })} />
-          {field.type === 'shape' && (
-            <>
-              <Num prefix="▢" label={t('page.paperProfiles.borderMm')} value={field.borderMm ?? DEFAULT_STATIC_BOX_MM.borderMm}
-                normalize={(v) => Math.max(0, Math.min(10, v))} onChange={(borderMm) => update({ borderMm })} />
-              <input type="color" className="ui-color-field__swatch" value={field.color}
-                aria-label={t('page.paperProfiles.fieldColor')} title={t('page.paperProfiles.fieldColor')}
-                onChange={(event) => update({ color: event.target.value })} />
-              <input type="color" className="ui-color-field__swatch" value={field.bgColor ?? '#ffffff'}
-                aria-label={t('page.paperProfiles.fieldBgColor')} title={t('page.paperProfiles.fieldBgColor')}
-                onChange={(event) => update({ bgColor: event.target.value })} />
-              {field.bgColor && (
-                <IconButton icon={<span aria-hidden="true">×</span>} label={t('page.paperProfiles.clearBgColor')}
-                  onClick={() => update({ bgColor: undefined })} />
-              )}
-            </>
-          )}
-        </PropRow>
-      )}
+        {field.type === 'barcode' && (
+          <PropRow>
+            <Num prefix="W" label={t('page.paperProfiles.barcodeWidthMm')} value={field.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM}
+              normalize={(v) => Math.max(4, Math.min(100, v))} onChange={(barcodeWidthMm) => update({ barcodeWidthMm })} />
+            <Num prefix="H" label={t('page.paperProfiles.barcodeHeightMm')} value={field.barcodeHeightMm ?? DEFAULT_BARCODE_HEIGHT_MM}
+              normalize={(v) => Math.max(4, Math.min(60, v))} onChange={(barcodeHeightMm) => update({ barcodeHeightMm })} />
+          </PropRow>
+        )}
+        {field.type === 'qrcode' && (
+          <PropRow>
+            <Num prefix="↔" label={t('page.paperProfiles.qrSizeMm')} value={field.qrSizeMm ?? DEFAULT_QR_SIZE_MM}
+              normalize={(v) => Math.max(4, Math.min(100, v))} onChange={(qrSizeMm) => update({ qrSizeMm })} />
+          </PropRow>
+        )}
+        {isStatic && (
+          <PropRow>
+            <Num prefix="W" label={t('page.paperProfiles.boxWidthMm')} value={field.boxWidthMm ?? DEFAULT_STATIC_BOX_MM.widthMm}
+              normalize={(v) => Math.max(0.2, Math.min(500, v))} onChange={(boxWidthMm) => update({ boxWidthMm })} />
+            <Num prefix="H" label={t('page.paperProfiles.boxHeightMm')} value={field.boxHeightMm ?? DEFAULT_STATIC_BOX_MM.heightMm}
+              normalize={(v) => Math.max(0.2, Math.min(500, v))} onChange={(boxHeightMm) => update({ boxHeightMm })} />
+          </PropRow>
+        )}
+      </PanelSection>
+
+      <PanelSection title={t('page.paperProfiles.fieldRotation')}>
+        <RotationRow field={field} update={update} t={t} />
+      </PanelSection>
+
+      <PanelSection title={t('page.paperProfiles.alignmentSection')}>
+        <PositionTargetControl form={editor.form} target={positionTarget.target}
+          onChange={changeTarget} t={t} />
+        <PresetPad presetsLabel="page.paperProfiles.alignmentSection"
+          disabled={!measureSelection || Boolean(field.locked)}
+          onPreset={applyPreset} t={t} activePreset={activePreset} />
+        <AnchorControl field={field} t={t} onToggle={toggleAnchor}
+          disabled={!measureSelection || Boolean(field.locked)} />
+      </PanelSection>
+
       {isText && (
+        <PanelSection title={t('page.paperProfiles.textSection')}>
+          <PropRow>
+            <Num prefix="pt" label={t('page.paperProfiles.fieldFontSizePt')} value={field.fontSize}
+              normalize={clampFontSize} onChange={(fontSize) => update({ fontSize })} />
+            <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.align')}>
+              {(['left', 'center', 'right'] as const).map((align) => (
+                <button key={align} type="button" aria-pressed={field.align === align}
+                  aria-label={t(`page.paperProfiles.align${align[0].toUpperCase()}${align.slice(1)}`)}
+                  title={t(`page.paperProfiles.align${align[0].toUpperCase()}${align.slice(1)}`)}
+                  onClick={() => update({ align })}>
+                  <AlignGlyph align={align} />
+                </button>
+              ))}
+            </div>
+            <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.textVerticalAlign')}>
+              {VERTICAL_ACTION.map((action) => (
+                <button key={action.align} type="button" aria-pressed={(field.verticalAlign ?? 'top') === action.align}
+                  aria-label={t(action.label)} title={t(action.label)}
+                  onClick={() => update({ verticalAlign: action.align })}>
+                  <Glyph path={action.path} />
+                </button>
+              ))}
+            </div>
+            <button type="button" className="pp-props__toggle" aria-pressed={field.bold}
+              aria-label={t('page.paperProfiles.bold')} title={t('page.paperProfiles.bold')}
+              onClick={() => update({ bold: !field.bold })}><strong>B</strong></button>
+            <Num prefix="W" label={t('page.paperProfiles.fieldDisplayWidthMm')} value={field.displayWidthMm ?? 0}
+              normalize={(v) => Math.max(0, Math.min(500, v))}
+              onChange={(v) => update({ displayWidthMm: v > 0 ? v : undefined })} />
+            <Num prefix="≡" label={t('page.paperProfiles.fieldMaxLines')} value={field.maxLines ?? 1}
+              normalize={(v) => Math.max(1, Math.min(20, Math.round(v)))}
+              onChange={(v) => update({ maxLines: v > 1 ? v : undefined })} />
+            {/* Shrink-to-fit needs a box to fit into; without W the text keeps its size. */}
+            <button type="button" className="pp-props__toggle" aria-pressed={Boolean(field.shrinkToFit)}
+              disabled={!field.displayWidthMm || (field.maxLines ?? 1) > 1}
+              aria-label={t('page.paperProfiles.shrinkToFit')} title={t('page.paperProfiles.shrinkToFit')}
+              onClick={() => update({ shrinkToFit: !field.shrinkToFit })}>
+              <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                <path d="M2 8h4M10 8h4M4 6l2 2-2 2M12 6l-2 2 2 2" />
+              </svg>
+            </button>
+          </PropRow>
+          <p className="pp-props__label">{t('page.paperProfiles.textVerticalAlignHint')}</p>
+        </PanelSection>
+      )}
+
+      <PanelSection title={t('page.paperProfiles.appearanceSection')}>
         <PropRow>
-          <Num prefix="pt" label={t('page.paperProfiles.fieldFontSizePt')} value={field.fontSize}
-            normalize={clampFontSize} onChange={(fontSize) => update({ fontSize })} />
-          <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.align')}>
-            {(['left', 'center', 'right'] as const).map((align) => (
-              <button key={align} type="button" aria-pressed={field.align === align}
-                aria-label={t(`page.paperProfiles.align${align[0].toUpperCase()}${align.slice(1)}`)}
-                title={t(`page.paperProfiles.align${align[0].toUpperCase()}${align.slice(1)}`)}
-                onClick={() => update({ align })}>
-                <AlignGlyph align={align} />
-              </button>
-            ))}
-          </div>
-          <button type="button" className="pp-props__toggle" aria-pressed={field.bold}
-            aria-label={t('page.paperProfiles.bold')} title={t('page.paperProfiles.bold')}
-            onClick={() => update({ bold: !field.bold })}><strong>B</strong></button>
           <input type="color" className="ui-color-field__swatch" value={field.color}
             aria-label={t('page.paperProfiles.fieldColor')} title={t('page.paperProfiles.fieldColor')}
             onChange={(event) => update({ color: event.target.value })} />
-          {/* 0 clears the fixed width back to the text's natural width. */}
-          <Num prefix="W" label={t('page.paperProfiles.fieldDisplayWidthMm')} value={field.displayWidthMm ?? 0}
-            normalize={(v) => Math.max(0, Math.min(500, v))}
-            onChange={(v) => update({ displayWidthMm: v > 0 ? v : undefined })} />
-          <Num prefix="≡" label={t('page.paperProfiles.fieldMaxLines')} value={field.maxLines ?? 1}
-            normalize={(v) => Math.max(1, Math.min(20, Math.round(v)))}
-            onChange={(v) => update({ maxLines: v > 1 ? v : undefined })} />
-          {/* Shrink-to-fit needs a box to fit into; without W the text keeps its size. */}
-          <button type="button" className="pp-props__toggle" aria-pressed={Boolean(field.shrinkToFit)}
-            disabled={!field.displayWidthMm || (field.maxLines ?? 1) > 1}
-            aria-label={t('page.paperProfiles.shrinkToFit')} title={t('page.paperProfiles.shrinkToFit')}
-            onClick={() => update({ shrinkToFit: !field.shrinkToFit })}>
-            <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <path d="M2 8h4M10 8h4M4 6l2 2-2 2M12 6l-2 2 2 2" />
-            </svg>
-          </button>
           <input type="color" className="ui-color-field__swatch" value={field.bgColor ?? '#ffffff'}
             aria-label={t('page.paperProfiles.fieldBgColor')} title={t('page.paperProfiles.fieldBgColor')}
             onChange={(event) => update({ bgColor: event.target.value })} />
@@ -210,13 +426,162 @@ function FieldProperties({ field, editor, t }: { field: DynamicField; editor: Pa
             <IconButton icon={<span aria-hidden="true">×</span>} label={t('page.paperProfiles.clearBgColor')}
               onClick={() => update({ bgColor: undefined })} />
           )}
+          {field.type === 'shape' && (
+            <Num prefix="▢" label={t('page.paperProfiles.borderMm')} value={field.borderMm ?? DEFAULT_STATIC_BOX_MM.borderMm}
+              normalize={(v) => Math.max(0, Math.min(10, v))} onChange={(borderMm) => update({ borderMm })} />
+          )}
         </PropRow>
-      )}
+      </PanelSection>
+
+      {field.locked && <p className="pp-props__label">{t('page.paperProfiles.fieldLockedHint')}</p>}
+      {snapping}
     </>
   );
 }
 
-function PaperProperties({ editor, t }: { editor: PaperProfileEditor; t: Translate }) {
+/**
+ * Persistent anchoring: the switch that turns a one-time preset into a
+ * relationship the document keeps.
+ *
+ * The two states are written differently on purpose. ON names the corner and the
+ * surface and says the field is re-projected when that surface changes size; OFF
+ * says the saved coordinates never move - the promise free positioning makes.
+ */
+function AnchorControl({ field, t, onToggle, disabled }: {
+  field: DynamicField;
+  t: Translate;
+  onToggle: () => void;
+  disabled: boolean;
+}) {
+  const label = t('page.paperProfiles.anchorToggle');
+  const target = field.anchor
+    ? t(field.anchor.target === 'cell' ? 'page.paperProfiles.positionTargetCell' : 'page.paperProfiles.positionTargetPrintable')
+    : '';
+  return (
+    <>
+      <div className="pp-props__row">
+        <button type="button" className="pp-props__toggle" aria-pressed={Boolean(field.anchor)}
+          aria-label={label} title={label} disabled={disabled} onClick={onToggle}>
+          <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+            <path d="M8 2v8M5 7l3 3 3-3M3 13h10" />
+          </svg>
+        </button>
+        <span className="pp-props__label">{label}</span>
+      </div>
+      <p className="pp-props__label" data-field-anchor={field.anchor ? 'on' : 'off'}>
+        {field.anchor
+          ? t('page.paperProfiles.anchorOn')
+            .replace('{preset}', t(PRESET_LABELS[field.anchor.preset]))
+            .replace('{target}', target)
+          : t('page.paperProfiles.anchorFree')}
+      </p>
+      <p className="pp-props__label">
+        {t(field.anchor ? 'page.paperProfiles.anchorOnHint' : 'page.paperProfiles.anchorFreeHint')}
+      </p>
+    </>
+  );
+}
+
+/**
+ * The six snap switches, persisted in the canvas options.
+ *
+ * Closed by default: they are canvas-wide behaviour, not part of the selected
+ * field, so they never push the field's own controls down the column. Each switch
+ * is an icon button with its name as the tooltip, and a disabled switch (no canvas
+ * wired up) stays neutral instead of disappearing.
+ */
+export function SnappingControls({ options, onChange, t }: {
+  options: Partial<SnapOptions> | undefined;
+  onChange: ((patch: Partial<SnapOptions>) => void) | undefined;
+  t: Translate;
+}) {
+  const current = snapOptionsOf(options);
+  const items: { key: keyof SnapOptions; label: string; hint: string; path: string }[] = [
+    { key: 'smartGuides', label: 'page.paperProfiles.snapSmartGuides', hint: 'page.paperProfiles.snapSmartGuidesHint', path: 'M8 2v12M2 8h12' },
+    { key: 'snapToPaper', label: 'page.paperProfiles.snapToPaper', hint: 'page.paperProfiles.snapToPaperHint', path: 'M2 3h12v10H2z' },
+    { key: 'snapToPrintable', label: 'page.paperProfiles.snapToPrintable', hint: 'page.paperProfiles.snapToPrintableHint', path: 'M4 5h8v6H4z' },
+    { key: 'snapToFields', label: 'page.paperProfiles.snapToFields', hint: 'page.paperProfiles.snapToFieldsHint', path: 'M2 3h5v5H2zM9 8h5v5H9z' },
+    { key: 'snapToGrid', label: 'page.paperProfiles.snapToGrid', hint: 'page.paperProfiles.snapToGridHint', path: 'M2 6h12M2 10h12M6 2v12M10 2v12' },
+    { key: 'rotationSnapping', label: 'page.paperProfiles.snapRotation', hint: 'page.paperProfiles.snapRotationHint', path: 'M3 8a5 5 0 1 0 2-4M3 2v4h4' },
+  ];
+  return (
+    <details className="pp-props__details">
+      <summary className="pp-props__summary">{t('page.paperProfiles.snappingTitle')}</summary>
+      <p className="pp-props__label">{t('page.paperProfiles.snappingHint')}</p>
+      <div className="pp-props__toggle-grid" role="group" aria-label={t('page.paperProfiles.snappingTitle')}>
+        {items.map((item) => {
+          const label = t(item.label);
+          const hint = t(item.hint);
+          return (
+            <button key={item.key} type="button"
+              aria-pressed={current[item.key]}
+              aria-label={label}
+              title={`${label}: ${hint}`}
+              disabled={!onChange}
+              onClick={() => onChange?.({ [item.key]: !current[item.key] } as Partial<SnapOptions>)}>
+              <Glyph path={item.path} />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </details>
+  );
+}
+
+/**
+ * One field's own quarter turn, independent of the paper's rotation.
+ *
+ * Contextual and compact, like the rest of this inspector: it exists only while a
+ * field is selected, so no permanent toolbar grows. The angle box accepts any
+ * number and normalises on commit; the presets are the four angles the model can
+ * store, and the pivot note says which point the field turns about, because a
+ * turned field that lands somewhere unexpected is the one thing an operator cannot
+ * see from the canvas alone.
+ */
+function RotationRow({ field, update, t }: {
+  field: DynamicField;
+  update: (patch: Partial<DynamicField>) => void;
+  t: Translate;
+}) {
+  const rotation = normaliseFieldRotation(field.rotation);
+  return (
+    <>
+      <PropRow>
+        <label className="pp-props__num" title={t('page.paperProfiles.fieldRotationAngle')}>
+          <span aria-hidden="true">⟳</span>
+          <DraftNumberInput
+            controlSize="sm"
+            step="90"
+            aria-label={t('page.paperProfiles.fieldRotationAngle')}
+            value={rotation}
+            // Any angle is accepted; every edit and the commit snap it through the
+            // shared normaliser, so the document only ever holds a quarter turn and
+            // one typing burst is one undo step.
+            normalize={normaliseFieldRotation}
+            onValueChange={(value) => update({ rotation: normaliseFieldRotation(value) })}
+          />
+        </label>
+        <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.fieldRotationPresets')}>
+          {FIELD_ROTATIONS.map((angle) => (
+            <button key={angle} type="button" aria-pressed={rotation === angle}
+              aria-label={`${angle}°`} title={`${angle}°`}
+              onClick={() => update({ rotation: angle })}>
+              {angle}°
+            </button>
+          ))}
+        </div>
+        <IconButton icon={<span aria-hidden="true">↺</span>} label={t('common.reset')}
+          disabled={rotation === 0} onClick={() => update({ rotation: 0 })} />
+      </PropRow>
+      <p className="pp-props__label">
+        {t('page.paperProfiles.fieldRotationPivot')} {t('page.paperProfiles.fieldRotationQuarterTurnOnly')}
+      </p>
+    </>
+  );
+}
+
+function PaperProperties({ editor, t, snapping }: { editor: PaperProfileEditor; t: Translate; snapping: ReactNode }) {
   const { form, ux } = editor;
   const unit = ux.displayUnit;
   const dim = (key: keyof Pick<PaperForm, 'widthMm' | 'heightMm' | 'marginTopMm' | 'marginRightMm' | 'marginBottomMm' | 'marginLeftMm'>, prefix: string, label: string) => (
@@ -242,6 +607,7 @@ function PaperProperties({ editor, t }: { editor: PaperProfileEditor; t: Transla
         {dim('marginBottomMm', '↓', 'page.paperProfiles.bottom')}
         {dim('marginLeftMm', '←', 'page.paperProfiles.left')}
       </PropRow>
+      {snapping}
     </>
   );
 }

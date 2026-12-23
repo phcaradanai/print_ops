@@ -24,7 +24,7 @@ import { PreviewPanel } from './components/PreviewPanel.js';
 import { measureFieldBoxes } from './components/PaperCanvas.js';
 import { getDesignPaperGeometry } from './model/geometry.js';
 import { PrintPreview } from './components/PrintPreview.js';
-import { PropertiesPanel } from './components/PropertiesPanel.js';
+import { PropertiesPanel, SnappingControls } from './components/PropertiesPanel.js';
 import { DimensionsSection } from './components/DimensionsSection.js';
 import { MarginsSection } from './components/MarginsSection.js';
 import { GeometryInspector } from './components/GeometryInspector.js';
@@ -38,6 +38,7 @@ import {
   INSPECTOR_MIN_PX, RAIL_MIN_PX, clampSplit, type StudioMode,
 } from './studio/studioTypes.js';
 import { resolveFormGeometry } from './model/labelGeometry.js';
+import { paperLayoutDiagnostic } from './model/validation.js';
 import { outputPolicyLabel } from './model/outputPolicy.js';
 import { formatFieldValue, hasFieldFormat } from '@printerops/shared';
 import { OUTPUT_POLICIES, isOutputPolicy } from './model/outputPolicy.js';
@@ -131,6 +132,9 @@ export function PaperStudio({
   }, [editor.selectedFieldIds.length, focusMode, inspectorOpen, railOpen]);
 
   const geometry = useMemo(() => resolveFormGeometry(editor.form, { outputPolicy }), [editor.form, outputPolicy]);
+  // One shared layout diagnostic drives the inspector card, the canvas boundary
+  // highlight and the save validator, so the three cannot disagree.
+  const layoutDiagnostic = useMemo(() => paperLayoutDiagnostic(editor.form), [editor.form]);
   const selectionCount = editor.selectedFieldIds.length;
   const contextLabel = selectionCount === 0
     ? t('studio.inspector.paperContext')
@@ -204,7 +208,7 @@ export function PaperStudio({
             <PreviewPanel
               editor={editor} popups={popups} interaction={interaction}
               options={options} setOptions={setOptions} sheetRef={sheetRef}
-              artwork={artwork} t={t}
+              artwork={artwork} layoutDiagnostic={layoutDiagnostic} t={t}
             />
           </section>
           {mode === 'split' && (
@@ -260,11 +264,15 @@ export function PaperStudio({
                 editor={editor} t={t}
                 outputPolicy={outputPolicy}
                 onOutputPolicyChange={onOutputPolicyChange}
+                options={options}
+                setOptions={setOptions}
               />
             ) : (
               <PropertiesPanel
                 editor={editor}
                 t={t}
+                snapOptions={options}
+                onSnapOptionsChange={setOptions}
                 measureSelection={() => {
                   // Align/distribute need the rendered boxes. The studio inspector
                   // sits outside the canvas panel, so measure from the shared sheet
@@ -367,12 +375,15 @@ export function PaperStudio({
  * rarely the reason someone opened the panel).
  */
 function PaperSettings({
-  editor, t, outputPolicy, onOutputPolicyChange,
+  editor, t, outputPolicy, onOutputPolicyChange, options, setOptions,
 }: {
   editor: PaperProfileEditor;
   t: Translate;
   outputPolicy: PaperOutputPolicy;
   onOutputPolicyChange: (policy: PaperOutputPolicy) => void;
+  /** The canvas switches; the snapping group writes to them. */
+  options: CanvasOptions;
+  setOptions: (patch: Partial<CanvasOptions>) => void;
 }) {
   const { t: translate } = useLocale();
   const anchorRef = useRef<HTMLDivElement>(null);
@@ -437,6 +448,9 @@ function PaperSettings({
           <Input controlSize="sm" mono value={editor.form.code} onChange={(event) => editor.patchForm('code', event.target.value)} />
         </label>
       </section>
+      {/* Canvas-wide behaviour, disclosed rather than stacked: it is not part of
+          the paper's identity, but it must be reachable with nothing selected. */}
+      <SnappingControls options={options} onChange={setOptions} t={t} />
     </div>
   );
 }

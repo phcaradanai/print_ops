@@ -1,4 +1,21 @@
-import type { PaperProfile } from './types.js';
+import type { DynamicField, PaperForm, PaperProfile } from './types.js';
+
+/**
+ * The body a save sends: the paper form, the resolved code and the editor's
+ * fields exactly as edited.
+ *
+ * Built here rather than inline in the persistence hook so the payload contract is
+ * a pure function a unit test can hold: every field property the API stores -
+ * including a field's own quarter turn - has to travel with the save, not just
+ * live in the editor's state.
+ */
+export function buildPaperProfileSavePayload(
+  form: PaperForm,
+  fields: DynamicField[],
+  code: string = form.code,
+): PaperForm & { fields: DynamicField[] } {
+  return { ...form, code, fields };
+}
 
 export interface PaperProfileExport {
   version: '1.0';

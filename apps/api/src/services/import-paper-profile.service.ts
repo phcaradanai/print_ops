@@ -15,7 +15,16 @@ import type {
   ImportedDesign,
   FitMode,
 } from '@printerops/domain';
-import { AppError, ValidationError, ConflictError } from '@printerops/shared';
+import {
+  AppError,
+  ConflictError,
+  isMultiColumnEnabled,
+  isTilingLayout,
+  normalisePaperCellLayout,
+  resolvePaperLayoutDiagnostic,
+  ValidationError,
+} from '@printerops/shared';
+import type { PaperProfileLayout } from '@printerops/domain';
 import { parseImageBytes } from './image-parser.js';
 
 // ---- constants ----
@@ -63,6 +72,8 @@ export interface ImportRequest {
     rotation?: number;
     flipHorizontal?: boolean;
     flipVertical?: boolean;
+    /** Optional tiling descriptor; validated and normalised like the editor's. */
+    layout?: PaperProfileLayout;
   };
   fitMode: FitMode;
 }
@@ -155,6 +166,7 @@ export class ImportPaperProfileService {
     // Create profile
     let profile: PaperProfile | undefined;
     try {
+      const layout = normalisedImportLayout(req.profile);
       const createInput: CreatePaperProfileInput = {
         code: req.profile.code.trim(),
         name: req.profile.name.trim(),
@@ -171,6 +183,7 @@ export class ImportPaperProfileService {
         rotation: req.profile.rotation ?? 0,
         flipHorizontal: req.profile.flipHorizontal ?? false,
         flipVertical: req.profile.flipVertical ?? false,
+        ...(layout ? { layout } : {}),
       };
       profile = await this.paperProfiles.create(createInput);
     } catch (err: unknown) {
@@ -437,9 +450,82 @@ function validateProfileInput(profile: ImportRequest['profile']): void {
     errors.push('profile.flipVertical must be a boolean');
   }
 
+  // A layout is a tiling descriptor. Validate it here with the same shared rule
+  // every other layer uses, so an import cannot persist a state the editor and
+  // the print chain would refuse; a single-label cell is inert and is
+  // normalised on import instead of being rejected.
+  const layout = (profile as { layout?: unknown }).layout;
+  if (layout !== undefined && layout !== null) {
+    if (typeof layout !== 'object' || Array.isArray(layout)) {
+      errors.push('profile.layout must be an object');
+    } else {
+      const record = layout as Record<string, unknown>;
+      if (record['enabled'] !== undefined && typeof record['enabled'] !== 'boolean') {
+        errors.push('profile.layout.enabled must be a boolean');
+      }
+      if (record['sizing'] !== undefined && record['sizing'] !== 'auto' && record['sizing'] !== 'manual') {
+        errors.push("profile.layout.sizing must be 'auto' or 'manual'");
+      }
+      const diagnostic = resolvePaperLayoutDiagnostic({
+        widthMm: profile.widthMm,
+        heightMm: profile.heightMm,
+        marginTopMm: profile.marginTopMm,
+        marginRightMm: profile.marginRightMm,
+        marginBottomMm: profile.marginBottomMm,
+        marginLeftMm: profile.marginLeftMm,
+        orientation: profile.orientation === 'portrait' || profile.orientation === 'landscape'
+          ? profile.orientation
+          : profile.widthMm > profile.heightMm ? 'landscape' : 'portrait',
+        dpi: profile.dpi,
+        ...(profile.gapMm !== undefined ? { gapMm: profile.gapMm } : {}),
+        layout: layout as PaperProfileLayout,
+      });
+      if (diagnostic && diagnostic.severity === 'error') {
+        errors.push(`profile.layout is invalid: ${diagnostic.message}`);
+      }
+    }
+  }
+
   if (errors.length > 0) {
     throw new ValidationError('Invalid profile', errors);
   }
+}
+
+/**
+ * The layout an import persists.
+ *
+ * - An explicit switch travels with the numbers: a profile imported with
+ *   multi-column OFF keeps its stored cell, gap and pitch untouched (they are
+ *   inert but preserved), and a tiling keeps the operator's numbers.
+ * - A legacy single label (no switch, one column) is normalised to the printable
+ *   area, exactly as before the switch existed, so the stored cell can never
+ *   contradict the media.
+ * - A legacy tiling (no switch, more than one column) keeps its numbers and gets
+ *   the switch written explicitly, so later reads cannot misclassify it.
+ */
+function normalisedImportLayout(profile: ImportRequest['profile']): PaperProfileLayout | undefined {
+  const layout = profile.layout;
+  if (!layout) return undefined;
+  if (layout.enabled === false) return { ...layout, enabled: false };
+  const normalised = normalisePaperCellLayout({
+    widthMm: profile.widthMm,
+    heightMm: profile.heightMm,
+    marginTopMm: profile.marginTopMm,
+    marginRightMm: profile.marginRightMm,
+    marginBottomMm: profile.marginBottomMm,
+    marginLeftMm: profile.marginLeftMm,
+    orientation: profile.orientation === 'portrait' || profile.orientation === 'landscape'
+      ? profile.orientation
+      : profile.widthMm > profile.heightMm ? 'landscape' : 'portrait',
+    dpi: profile.dpi,
+    ...(profile.gapMm !== undefined ? { gapMm: profile.gapMm } : {}),
+    layout,
+  });
+  return {
+    ...normalised,
+    ...(isTilingLayout(layout) && isMultiColumnEnabled(layout) ? { enabled: true } : {}),
+    ...(layout.sizing ? { sizing: layout.sizing } : {}),
+  };
 }
 
 function validateRequestObject(req: unknown): asserts req is AnalyzeRequest | ImportRequest {

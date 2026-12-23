@@ -29,10 +29,13 @@ import {
   designToOutputDots,
   designToOutputPoint,
   dotsToMm,
+  fieldContentCornersMm,
   fitFontSizePt,
   formatFieldValue,
   isStaticFieldType,
+  isTilingLayout,
   mmToDots,
+  normaliseFieldRotation,
   printableToDesignPoint,
   printTextWidthMm,
   staticBoxMm,
@@ -46,6 +49,7 @@ import {
   DEFAULT_BARCODE_WIDTH_MM,
   DEFAULT_QR_SIZE_MM,
 } from './defaults.js';
+import { alignAnchorFraction } from './fieldGeometry.js';
 import { resolveFormGeometry } from './labelGeometry.js';
 import type { DynamicField, PaperForm } from './types.js';
 
@@ -73,6 +77,7 @@ export type FieldGeometryNote =
   | 'flip-vertical'
   | 'scale-applied'
   | 'calibration-applied'
+  | 'field-turn'
   | 'size-from-display-width'
   | 'size-from-measured-text'
   | 'size-from-default-box'
@@ -136,6 +141,11 @@ export interface FieldOutputGeometry {
     flipHorizontal: boolean;
     flipVertical: boolean;
   };
+  /**
+   * The field's own quarter turn, independent of the paper transform above: the
+   * reason a 20 x 5 mm content box can report a 5 x 20 mm output footprint.
+   */
+  fieldRotation: QuarterTurn;
   /** Uniform print scale; exactly 1 for every policy except `fit` when needed. */
   effectiveScale: number;
   policy: LabelOutputPolicy;
@@ -170,12 +180,6 @@ function clean(value: number): number {
   if (!Number.isFinite(value)) return 0;
   const rounded = Math.round(value * 1e6) / 1e6;
   return Object.is(rounded, -0) ? 0 : rounded;
-}
-
-function alignOffsetFactor(align: DynamicField['align']): number {
-  if (align === 'center') return 0.5;
-  if (align === 'right') return 1;
-  return 0;
 }
 
 /** The text the field prints when the job supplies no value, as the renderer samples it. */
@@ -291,6 +295,7 @@ function resolveNotes(
   clipping: FieldClipping,
   printableStatus: FieldPrintableStatus,
   columns: number,
+  fieldRotation: QuarterTurn,
 ): FieldGeometryNote[] {
   const notes: FieldGeometryNote[] = [];
   if (!(geometry.media.widthMm > 0) || !(geometry.media.heightMm > 0) || !(geometry.dpi > 0)) {
@@ -315,6 +320,9 @@ function resolveNotes(
   if (geometry.calibration.xOffsetDots !== 0 || geometry.calibration.yOffsetDots !== 0) {
     notes.push('calibration-applied');
   }
+  // The field's own turn is independent of the paper transform above it: it is
+  // why a 20 x 5 mm box reports a 5 x 20 mm footprint on the paper.
+  if (fieldRotation !== 0) notes.push('field-turn');
   if (box.source === 'display-width') notes.push('size-from-display-width');
   else if (box.source === 'measured-text') notes.push('size-from-measured-text');
   else if (box.source === 'default-box') notes.push('size-from-default-box');
@@ -350,9 +358,12 @@ export function resolveFieldOutputGeometry(
   });
   const box = measureFieldBoxMm(field);
   const anchorMm = { xMm: finiteNumber(field.xMm), yMm: finiteNumber(field.yMm) };
-  const alignOffsetMm = alignOffsetFactor(field.align) * box.widthMm;
+  const alignOffsetMm = alignAnchorFraction(field.align) * box.widthMm;
+  const fieldRotation = normaliseFieldRotation(field.rotation);
 
-  // Design: what the profile stores, in printable millimetres of the stored sheet.
+  // Design: what the profile stores, in printable millimetres of the stored
+  // sheet - the anchor and the box the field's own physical size gives it before
+  // any turn. The turned footprint is what `output` reports below.
   const design: FieldDesignBox = {
     xMm: clean(anchorMm.xMm - alignOffsetMm),
     yMm: clean(anchorMm.yMm),
@@ -362,17 +373,26 @@ export function resolveFieldOutputGeometry(
   };
 
   // Output: the stored anchor mapped into the design surface (a declarative
-  // orientation swap turns it a quarter clockwise), then the whole box through
-  // the print matrix - the same matrix every transport uses.
+  // orientation swap turns it a quarter clockwise), the field's own quarter turn
+  // applied about that anchor, then the four corners through the print matrix -
+  // the same matrix every transport uses. The field turn happens *inside* the
+  // page transform, exactly as the per-field CSS does (see
+  // `fieldContentCornersMm`); mapping the unrotated rectangle instead would report
+  // a footprint that is too small on one axis and too large on the other.
   const surfaceAnchor = printableToDesignPoint(geometry, anchorMm.xMm, anchorMm.yMm);
-  const leftMm = surfaceAnchor.xMm - alignOffsetMm;
-  const topMm = surfaceAnchor.yMm;
-  const corners = [
-    designToOutputPoint(geometry, leftMm, topMm),
-    designToOutputPoint(geometry, leftMm + box.widthMm, topMm),
-    designToOutputPoint(geometry, leftMm, topMm + box.heightMm),
-    designToOutputPoint(geometry, leftMm + box.widthMm, topMm + box.heightMm),
-  ];
+  const surfaceCorners = fieldContentCornersMm(
+    {
+      xMm: anchorMm.xMm,
+      yMm: anchorMm.yMm,
+      widthMm: box.widthMm,
+      heightMm: box.heightMm,
+      align: field.align,
+      rotationDeg: fieldRotation,
+    },
+    surfaceAnchor.xMm,
+    surfaceAnchor.yMm,
+  );
+  const corners = surfaceCorners.map((corner) => designToOutputPoint(geometry, corner.xMm, corner.yMm));
   const xMm = clean(Math.min(...corners.map((corner) => corner.xMm)));
   const yMm = clean(Math.min(...corners.map((corner) => corner.yMm)));
   const widthMm = clean(Math.max(...corners.map((corner) => corner.xMm)) - xMm);
@@ -382,12 +402,7 @@ export function resolveFieldOutputGeometry(
   // Dots: the box origin is the minimum corner (rounding is monotonic, so the
   // minimum of the mapped corners is the mapped minimum), and each side is
   // rounded once from the output millimetres - never from a rounded corner.
-  const cornerDots = [
-    designToOutputDots(geometry, leftMm, topMm),
-    designToOutputDots(geometry, leftMm + box.widthMm, topMm),
-    designToOutputDots(geometry, leftMm, topMm + box.heightMm),
-    designToOutputDots(geometry, leftMm + box.widthMm, topMm + box.heightMm),
-  ];
+  const cornerDots = surfaceCorners.map((corner) => designToOutputDots(geometry, corner.xMm, corner.yMm));
   const dots: FieldPrinterDots = {
     xDots: clean(Math.min(...cornerDots.map((corner) => corner.xDots))),
     yDots: clean(Math.min(...cornerDots.map((corner) => corner.yDots))),
@@ -397,7 +412,10 @@ export function resolveFieldOutputGeometry(
 
   const clipping = resolveClipping(output, geometry.output.widthMm, geometry.output.heightMm);
   const printableStatus = resolvePrintableStatus(geometry, output, clipping.clipped);
-  const columns = Math.max(1, Math.round(finiteNumber(form.layout?.columns, 1)));
+  // The job prints one cell only while multi-column is switched on.
+  const columns = isTilingLayout(form.layout)
+    ? Math.max(1, Math.round(finiteNumber(form.layout?.columns, 1)))
+    : 1;
 
   return {
     design,
@@ -408,10 +426,11 @@ export function resolveFieldOutputGeometry(
       flipHorizontal: geometry.transform.flipHorizontal,
       flipVertical: geometry.transform.flipVertical,
     },
+    fieldRotation,
     effectiveScale: geometry.fitScale,
     policy: geometry.outputPolicy,
     clipping,
     printableStatus,
-    notes: resolveNotes(geometry, box, clipping, printableStatus, columns),
+    notes: resolveNotes(geometry, box, clipping, printableStatus, columns, fieldRotation),
   };
 }

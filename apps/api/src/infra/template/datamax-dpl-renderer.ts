@@ -2,9 +2,15 @@ import type {
   PaperProfile,
   PaperProfileField,
   RenderTransformOverrides,
+  TemplateRenderWarning,
 } from '@printerops/domain';
-import { millimetersToIntegerDots, resolvePaperProfileGeometry } from '@printerops/domain';
-import { millimetersToRoundedDots } from '@printerops/shared';
+import {
+  fieldRotationUnsupportedWarning,
+  formatRenderWarning,
+  millimetersToIntegerDots,
+  resolvePaperProfileGeometry,
+} from '@printerops/domain';
+import { millimetersToRoundedDots, normaliseFieldRotation } from '@printerops/shared';
 
 const CR = '\r';
 const STX = '\x02';
@@ -29,6 +35,8 @@ const TOKEN_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.-]+)(?:\s*:
 export interface DatamaxDplRenderResult {
   dpl: string;
   warnings: string[];
+  /** Machine-readable subset of `warnings`; omitted when there are none. */
+  renderWarnings?: TemplateRenderWarning[];
 }
 
 export interface DatamaxDplFieldRecord {
@@ -259,8 +267,12 @@ function barcodeRecord(
     );
   }
 
+  // DPL rotates an object about its own pivot, which is the one rotation
+  // primitive this engine really has. The page turn and the field's own
+  // quarter turn therefore both reach the same operand: a turned field becomes
+  // a turned barcode object, with the same pivot maths as the page turn.
   const contentRotation = normalizeQuarterTurn(
-    (profile.rotation ?? 0) + (renderOptions.rotate ?? 0),
+    (profile.rotation ?? 0) + (renderOptions.rotate ?? 0) + normaliseFieldRotation(field.rotation),
   );
   const anchorX = millimetersToIntegerDots(field.xMm, profile.dpi);
   const anchorY = millimetersToIntegerDots(field.yMm, profile.dpi);
@@ -337,6 +349,7 @@ export function renderDatamaxDpl(
   renderOptions: RenderTransformOverrides = {},
 ): DatamaxDplRenderResult {
   const warnings: string[] = [];
+  const renderWarnings: TemplateRenderWarning[] = [];
   const geometry = resolvePaperProfileGeometry(profile);
   if (geometry.layout.columns !== 1) {
     throw new RangeError('Datamax native renderer expects a single cell profile; compose 3-up rows at the media layer');
@@ -363,6 +376,15 @@ export function renderDatamaxDpl(
       records.push(barcodeRecord(field, value, profile, renderOptions).record);
     } else if (field.type === 'text' || field.type === 'number' || field.type === 'date') {
       records.push(renderTextField(field, value, profile).record);
+      // A DPL text object has no field-rotation pivot of its own here (only
+      // barcode objects are turned about their footprint), so a turned text
+      // field is reported instead of printing upright as if nothing was asked.
+      const textTurn = normaliseFieldRotation(field.rotation);
+      if (textTurn !== 0) {
+        const warning = fieldRotationUnsupportedWarning('Datamax DPL', field.key, textTurn);
+        warnings.push(formatRenderWarning(warning));
+        renderWarnings.push(warning);
+      }
       // DPL prints text in a fixed resident font; HTML-only box styling is dropped.
       const ignored = [
         field.displayWidthMm != null && 'display width',
@@ -378,6 +400,7 @@ export function renderDatamaxDpl(
   return {
     dpl: `${STX}L${CR}m${CR}D11${CR}${records.join('')}Q0001${CR}E${CR}`,
     warnings,
+    ...(renderWarnings.length > 0 ? { renderWarnings } : {}),
   };
 }
 

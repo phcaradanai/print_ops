@@ -1,4 +1,9 @@
-import type { PaperProfile, PrintTemplate, TemplatePreview } from '../models/template.js';
+import type {
+  PaperProfile,
+  PrintTemplate,
+  RenderPrintPayloadResult,
+  TemplatePreview,
+} from '../models/template.js';
 
 export interface RenderTransformOverrides {
   rotate?: number;
@@ -18,7 +23,7 @@ export interface TemplateRendererPort {
     payload: Record<string, unknown>,
     paperProfile: PaperProfile,
     renderOptions?: RenderTransformOverrides
-  ): Promise<{ renderedPrintPayload: string; warnings: string[]; renderTimeMs: number }>;
+  ): Promise<RenderPrintPayloadResult>;
   validateTemplate(template: PrintTemplate): Promise<{ valid: boolean; warnings: string[] }>;
   compileTemplate(template: PrintTemplate): Promise<void>;
 }

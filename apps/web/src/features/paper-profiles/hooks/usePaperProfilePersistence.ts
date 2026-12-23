@@ -16,7 +16,7 @@ import {
   collectPaperProfileSaveIssues,
   type PaperProfileSaveValidation,
 } from '../model/saveValidation.js';
-import { stringifyProfiles } from '../model/serialization.js';
+import { buildPaperProfileSavePayload, stringifyProfiles } from '../model/serialization.js';
 import { formatMessage } from '../model/validation.js';
 import type { PaperProfile } from '../model/types.js';
 import type { PaperProfileEditor } from './usePaperProfileEditor.js';
@@ -56,7 +56,7 @@ export function usePaperProfilePersistence(
     // A blank code becomes an ASCII slug of the name; validation above has
     // already blocked the save when not even that is possible.
     const code = resolvePaperProfileCode(form.code, form.name) ?? form.code;
-    const payload = { ...form, code, fields: editor.ux.dynamicFields };
+    const payload = buildPaperProfileSavePayload(form, editor.ux.dynamicFields, code);
     return editor.state.editingProfileId
       ? updatePaperProfile(editor.state.editingProfileId, payload)
       : createPaperProfile(payload);

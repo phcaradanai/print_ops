@@ -1,13 +1,20 @@
 import type {
   PaperProfile,
+  PaperProfileField,
   PrintTemplate,
+  RenderPrintPayloadResult,
   TemplatePreview,
   TemplateRendererPort,
+  TemplateRenderWarning,
   BarcodeSymbology,
   RenderTransformOverrides,
 } from '@printerops/domain';
-import { paperProfileForCell } from '@printerops/domain';
-import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, hasFieldFormat, labelSymbolHtml, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, type LabelGeometry } from '@printerops/shared';
+import {
+  fieldRotationUnsupportedWarning,
+  formatRenderWarning,
+  paperProfileForCell,
+} from '@printerops/domain';
+import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, hasFieldFormat, labelSymbolHtml, normaliseFieldRotation, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, type LabelGeometry } from '@printerops/shared';
 import { qrGeometry, renderBarcodeDataUri, renderZplQrGraphic } from './barcode-renderer.js';
 import { renderDatamaxDpl } from './datamax-dpl-renderer.js';
 
@@ -208,6 +215,21 @@ function findBarcodeTokens(content: string, paperProfile?: PaperProfile): Map<st
   return tokens;
 }
 
+/**
+ * The profile fields a template actually prints, in profile order: every key
+ * the template references, either as a plain `{{key}}` or as a
+ * `{{barcode:key}}` / `{{qrcode:key}}` token.
+ */
+function templateProfileFields(
+  content: string,
+  tokens: Map<string, BarcodeToken>,
+  paperProfile: PaperProfile,
+): PaperProfileField[] {
+  const referenced = new Set<string>(extractFields(content));
+  for (const token of tokens.values()) referenced.add(token.key);
+  return (paperProfile.fields ?? []).filter((field) => referenced.has(field.key.trim()));
+}
+
 /** Renders every distinct barcode token's image up front (barcode rendering
  * is async; the synchronous replace pass that follows just looks these up). */
 async function resolveBarcodeImages(
@@ -324,6 +346,7 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
       renderedPreview,
       renderedPrintPayload: print.renderedPrintPayload,
       warnings: print.warnings,
+      ...(print.renderWarnings ? { renderWarnings: print.renderWarnings } : {}),
       renderTimeMs: Date.now() - t0,
     };
   }
@@ -333,18 +356,33 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
     payload: Record<string, unknown>,
     paperProfile: PaperProfile,
     renderOptions?: RenderTransformOverrides,
-  ): Promise<{ renderedPrintPayload: string; warnings: string[]; renderTimeMs: number }> {
+  ): Promise<RenderPrintPayloadResult> {
     const t0 = Date.now();
     payload = withFieldDefaults(payload, paperProfile);
     const validation = await this.validateTemplate(template);
     const warnings = [...validation.warnings];
+    const renderWarnings: TemplateRenderWarning[] = [];
     const tokens = findBarcodeTokens(template.content, paperProfile);
+    // A native engine turns objects with its own operands; none of them can turn
+    // an arbitrary angle, and only DPL has a field-level rotation here (see
+    // renderDatamaxDpl). Anything else that meets a turned field reports it, once
+    // per field, instead of printing it upright as if nothing was requested.
+    if (template.engine !== 'HTML' && template.engine !== 'DPL') {
+      for (const field of templateProfileFields(template.content, tokens, paperProfile)) {
+        const turn = normaliseFieldRotation(field.rotation);
+        if (turn === 0) continue;
+        const warning = fieldRotationUnsupportedWarning(template.engine, field.key, turn);
+        warnings.push(formatRenderWarning(warning));
+        renderWarnings.push(warning);
+      }
+    }
 
     let rendered: string;
     if (template.engine === 'DPL') {
       const dpl = renderDatamaxDpl(template.content, payload, paperProfileForCell(paperProfile), renderOptions);
       rendered = dpl.dpl;
       warnings.push(...dpl.warnings);
+      renderWarnings.push(...(dpl.renderWarnings ?? []));
     } else if (tokens.size === 0) {
       const r = renderContent(template.content, payload, template.engine);
       rendered = r.rendered;
@@ -403,7 +441,12 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
       ));
     }
 
-    return { renderedPrintPayload: rendered, warnings, renderTimeMs: Date.now() - t0 };
+    return {
+      renderedPrintPayload: rendered,
+      warnings,
+      ...(renderWarnings.length > 0 ? { renderWarnings } : {}),
+      renderTimeMs: Date.now() - t0,
+    };
   }
 
   /** Unescaped substitution used for the actual print payload (raw ZPL/TSPL/

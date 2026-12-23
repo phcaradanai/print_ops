@@ -61,6 +61,7 @@ import { InMemoryJobQueue } from './infra/queue/in-memory-queue.js';
 import { InMemoryExportAdapter } from './infra/export/in-memory-export.adapter.js';
 import { RbacPermissionPolicy } from './infra/permission/rbac-permission.policy.js';
 import { buildApiKeyAuth, hashApiKey, apiKeyPrefix } from './infra/middleware/api-key.js';
+import { registerApiErrorHandler } from './infra/http/error-handler.js';
 import { SimpleTemplateRenderer } from './infra/template/simple-template-renderer.js';
 
 import { AdapterRegistry, FakePrinterAdapter, WindowsSpoolerAdapter, CupsPrinterAdapter, RawTcp9100Adapter } from '@printerops/adapters';
@@ -273,6 +274,9 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
       },
     },
   });
+  // A thrown paper-profile geometry error (job intake resolves geometry outside
+  // its render try) must reach the caller as a readable 422, not a bare 500.
+  registerApiErrorHandler(app);
 
   // The packaged API also serves the built SPA. Retain root legacy API routes
   // for runners, but let real browser document navigations such as /jobs load

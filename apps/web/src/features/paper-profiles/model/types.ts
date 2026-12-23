@@ -1,10 +1,10 @@
-import type { PaperOutputPolicy } from '@printerops/domain';
+import type { FieldRotation, PaperOutputPolicy } from '@printerops/domain';
 
 /**
  * How an output that does not fit the fed sheet is resolved. The type is the
  * domain's, so the editor, the API and every transport whitelist one list.
  */
-export type { PaperOutputPolicy };
+export type { FieldRotation, PaperOutputPolicy };
 
 export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
 export type PaperOrientation = 'portrait' | 'landscape';
@@ -16,6 +16,51 @@ export type ImportFitModeLabel =
   | 'page.paperProfiles.importFitCover'
   | 'page.paperProfiles.importFitStretch';
 export type DynamicFieldType = 'text' | 'barcode' | 'qrcode' | 'date' | 'number' | 'shape' | 'image';
+
+/**
+ * Where a field sits inside its position target, named the way an operator
+ * reads a nine-square pad. The presets are one-time moves; a persisted
+ * `FieldAnchor` re-applies one when the surface changes size.
+ */
+export type FieldPositionPreset =
+  | 'top-left' | 'top' | 'top-right'
+  | 'left' | 'center' | 'right'
+  | 'bottom-left' | 'bottom' | 'bottom-right';
+
+/**
+ * The surface a position preset measures against.
+ *
+ * `printable` is the whole printable area of the sheet. `cell` is the current
+ * label cell, which only exists while the multi-column tiling is on; a
+ * single-label profile's design surface *is* the printable area.
+ */
+export type FieldPositionTarget = 'printable' | 'cell';
+
+/**
+ * A field's optional persistent anchoring.
+ *
+ * `preset` and `target` say which relationship the operator asked for, and the
+ * two offsets are the footprint point (the corner/edge/centre of the field's
+ * *transformed* box) measured from the field's own anchor, in millimetres of
+ * design-canvas space. Storing the offset instead of a measured box means the
+ * reducer can re-project the field on a pure resize, without a DOM measurement
+ * and without a second transform path.
+ */
+export interface FieldAnchor {
+  preset: FieldPositionPreset;
+  target: FieldPositionTarget;
+  /** Footprint point X minus the field anchor X, mm (design-canvas space). */
+  offsetXMm: number;
+  /** Footprint point Y minus the field anchor Y, mm (design-canvas space). */
+  offsetYMm: number;
+}
+
+/**
+ * Where a text-like field's lines sit inside its own box. `top` is the
+ * historical behaviour and reproduces it byte for byte; the other two only
+ * exist when the operator chose them.
+ */
+export type TextVerticalAlign = 'top' | 'middle' | 'bottom';
 export type DynamicFieldBarcodeSymbology = 'code128' | 'code39' | 'ean13' | 'datamatrix';
 
 export interface DynamicField {
@@ -56,6 +101,24 @@ export interface DynamicField {
   /** date fields: e.g. DD/MM/BBBB (BBBB = Buddhist year). Value must be ISO yyyy-mm-dd[Thh:mm]. */
   dateFormat?: string;
   align: 'left' | 'center' | 'right';
+  /**
+   * Text-like fields only: where the printed lines sit inside the field's own
+   * line box. Omitted means `top`, the behaviour every legacy profile prints.
+   */
+  verticalAlign?: TextVerticalAlign;
+  /**
+   * Optional persistent anchoring. Absent means the field is free: its saved
+   * X/Y never move when the paper or cell is resized. Present means the reducer
+   * re-projects the field so the named relationship survives that resize.
+   */
+  anchor?: FieldAnchor;
+  /**
+   * Quarter turn of this field about its own anchor, independent of the paper's
+   * rotation. The type is the domain's, so the editor, the API and every
+   * transport share one vocabulary; the canvas draws it with the shared
+   * `fieldTransformCss` / `fieldTransformOrigin` pair. Omitted means upright.
+   */
+  rotation?: FieldRotation;
 }
 
 export interface PaperProfileLayout {
@@ -64,6 +127,15 @@ export interface PaperProfileLayout {
   cellHeightMm: number;
   columnGapMm: number;
   rowPitchMm: number;
+  /**
+   * Persisted multi-column switch, stored inside the layout block so it is
+   * saved, imported, exported, duplicated and snapshotted with the numbers it
+   * governs. Absent means "legacy": ON iff `columns > 1` — see
+   * `isMultiColumnEnabled` in @printerops/shared, the one rule every layer reads.
+   */
+  enabled?: boolean;
+  /** Equal-width sizing option: 'auto' keeps the cell width equal across columns. */
+  sizing?: 'auto' | 'manual';
 }
 
 export interface PaperForm {

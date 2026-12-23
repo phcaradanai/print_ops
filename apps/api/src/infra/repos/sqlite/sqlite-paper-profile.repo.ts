@@ -1,6 +1,6 @@
 import type { SqlValue } from 'sql.js';
 import type { CreatePaperProfileInput, ListOptions, PaperProfile, PaperProfileRepositoryPort } from '@printerops/domain';
-import { PAPER_OUTPUT_POLICIES, toPaperOutputPolicy } from '@printerops/domain';
+import { normaliseStoredPaperLayout, PAPER_OUTPUT_POLICIES, toPaperOutputPolicy } from '@printerops/domain';
 import { generateId } from '@printerops/shared';
 import { getDb } from '../../db/sqlite.js';
 import { toDate, dateStr, toJson, fromJson } from '../../db/json.js';
@@ -39,7 +39,9 @@ function rowToPaperProfile(row: Record<string, unknown>): PaperProfile {
     // A NULL/unknown stored value prints at 100% rather than failing a read.
     outputPolicy: toPaperOutputPolicy(row['output_policy']),
     fields: fromJson(row['fields'], []),
-    layout: fromJson(row['layout'], undefined) as PaperProfile['layout'],
+    // Read migration: the multi-column switch is made explicit (absent means
+    // "columns > 1"), so no consumer has to derive the mode. Numbers untouched.
+    layout: normaliseStoredPaperLayout(fromJson(row['layout'], undefined) as PaperProfile['layout']),
     createdAt: toDate(row['created_at']),
     updatedAt: toDate(row['updated_at']),
   };

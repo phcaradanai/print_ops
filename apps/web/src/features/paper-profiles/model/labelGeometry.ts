@@ -8,6 +8,7 @@
  */
 
 import {
+  isTilingLayout,
   renderLabelDocumentHtml,
   resolveLabelGeometry,
   summarizeLabelOutput,
@@ -60,8 +61,9 @@ export function resolveFormGeometry(
   form: PaperGeometrySource,
   options: ResolvePaperGeometryOptions = {},
 ): LabelGeometry {
-  const columns = Math.max(1, Math.round(form.layout?.columns ?? 1));
-  const cellOnly = columns > 1;
+  // One cell per job only while the switch is ON; a switched-off profile prints
+  // the whole printable area (the shared model applies the same rule).
+  const cellOnly = isTilingLayout(form.layout);
   return resolveLabelGeometry({
     widthMm: cellOnly ? form.layout?.cellWidthMm ?? form.widthMm : form.widthMm,
     heightMm: cellOnly ? form.layout?.cellHeightMm ?? form.heightMm : form.heightMm,

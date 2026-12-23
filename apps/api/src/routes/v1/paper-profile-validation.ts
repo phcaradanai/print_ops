@@ -1,14 +1,20 @@
 import type { PaperProfile } from '@printerops/domain';
-import { PAPER_OUTPUT_POLICIES } from '@printerops/domain';
+import { isFieldRotation, PAPER_OUTPUT_POLICIES } from '@printerops/domain';
 import {
   fieldContentFitsPaper,
   getOrientedPaperGeometry,
   IMAGE_DATA_URI_PATTERN,
+  isMultiColumnEnabled,
   isStaticFieldType,
+  isTilingLayout,
+  LAYOUT_EPSILON_MM,
   MAX_IMAGE_DATA_URI_CHARS,
+  MAX_LAYOUT_COLUMNS,
   maxFieldContentMm,
   maxFieldSymbolSizeMm,
+  normaliseFieldRotation,
   qrQuietZoneUpperBoundMm,
+  resolvePaperLayoutDiagnostic,
   resolveRenderTransform,
   type FieldContentBox,
 } from '@printerops/shared';
@@ -33,7 +39,7 @@ type PaperProfileGeometry = Pick<
   | 'marginRightMm'
   | 'marginBottomMm'
   | 'marginLeftMm'
->;
+> & Partial<Pick<PaperProfile, 'orientation' | 'gapMm'>>;
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -129,22 +135,51 @@ function checkLayout(
     return [{ field: 'layout', message: 'layout must be an object' }];
   }
   const layout = raw as Record<string, unknown>;
-  const issues: PaperProfileIssue[] = [];
-  const columns = layout['columns'];
-  if (!Number.isInteger(columns) || (columns as number) < 1 || (columns as number) > 50) {
-    issues.push({ field: 'layout.columns', message: 'layout.columns must be a whole number from 1 to 50' });
+  // The persisted switch travels with the block: a non-boolean value must be a
+  // 400, not silently read as "legacy" (which would change the print surface).
+  if ('enabled' in layout && layout['enabled'] !== undefined && typeof layout['enabled'] !== 'boolean') {
+    return [{ field: 'layout.enabled', message: 'layout.enabled must be a boolean' }];
   }
+  if ('sizing' in layout && layout['sizing'] !== undefined
+    && layout['sizing'] !== 'auto' && layout['sizing'] !== 'manual') {
+    return [{ field: 'layout.sizing', message: "layout.sizing must be 'auto' or 'manual'" }];
+  }
+  // Switched off (or a legacy single label): the single-label workflow. The
+  // stored cell, gap and row pitch are preserved but inert, so they cannot
+  // block a save, and the tiling fit rule below does not apply.
+  if (!isMultiColumnEnabled(layout as { enabled?: boolean; columns?: number })) return [];
+  const columns = layout['columns'];
+  // With the switch ON, `columns` is what makes the block a tiling descriptor, so
+  // it is the only layout field that always has to be meaningful. Every other
+  // cell field is inert for a single label: it is normalised at resolve time.
+  if (!Number.isInteger(columns) || (columns as number) < 1 || (columns as number) > MAX_LAYOUT_COLUMNS) {
+    return [{
+      field: 'layout.columns',
+      message: `layout.columns must be a whole number from 1 to ${MAX_LAYOUT_COLUMNS}`,
+    }];
+  }
+  // A single label is valid by definition: the sheet is the label and the
+  // printable area is the design surface.
+  if (!isTilingLayout(layout)) return [];
+  const issues: PaperProfileIssue[] = [];
   const positive: Array<[string, string]> = [
     ['cellWidthMm', 'layout.cellWidthMm must be a finite number greater than zero'],
     ['cellHeightMm', 'layout.cellHeightMm must be a finite number greater than zero'],
-    ['rowPitchMm', 'layout.rowPitchMm must be a finite number greater than zero'],
   ];
   for (const [field, message] of positive) {
     if (!isFiniteNumber(layout[field]) || (layout[field] as number) <= 0) {
       issues.push({ field: `layout.${field}`, message });
     }
   }
-  if (!isFiniteNumber(layout['columnGapMm']) || (layout['columnGapMm'] as number) < 0) {
+  // A legacy partial block (columns/cellWidthMm/cellHeightMm only) is accepted:
+  // the missing gap and row pitch default to 0 and the cell height, exactly as
+  // the shared normaliser does, so no comparison can ever see NaN.
+  if ('rowPitchMm' in layout && layout['rowPitchMm'] !== undefined
+    && (!isFiniteNumber(layout['rowPitchMm']) || (layout['rowPitchMm'] as number) <= 0)) {
+    issues.push({ field: 'layout.rowPitchMm', message: 'layout.rowPitchMm must be a finite number greater than zero' });
+  }
+  if ('columnGapMm' in layout && layout['columnGapMm'] !== undefined
+    && (!isFiniteNumber(layout['columnGapMm']) || (layout['columnGapMm'] as number) < 0)) {
     issues.push({
       field: 'layout.columnGapMm',
       message: 'layout.columnGapMm must be a finite number of at least zero',
@@ -152,30 +187,71 @@ function checkLayout(
   }
   if (issues.length > 0) return issues;
 
-  const columnCount = columns as number;
-  const cellWidthMm = layout['cellWidthMm'] as number;
-  const cellHeightMm = layout['cellHeightMm'] as number;
-  const columnGapMm = layout['columnGapMm'] as number;
-  const rowPitchMm = layout['rowPitchMm'] as number;
-  const printableWidthMm = profile.widthMm - profile.marginLeftMm - profile.marginRightMm;
-  const printableHeightMm = profile.heightMm - profile.marginTopMm - profile.marginBottomMm;
-  const usedWidthMm = columnCount * cellWidthMm + (columnCount - 1) * columnGapMm;
-  if (usedWidthMm > printableWidthMm + 1e-9) {
-    issues.push({
-      field: 'layout',
-      message: 'layout cells and column gaps must fit the printable width',
-    });
-  }
-  if (cellHeightMm > printableHeightMm + 1e-9) {
-    issues.push({
-      field: 'layout.cellHeightMm',
-      message: 'layout.cellHeightMm must fit the printable height',
-    });
-  }
-  if (rowPitchMm + 1e-9 < cellHeightMm) {
+  // One implementation of the fit rule, shared with the editor and the render
+  // path: the oriented frame, one epsilon and the same numbers in every layer.
+  const diagnostic = resolvePaperLayoutDiagnostic({
+    widthMm: profile.widthMm,
+    heightMm: profile.heightMm,
+    marginTopMm: profile.marginTopMm,
+    marginRightMm: profile.marginRightMm,
+    marginBottomMm: profile.marginBottomMm,
+    marginLeftMm: profile.marginLeftMm,
+    orientation: profile.orientation === 'portrait' || profile.orientation === 'landscape'
+      ? profile.orientation
+      : profile.widthMm > profile.heightMm ? 'landscape' : 'portrait',
+    dpi: profile.dpi,
+    ...(profile.gapMm !== undefined ? { gapMm: profile.gapMm } : {}),
+    layout: layout as {
+      columns: number;
+      cellWidthMm: number;
+      cellHeightMm: number;
+      columnGapMm: number;
+      rowPitchMm: number;
+    },
+  });
+  if (!diagnostic) return [];
+  if (diagnostic.messageKey === 'layout.diagnostic.pitch') {
+    const pitchMm = diagnostic.messageParams['pitchMm'];
+    const pitchDots = diagnostic.messageParams['pitchDots'];
+    const cellHeightMm = diagnostic.messageParams['cellHeightMm'];
+    const cellHeightDots = diagnostic.messageParams['cellHeightDots'];
+    const overlapMm = diagnostic.messageParams['overlapMm'];
+    const overlapDots = diagnostic.messageParams['overlapDots'];
     issues.push({
       field: 'layout.rowPitchMm',
-      message: 'layout.rowPitchMm must be at least layout.cellHeightMm',
+      message: `layout.rowPitchMm must be at least layout.cellHeightMm: the pitch is ${pitchMm} mm `
+        + `(${pitchDots} dots) but each cell is ${cellHeightMm} mm (${cellHeightDots} dots) tall, `
+        + `so consecutive rows overlap by ${overlapMm} mm (${overlapDots} dots)`,
+    });
+    return issues;
+  }
+  if (diagnostic.category === 'invalid-setting') {
+    issues.push({ field: diagnostic.responsibleSetting, message: diagnostic.message });
+    return issues;
+  }
+  // The stored cell frame is where the numbers an operator edits live, so the
+  // two rules are reported against it; the printed sheet is named as printed.
+  const widthBroken = diagnostic.required.usedWidthMm > diagnostic.maxCellWidthMm + LAYOUT_EPSILON_MM;
+  const heightBroken = diagnostic.required.cellHeightMm > diagnostic.maxCellHeightMm + LAYOUT_EPSILON_MM;
+  const sheet = `${diagnostic.sheet.widthMm.toFixed(2)} × ${diagnostic.sheet.heightMm.toFixed(2)} mm `
+    + `(${diagnostic.sheet.widthDots} × ${diagnostic.sheet.heightDots} dots)`;
+  if (widthBroken) {
+    issues.push({
+      field: 'layout',
+      message: `layout cells and column gaps must fit the printable width: ${diagnostic.required.columns} × `
+        + `${diagnostic.required.cellWidthMm.toFixed(2)} mm cells with ${diagnostic.required.columnGapMm.toFixed(2)} mm gaps need `
+        + `${diagnostic.required.usedWidthMm.toFixed(2)} mm (${diagnostic.required.usedWidthDots} dots), but only `
+        + `${diagnostic.maxCellWidthMm.toFixed(2)} mm (${diagnostic.maxCellWidthDots} dots) of the ${sheet} sheet is printable — `
+        + `${(diagnostic.required.usedWidthMm - diagnostic.maxCellWidthMm).toFixed(2)} mm too wide`,
+    });
+  }
+  if (heightBroken) {
+    issues.push({
+      field: 'layout.cellHeightMm',
+      message: `layout.cellHeightMm must fit the printable height: the cell is `
+        + `${diagnostic.required.cellHeightMm.toFixed(2)} mm (${diagnostic.required.cellHeightDots} dots) tall, but only `
+        + `${diagnostic.maxCellHeightMm.toFixed(2)} mm (${diagnostic.maxCellHeightDots} dots) of the ${sheet} sheet is printable — `
+        + `${(diagnostic.required.cellHeightMm - diagnostic.maxCellHeightMm).toFixed(2)} mm too tall`,
     });
   }
   return issues;
@@ -201,10 +277,11 @@ function checkFields(body: Record<string, unknown>): PaperProfileIssue[] {
     : body['orientation'] === 'portrait'
       ? 'portrait'
       : widthMm > heightMm ? 'landscape' : 'portrait';
-  // Fields live in one printed cell when the layout repeats labels across the
-  // media (paperProfileForCell), so check them against that cell.
+  // Fields live in one printed cell when an active tiling repeats labels across
+  // the media (paperProfileForCell), so check them against that cell. A profile
+  // switched off keeps its columns but designs on the whole printable area.
   const layout = body['layout'] as Record<string, unknown> | undefined;
-  const isGrid = layout && typeof layout === 'object' && isFiniteNumber(layout['columns']) && layout['columns'] > 1
+  const isGrid = isTilingLayout(layout)
     && isFiniteNumber(layout['cellWidthMm']) && isFiniteNumber(layout['cellHeightMm']);
   const geometry = getOrientedPaperGeometry(isGrid
     ? {
@@ -279,6 +356,15 @@ function checkFields(body: Record<string, unknown>): PaperProfileIssue[] {
       issues.push({ field: `fields.${fieldId}.displayWidthMm`, message: 'displayWidthMm must be a finite number greater than zero' });
       return;
     }
+    // A field rotation is a stored quarter turn, the only vocabulary every
+    // transport can honour. An arbitrary angle (or a number-like string) is
+    // refused here rather than snapped behind the caller's back: the model
+    // must not carry an angle the native engines cannot print.
+    const rotation = field['rotation'];
+    if (rotation !== undefined && !isFieldRotation(rotation)) {
+      issues.push({ field: `fields.${fieldId}.rotation`, message: 'rotation must be one of 0, 90, 180 or 270 degrees' });
+      return;
+    }
 
     const size = fieldSizeMm(field, type);
     if (!size) {
@@ -291,6 +377,9 @@ function checkFields(body: Record<string, unknown>): PaperProfileIssue[] {
       widthMm: size.widthMm,
       heightMm: size.heightMm,
       align: field['align'] === 'center' ? 'center' : field['align'] === 'right' ? 'right' : 'left',
+      // The shared footprint maths turns the box about its anchor, so this
+      // validator, the editor and the renderer all judge the same rectangle.
+      rotationDeg: normaliseFieldRotation(rotation),
     };
     if (!fieldContentFitsPaper(geometry, transform, { ...box, widthMm: 0, heightMm: 0 })) {
       issues.push({
@@ -416,6 +505,8 @@ export function validatePaperProfileUpdate(
     marginRightMm: current.marginRightMm,
     marginBottomMm: current.marginBottomMm,
     marginLeftMm: current.marginLeftMm,
+    orientation: current.orientation,
+    gapMm: current.gapMm ?? 0,
     ...(Object.fromEntries(
       Object.entries(patch).filter(([key]) =>
         ['widthMm', 'heightMm', 'dpi', 'marginTopMm', 'marginRightMm', 'marginBottomMm', 'marginLeftMm'].includes(key),
@@ -426,6 +517,8 @@ export function validatePaperProfileUpdate(
   if (issues.length === 0) {
     const layoutBody: Record<string, unknown> = {
       layout: 'layout' in patch ? patch['layout'] : current.layout,
+      ...(patch['orientation'] !== undefined ? { orientation: patch['orientation'] } : {}),
+      ...(patch['gapMm'] !== undefined ? { gapMm: patch['gapMm'] } : {}),
     };
     issues.push(...checkLayout(layoutBody, merged));
     issues.push(...checkFields({

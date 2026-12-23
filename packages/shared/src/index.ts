@@ -9,3 +9,4 @@ export * from './text-fit.js';
 export * from './field-format.js';
 export * from './label-geometry.js';
 export * from './label-design.js';
+export * from './paper-layout.js';

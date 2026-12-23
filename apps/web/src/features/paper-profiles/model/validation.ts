@@ -1,13 +1,20 @@
 import {
   fieldContentBounds,
   fieldContentFitsPaper,
+  isMultiColumnEnabled,
+  isTilingLayout,
+  LAYOUT_EPSILON_MM,
   maxFieldContentMm,
   maxFieldSymbolSizeMm,
+  MAX_LAYOUT_COLUMNS,
+  normaliseFieldRotation,
   qrQuietZoneUpperBoundMm,
+  resolvePaperLayoutDiagnostic,
   resolveRenderTransform,
   resolveRenderTransformFrame,
   type FieldContentBounds,
   type FieldContentBox,
+  type PaperLayoutDiagnostic,
   formatFieldValue,
   isStaticFieldType,
   staticBoxMm,
@@ -29,7 +36,7 @@ type PaperFormForValidation = Pick<
   | 'marginBottomMm'
   | 'marginLeftMm'
   | 'layout'
-> & Partial<Pick<PaperForm, 'rotation' | 'flipHorizontal' | 'flipVertical' | 'outputPolicy'>>;
+> & Partial<Pick<PaperForm, 'orientation' | 'rotation' | 'flipHorizontal' | 'flipVertical' | 'outputPolicy'>>;
 
 /**
  * The output policy is one of four stored values. A form can only carry one of
@@ -44,22 +51,117 @@ function validateOutputPolicy(form: PaperFormForValidation): ValidationIssue[] {
   return [{ field: 'outputPolicy', messageKey: 'validation.outputPolicy' }];
 }
 
+/** The orientation a form prints in; the natural one when the form has none. */
+function formOrientation(form: PaperFormForValidation): 'portrait' | 'landscape' {
+  if (form.orientation === 'portrait' || form.orientation === 'landscape') return form.orientation;
+  return form.widthMm > form.heightMm ? 'landscape' : 'portrait';
+}
+
+/**
+ * The structured layout diagnostic for a form, or `null` when the layout is
+ * valid (or absent, or a single label). The editor's diagnostics card and the
+ * save validator both read this one object, so what the operator is told and
+ * what blocks a save cannot drift apart.
+ */
+export function paperLayoutDiagnostic(form: PaperFormForValidation): PaperLayoutDiagnostic | null {
+  if (!form.layout) return null;
+  return resolvePaperLayoutDiagnostic({
+    widthMm: form.widthMm,
+    heightMm: form.heightMm,
+    marginTopMm: form.marginTopMm,
+    marginRightMm: form.marginRightMm,
+    marginBottomMm: form.marginBottomMm,
+    marginLeftMm: form.marginLeftMm,
+    orientation: formOrientation(form),
+    dpi: form.dpi,
+    ...(form.gapMm !== undefined ? { gapMm: form.gapMm } : {}),
+    layout: form.layout,
+  });
+}
+
 function validateLayout(form: PaperFormForValidation): ValidationIssue[] {
   const layout = form.layout;
   if (!layout) return [];
+  // The persisted switch decides whether the block is live. OFF is the
+  // single-label workflow: the cell, gap and row pitch are preserved but inert,
+  // so none of them may block a save.
+  if (!isMultiColumnEnabled(layout)) return [];
+  // With the switch ON, `columns` is what makes the block a tiling descriptor, so
+  // it is the one field that is always meaningful. The other cell fields are
+  // inert for a single label and are normalised at resolve time, never refused.
+  if (!Number.isInteger(layout.columns) || layout.columns < 1 || layout.columns > MAX_LAYOUT_COLUMNS) {
+    return [{ field: 'layout.columns', messageKey: 'validation.layoutColumns', params: { max: MAX_LAYOUT_COLUMNS } }];
+  }
+  // A single label is valid by definition: the sheet is the label and the
+  // printable area is the design surface. The stored cell is inert.
+  if (!isTilingLayout(layout)) return [];
   const issues: ValidationIssue[] = [];
-  const finitePositive = (value: number) => Number.isFinite(value) && value > 0;
-  if (!Number.isInteger(layout.columns) || layout.columns < 1) issues.push({ field: 'layout.columns', messageKey: 'validation.layoutColumns' });
-  if (!finitePositive(layout.cellWidthMm)) issues.push({ field: 'layout.cellWidthMm', messageKey: 'validation.layoutPositive' });
-  if (!finitePositive(layout.cellHeightMm)) issues.push({ field: 'layout.cellHeightMm', messageKey: 'validation.layoutPositive' });
-  if (!Number.isFinite(layout.columnGapMm) || layout.columnGapMm < 0) issues.push({ field: 'layout.columnGapMm', messageKey: 'validation.layoutGap' });
-  if (!finitePositive(layout.rowPitchMm)) issues.push({ field: 'layout.rowPitchMm', messageKey: 'validation.layoutPositive' });
-  const printableWidth = form.widthMm - form.marginLeftMm - form.marginRightMm;
-  const printableHeight = form.heightMm - form.marginTopMm - form.marginBottomMm;
-  const usedWidth = layout.columns * layout.cellWidthMm + Math.max(0, layout.columns - 1) * layout.columnGapMm;
-  if (Number.isFinite(usedWidth) && usedWidth > printableWidth + 0.0001) issues.push({ field: 'layout', messageKey: 'validation.layoutDoesNotFitWidth' });
-  if (Number.isFinite(layout.cellHeightMm) && layout.cellHeightMm > printableHeight + 0.0001) issues.push({ field: 'layout.cellHeightMm', messageKey: 'validation.layoutDoesNotFitHeight' });
-  if (Number.isFinite(layout.rowPitchMm) && Number.isFinite(layout.cellHeightMm) && layout.rowPitchMm < layout.cellHeightMm) issues.push({ field: 'layout.rowPitchMm', messageKey: 'validation.layoutPitch' });
+  const finitePositive = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0;
+  // A legacy partial block (columns/cellWidthMm/cellHeightMm only) is accepted:
+  // the missing gap and row pitch default to 0 and the cell height, exactly as
+  // the shared normaliser and the domain resolver do, so nothing sees NaN.
+  if (layout.cellWidthMm !== undefined && !finitePositive(layout.cellWidthMm)) issues.push({ field: 'layout.cellWidthMm', messageKey: 'validation.layoutPositive' });
+  if (layout.cellHeightMm !== undefined && !finitePositive(layout.cellHeightMm)) issues.push({ field: 'layout.cellHeightMm', messageKey: 'validation.layoutPositive' });
+  if (layout.columnGapMm !== undefined && (typeof layout.columnGapMm !== 'number' || !Number.isFinite(layout.columnGapMm) || layout.columnGapMm < 0)) issues.push({ field: 'layout.columnGapMm', messageKey: 'validation.layoutGap' });
+  if (layout.rowPitchMm !== undefined && !finitePositive(layout.rowPitchMm)) issues.push({ field: 'layout.rowPitchMm', messageKey: 'validation.layoutPositive' });
+  if (issues.length > 0) return issues;
+  const diagnostic = paperLayoutDiagnostic(form);
+  if (!diagnostic || diagnostic.severity !== 'error') return issues;
+  if (diagnostic.messageKey === 'layout.diagnostic.pitch') {
+    // The row-pitch rule is a real tiling rule: rows would overlap.
+    issues.push({
+      field: 'layout.rowPitchMm',
+      messageKey: 'validation.layoutPitch',
+      params: {
+        pitchMm: diagnostic.messageParams['pitchMm'] ?? 0,
+        cellHeightMm: diagnostic.messageParams['cellHeightMm'] ?? 0,
+        overlapMm: diagnostic.messageParams['overlapMm'] ?? 0,
+      },
+    });
+    return issues;
+  }
+  if (diagnostic.category === 'invalid-setting') {
+    // A stored value cannot describe a tiling at all.
+    const field = diagnostic.responsibleSetting === 'layout.cellWidthMm'
+      ? 'layout.cellWidthMm'
+      : diagnostic.responsibleSetting === 'layout.columnGapMm' ? 'layout.columnGapMm' : 'layout.rowPitchMm';
+    issues.push({ field, messageKey: 'validation.layoutPositive' });
+    return issues;
+  }
+  const widthBroken = diagnostic.overflow.widthMm > LAYOUT_EPSILON_MM;
+  const heightBroken = diagnostic.overflow.heightMm > LAYOUT_EPSILON_MM;
+  if (widthBroken) {
+    issues.push({
+      // A width overflow is the columns/gaps setting; only when the cells
+      // individually cannot fit is the cell width itself the offender.
+      field: diagnostic.required.usedWidthMm > diagnostic.maxCellWidthMm + LAYOUT_EPSILON_MM
+        ? 'layout'
+        : 'layout.cellWidthMm',
+      messageKey: 'validation.layoutDoesNotFitWidth',
+      params: {
+        requiredMm: diagnostic.required.widthMm,
+        requiredDots: diagnostic.required.widthDots,
+        printableMm: diagnostic.printable.widthMm,
+        printableDots: diagnostic.printable.widthDots,
+        overflowMm: diagnostic.overflow.widthMm,
+        overflowDots: diagnostic.overflow.widthDots,
+      },
+    });
+  }
+  if (heightBroken) {
+    issues.push({
+      field: 'layout.cellHeightMm',
+      messageKey: 'validation.layoutDoesNotFitHeight',
+      params: {
+        requiredMm: diagnostic.required.heightMm,
+        requiredDots: diagnostic.required.heightDots,
+        printableMm: diagnostic.printable.heightMm,
+        printableDots: diagnostic.printable.heightDots,
+        overflowMm: diagnostic.overflow.heightMm,
+        overflowDots: diagnostic.overflow.heightDots,
+      },
+    });
+  }
   return issues;
 }
 
@@ -166,6 +268,10 @@ export function getDynamicFieldContentBox(field: DynamicField): FieldContentBox 
     widthMm: size.widthMm,
     heightMm: size.heightMm,
     align: field.align,
+    // The field's own quarter turn, normalised by the shared rule. Diagnostics,
+    // the size limits and the overflow checks all judge the *turned* footprint,
+    // i.e. the same four corners the renderer draws and every transport prints.
+    rotationDeg: normaliseFieldRotation(field.rotation),
   };
 }
 

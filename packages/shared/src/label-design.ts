@@ -19,6 +19,7 @@ import {
   staticBoxMm,
 } from './field-format.js';
 import {
+  normaliseFieldRotation,
   printableToDesignPoint,
   resolveLabelGeometry,
   wrapInLabelPage,
@@ -28,6 +29,7 @@ import {
   type LabelOutputPolicy,
   type LabelRectMm,
 } from './label-geometry.js';
+import { isMultiColumnEnabled } from './paper-layout.js';
 import { PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, withPrintFontFace } from './rendering.js';
 
 export type LabelFieldType =
@@ -45,6 +47,12 @@ export interface LabelDesignField {
   bold: boolean;
   color: string;
   align: 'left' | 'center' | 'right';
+  /**
+   * Text-like fields only: where the printed lines sit inside the field's own
+   * box. Omitted means `top`, which is what every profile written before this
+   * existed prints.
+   */
+  verticalAlign?: 'top' | 'middle' | 'bottom';
   defaultValue?: string;
   displayWidthMm?: number;
   maxLines?: number;
@@ -319,11 +327,14 @@ export function resolveLabelPageGeometry(
   options: Pick<LabelPageOptions, 'calibration' | 'transform' | 'outputPolicy'> = {},
 ): LabelGeometry {
   const columns = Math.max(1, Math.round(profile.layout?.columns ?? 1));
+  // A profile switched off prints one label across the sheet even though it
+  // still stores the tiling numbers: the switch decides the page surface.
+  const multiColumn = columns > 1 && isMultiColumnEnabled(profile.layout);
   // The profile's own policy is authoritative; a per-render override only
   // exists so a preview can show what another policy would do. Omitting both
   // means `actual`: 100%, with an over-sized output reported, never shrunk.
   const outputPolicy = options.outputPolicy ?? profile.outputPolicy;
-  const base: LabelGeometryInput = columns > 1
+  const base: LabelGeometryInput = multiColumn
     ? {
         widthMm: profile.layout?.cellWidthMm ?? profile.widthMm,
         heightMm: profile.layout?.cellHeightMm ?? profile.heightMm,
@@ -362,21 +373,54 @@ export function resolveLabelPageGeometry(
   });
 }
 
+/** The smallest shape a field transform needs: its alignment and its own turn. */
+export interface FieldTransformInput {
+  align: 'left' | 'center' | 'right';
+  /** Quarter turn about the anchor; any value is normalised (see `normaliseFieldRotation`). */
+  rotation?: number;
+}
+
+/**
+ * The one CSS `transform` a field element carries: the alignment anchor offset
+ * first, then the field's own quarter turn about that same anchor.
+ *
+ * `undefined` means the element needs no transform at all. The design canvas,
+ * the preview and the printed page must all call this rather than rebuild the
+ * string, or the moment a field is turned they disagree by exactly the
+ * anchor-to-centre offset. `fieldTransformOrigin` is the matching pivot.
+ */
+export function fieldTransformCss(field: FieldTransformInput): string | undefined {
+  const parts: string[] = [];
+  if (field.align === 'center') parts.push('translateX(-50%)');
+  else if (field.align === 'right') parts.push('translateX(-100%)');
+  const rotation = normaliseFieldRotation(field.rotation);
+  if (rotation !== 0) parts.push(`rotate(${rotation}deg)`);
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+/**
+ * The `transform-origin` that pairs with `fieldTransformCss`: the anchor on the
+ * field box's top edge — the point the box turns about. `undefined` when the
+ * element carries no transform, so a caller can emit the pair together.
+ */
+export function fieldTransformOrigin(field: FieldTransformInput): string | undefined {
+  if (fieldTransformCss(field) === undefined) return undefined;
+  const align = field.align === 'center' ? 'center' : field.align === 'right' ? 'right' : 'left';
+  return `${align} top`;
+}
+
 function fieldStyle(field: LabelDesignField, origin: LabelRectMm, mapped: { xMm: number; yMm: number }): string {
   const left = cssMm(origin.xMm + mapped.xMm);
   const top = cssMm(origin.yMm + mapped.yMm);
   // One `transform` per element: the anchor offset and the element's own turn
-  // both live in it, so they can never overwrite each other.
-  const parts: string[] = [];
-  if (field.align === 'center') parts.push('translateX(-50%)');
-  else if (field.align === 'right') parts.push('translateX(-100%)');
-  if (field.rotation) parts.push(`rotate(${Number(field.rotation)}deg)`);
-  const transform = parts.length > 0 ? `transform:${parts.join(' ')};` : '';
-  if (parts.length === 0) return `position:absolute;left:${left};top:${top}`;
-  const transformOrigin = field.align === 'center'
-    ? 'transform-origin:center top;'
-    : field.align === 'right' ? 'transform-origin:right top;' : 'transform-origin:left top;';
-  return `position:absolute;left:${left};top:${top};${transformOrigin}${transform}`;
+  // both live in it, so they can never overwrite each other. Both values come
+  // from the shared helpers, so the canvas can emit the identical pair.
+  const transform = fieldTransformCss(field);
+  const transformOrigin = fieldTransformOrigin(field);
+  if (transform === undefined || transformOrigin === undefined) {
+    return `position:absolute;left:${left};top:${top}`;
+  }
+  return `position:absolute;left:${left};top:${top};transform-origin:${transformOrigin};transform:${transform}`;
 }
 
 /**
@@ -386,7 +430,7 @@ function fieldStyle(field: LabelDesignField, origin: LabelRectMm, mapped: { xMm:
 export function renderLabelPageHtml(profile: LabelDesignProfile, options: LabelPageOptions = {}): string {
   const geometry = resolveLabelPageGeometry(profile, options);
   const body = options.calibrationSheet
-    ? calibrationSheetMarks(geometry)
+    ? calibrationSheetMarks(geometry, profile.fields)
     : renderLabelFieldsHtml(profile, options.values, options.renderSymbol);
   // One composer for every transport: the page is the media, and the profile
   // transform is applied to it exactly once (see wrapInLabelPage).
@@ -456,6 +500,18 @@ export function renderFieldHtml(
     ? `display:inline-block;width:${cssMm(field.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM)};`
       + `height:${cssMm(field.barcodeHeightMm ?? DEFAULT_BARCODE_HEIGHT_MM)};overflow:hidden;`
     : '';
+  // Vertical alignment lives inside the field's own box: the element still starts
+  // at its anchor (the box's top edge, which the printer positions), and the lines
+  // are placed in the whole-line block the box allows. `top` - and every profile
+  // written before this existed - emits nothing, so unchanged fields print the
+  // identical document. The design canvas draws the same rule (see CanvasField).
+  const verticalAlign = !machineReadable && (field.verticalAlign === 'middle' || field.verticalAlign === 'bottom')
+    ? field.verticalAlign
+    : undefined;
+  const verticalCss = verticalAlign === undefined
+    ? ''
+    : `display:flex;flex-direction:column;justify-content:${verticalAlign === 'middle' ? 'center' : 'flex-end'};`
+      + `height:${lines * PRINT_LINE_HEIGHT}em;`;
   const style = `${position};`
     + (machineReadable
       ? `${barcodeBox}font-size:0;line-height:0;`
@@ -465,6 +521,7 @@ export function renderFieldHtml(
           ? `display:inline-block;width:${cssMm(field.displayWidthMm)};overflow:hidden;text-align:${field.align};`
           : '')
         + (field.bgColor ? `background-color:${escapeHtml(field.bgColor)};` : ''))
+    + verticalCss
     + (lines > 1
       ? `white-space:normal;overflow-wrap:anywhere;max-height:${lines * PRINT_LINE_HEIGHT}em;`
       : 'white-space:nowrap;');
@@ -490,7 +547,11 @@ export function renderFieldHtml(
  * transform as a real label: if the sheet comes out turned or mirrored, the
  * transform is the reason, and the printed indicators say which way it went.
  */
-export function calibrationSheetMarks(geometry: LabelGeometry): string {
+export function calibrationSheetMarks(
+  geometry: LabelGeometry,
+  /** Profile fields, so each turned field prints its own angle beside its anchor. */
+  fields: readonly LabelDesignField[] = [],
+): string {
   const { design } = geometry;
   const mark = 6;
   const corner = (x: number, y: number) => `<span style="position:absolute;left:${cssMm(x)};top:${cssMm(y)};`
@@ -533,6 +594,19 @@ export function calibrationSheetMarks(geometry: LabelGeometry): string {
     `<span style="position:absolute;left:1mm;bottom:1mm;font:2mm Arial;white-space:nowrap">`
       + `${Number(geometry.media.widthMm.toFixed(1))} x ${Number(geometry.media.heightMm.toFixed(1))} mm · `
       + `${geometry.output.widthDots} x ${geometry.output.heightDots} dots</span>`,
+    // A field turned the wrong way looks exactly like a printer misalignment, so
+    // every turned field flags its anchor and angle on the sheet: R90 says "this
+    // field is rotated 90°", which no other mark on the sheet states. Upright
+    // fields add nothing, so a rotation-free sheet is byte-for-byte unchanged.
+    ...fields
+      .filter((field) => normaliseFieldRotation(field.rotation) !== 0)
+      .map((field) => {
+        const mapped = printableToDesignPoint(geometry, field.xMm, field.yMm);
+        return `<span style="position:absolute;left:${cssMm(design.xMm + mapped.xMm)};`
+          + `top:${cssMm(design.yMm + mapped.yMm)};font:1.8mm Arial;`
+          + 'transform:translate(-50%,-50%);white-space:nowrap">'
+          + `R${normaliseFieldRotation(field.rotation)}</span>`;
+      }),
   ].join('');
 }
 

@@ -66,6 +66,30 @@ export type CreatePrintTemplateInput = Omit<
   updatedBy?: string;
 };
 
+/**
+ * A field's own quarter turn, about its own anchor and independent of the
+ * paper's rotation.
+ *
+ * Quarter turns only: that is the vocabulary every transport in the pipeline can
+ * print — the HTML and raster paths, TSPL object rotation and Datamax DPL object
+ * rotation — and a thermal printer has no meaningful arbitrary angle. An editor
+ * may offer a free-angle control, but it must snap the angle to one of these four
+ * before the value reaches the stored profile (see `normaliseFieldRotation` in
+ * @printerops/shared); the model never carries a float.
+ */
+export type FieldRotation = 0 | 90 | 180 | 270;
+
+/** The four stored field rotations, for whitelisting a request body. */
+export const FIELD_ROTATIONS: readonly FieldRotation[] = [0, 90, 180, 270];
+
+/** The default every field without an explicit rotation prints with. */
+export const DEFAULT_FIELD_ROTATION: FieldRotation = 0;
+
+/** True only for one of the four stored quarter turns. */
+export function isFieldRotation(value: unknown): value is FieldRotation {
+  return value === 0 || value === 90 || value === 180 || value === 270;
+}
+
 /** shape (box/line) and image (logo) are static: they print the same on every label. */
 export type PaperProfileFieldType = 'text' | 'barcode' | 'qrcode' | 'date' | 'number' | 'shape' | 'image';
 
@@ -123,6 +147,12 @@ export interface PaperProfileField {
   /** date fields: e.g. DD/MM/BBBB (BBBB = Buddhist year). Value must be ISO yyyy-mm-dd[Thh:mm]. */
   dateFormat?: string;
   align: 'left' | 'center' | 'right';
+  /**
+   * Quarter turn of this field about its own anchor (xMm, yMm), independent of
+   * the paper rotation. Omitted means upright, so every legacy profile keeps
+   * printing exactly as before.
+   */
+  rotation?: FieldRotation;
 }
 
 /**
@@ -136,6 +166,66 @@ export interface PaperProfileLayout {
   columnGapMm: number;
   /** Distance between the origins of consecutive feed rows. */
   rowPitchMm: number;
+  /**
+   * THE PERSISTED MULTI-COLUMN SWITCH.
+   *
+   * Stored inside the layout block, not at the profile's top level, because
+   * the block is what every save payload, import, export, duplication, version
+   * snapshot and job snapshot copies wholesale: the switch can never travel
+   * without the cell numbers it governs, or the numbers without the switch.
+   *
+   * - absent: a legacy profile. Multi-column printing is ON iff `columns > 1`,
+   *   which is exactly what keeps a legacy 2-up/3-up profile printing as before
+   *   and keeps `columns: 1` a single label.
+   * - `false`: OFF. The single-label workflow; cells, gaps and row pitch are
+   *   preserved untouched for a later reactivation and ignored by geometry.
+   * - `true`: ON. The column/row controls stay available even while `columns`
+   *   is 1, so the operator can add columns.
+   *
+   * `isMultiColumnEnabled` / `isTilingPaperLayout` below are the only readers;
+   * `resolvePaperProfileLayout` normalises the mode on read.
+   */
+  enabled?: boolean;
+  /**
+   * How the cell width is derived: `auto` keeps it equal to
+   * `(printable − gaps) / columns`; `manual` lets the operator type it.
+   * Absent means the editor infers it from the stored numbers. Carried so an
+   * operator's choice survives save/import/export like the switch does.
+   */
+  sizing?: 'auto' | 'manual';
+}
+
+/**
+ * Whether multi-column printing is switched ON for a stored layout.
+ *
+ * The one migration rule of this feature: a profile written before the switch
+ * existed is ON iff it has more than one column. Do not test `columns` alone
+ * anywhere else — a profile switched off still stores its columns.
+ */
+export function isMultiColumnEnabled(layout?: PaperProfileLayout | null): boolean {
+  if (typeof layout?.enabled === 'boolean') return layout.enabled;
+  const columns = layout?.columns;
+  return typeof columns === 'number' && Number.isFinite(columns) && columns > 1;
+}
+
+/** A real tiling: the switch is ON and there is more than one column. */
+export function isTilingPaperLayout(layout?: PaperProfileLayout | null): boolean {
+  return isMultiColumnEnabled(layout)
+    && typeof layout?.columns === 'number'
+    && Number.isFinite(layout.columns)
+    && layout.columns > 1;
+}
+
+/**
+ * Read migration for a stored block: make the effective switch explicit
+ * (`enabled`) without touching any number, so every API consumer receives the
+ * mode instead of having to re-derive it from `columns`. Identity for no layout.
+ */
+export function normaliseStoredPaperLayout(
+  layout?: PaperProfileLayout | null,
+): PaperProfileLayout | undefined {
+  if (!layout) return undefined;
+  return { ...layout, enabled: isMultiColumnEnabled(layout) };
 }
 
 export interface PaperProfile {
@@ -317,6 +407,57 @@ export interface WebhookEndpoint {
 
 export type CreateWebhookEndpointInput = Omit<WebhookEndpoint, 'id' | 'createdAt' | 'updatedAt'>;
 
+/**
+ * A render warning a transport can key on, alongside the prose every caller
+ * already shows.
+ *
+ * The only code today is rotation: a native engine that cannot turn a field must
+ * say so instead of printing it upright after the operator asked for a turn.
+ */
+export type TemplateRenderWarningCode = 'FIELD_ROTATION_UNSUPPORTED';
+
+export interface TemplateRenderWarning {
+  code: TemplateRenderWarningCode;
+  /** The engine that produced the warning, e.g. 'ZPL' or 'Datamax DPL'. */
+  engine: string;
+  /** Key of the offending field. */
+  fieldKey: string;
+  /** The field's stored quarter turn. */
+  rotationDeg: FieldRotation;
+  /** Human-readable prose; the same text is pushed into the plain `warnings`. */
+  message: string;
+}
+
+/** One warning for a field whose quarter turn an engine cannot print. */
+export function fieldRotationUnsupportedWarning(
+  engine: string,
+  fieldKey: string,
+  rotationDeg: FieldRotation,
+): TemplateRenderWarning {
+  return {
+    code: 'FIELD_ROTATION_UNSUPPORTED',
+    engine,
+    fieldKey,
+    rotationDeg,
+    message: `FIELD_ROTATION_UNSUPPORTED: the ${engine} engine cannot rotate a field, so '${fieldKey}' `
+      + `will print upright instead of ${rotationDeg}°; use an HTML template to print it turned.`,
+  };
+}
+
+/** The prose form of a typed render warning, for the existing `warnings` channel. */
+export function formatRenderWarning(warning: TemplateRenderWarning): string {
+  return warning.message;
+}
+
+/** What rendering one label produced: the payload, warnings and timing. */
+export interface RenderPrintPayloadResult {
+  renderedPrintPayload: string;
+  warnings: string[];
+  /** The same warnings, machine-readable; omitted when there are none. */
+  renderWarnings?: TemplateRenderWarning[];
+  renderTimeMs: number;
+}
+
 export interface TemplatePreview {
   templateCode: string;
   paperProfile: PaperProfile;
@@ -324,5 +465,7 @@ export interface TemplatePreview {
   renderedPreview: string;
   renderedPrintPayload: string;
   warnings: string[];
+  /** Machine-readable subset of `warnings`; omitted when there are none. */
+  renderWarnings?: TemplateRenderWarning[];
   renderTimeMs: number;
 }

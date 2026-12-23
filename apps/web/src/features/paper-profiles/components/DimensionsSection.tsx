@@ -1,14 +1,31 @@
 import { DISPLAY_UNITS, DPI_OPTIONS } from '../model/defaults.js';
 import { displayValue, toMillimeters } from '../model/units.js';
 import type { PaperForm, PaperProfileLayout } from '../model/types.js';
+
+/** The five numeric tiling fields the layout grid edits. */
+type LayoutNumberField = 'columns' | 'cellWidthMm' | 'cellHeightMm' | 'columnGapMm' | 'rowPitchMm';
+import { paperLayoutDiagnostic } from '../model/validation.js';
 import { formFieldControlName, type PaperProfileFieldMessages } from '../model/saveValidation.js';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import { FormField, Grid, Select, Switch } from '../../../components/ui/index.js';
 import { Section } from './editorPrimitives.js';
+import { LayoutDiagnosticsCard } from './LayoutDiagnosticsCard.js';
+import {
+  isMultiColumnEnabled,
+  isTilingLayout,
+  layoutRemainingWidthMm,
+  layoutTotalWidthMm,
+  layoutWithAutoWidth,
+  layoutWithSizing,
+  printableWidthMm,
+  resolveLayoutSizing,
+} from '../model/layout.js';
+import { formatMessage } from '../../../lib/formatMessage.js';
 import type { Translate } from './types.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 import { DraftNumberInput } from './DraftNumberInput.js';
 import { normalizeRotation } from '@printerops/shared';
+import { useMemo } from 'react';
 
 export function DimensionInput({ editor, field, label, t, error }: {
   editor: PaperProfileEditor;
@@ -35,12 +52,14 @@ export function DimensionInput({ editor, field, label, t, error }: {
   );
 }
 
-function LayoutInput({ editor, field, label, t, error }: {
+function LayoutInput({ editor, field, label, t, error, disabled = false }: {
   editor: PaperProfileEditor;
-  field: keyof PaperProfileLayout;
+  field: LayoutNumberField;
   label: string;
   t: Translate;
   error?: string;
+  /** Auto sizing owns the cell width: the control shows it but cannot edit it. */
+  disabled?: boolean;
 }) {
   const layout = editor.form.layout;
   const value = layout?.[field] ?? (field === 'columns' ? 1 : field === 'cellWidthMm'
@@ -59,40 +78,25 @@ function LayoutInput({ editor, field, label, t, error }: {
           min={field === 'columns' ? 1 : 0}
           step={field === 'columns' ? 1 : 'any'}
           value={value}
+          disabled={disabled}
           normalize={field === 'columns' ? (next) => Math.max(1, Math.round(next)) : undefined}
           onValueChange={(next) => {
             const current = layout ?? {
               columns: 1,
-              cellWidthMm: editor.form.widthMm - editor.form.marginLeftMm - editor.form.marginRightMm,
+              cellWidthMm: printableWidthMm(editor.form),
               cellHeightMm: editor.form.heightMm - editor.form.marginTopMm - editor.form.marginBottomMm,
               columnGapMm: editor.form.gapMm ?? 0,
               rowPitchMm: editor.form.heightMm - editor.form.marginTopMm - editor.form.marginBottomMm + (editor.form.gapMm ?? 0),
             };
-            editor.patchForm('layout', {
-              ...current,
-              [field]: next,
-            });
+            // Auto sizing keeps the cell width equal as columns or the gap move;
+            // the layout is still written through the reducer, so it is undoable
+            // and it is the real saved document.
+            editor.patchForm('layout', layoutWithAutoWidth(editor.form, { ...current, [field]: next }));
           }}
         />
       )}
     </FormField>
   );
-}
-
-function layoutIssues(form: PaperForm): string[] {
-  const layout = form.layout;
-  if (!layout) return [];
-  const printableWidth = form.widthMm - form.marginLeftMm - form.marginRightMm;
-  const printableHeight = form.heightMm - form.marginTopMm - form.marginBottomMm;
-  const usedWidth = layout.columns * layout.cellWidthMm + Math.max(0, layout.columns - 1) * layout.columnGapMm;
-  const issues: string[] = [];
-  if (!Number.isInteger(layout.columns) || layout.columns < 1) issues.push('page.paperProfiles.layoutColumnsInvalid');
-  if (layout.cellWidthMm <= 0 || layout.cellHeightMm <= 0 || layout.rowPitchMm <= 0) issues.push('page.paperProfiles.layoutValuesInvalid');
-  if (layout.columnGapMm < 0) issues.push('page.paperProfiles.layoutGapInvalid');
-  if (usedWidth > printableWidth + 0.0001) issues.push('page.paperProfiles.layoutWidthInvalid');
-  if (layout.cellHeightMm > printableHeight + 0.0001) issues.push('page.paperProfiles.layoutHeightInvalid');
-  if (layout.rowPitchMm < layout.cellHeightMm) issues.push('page.paperProfiles.layoutPitchInvalid');
-  return issues;
 }
 
 export function DimensionsSection({ editor, t, anchorRef, fieldErrors }: {
@@ -103,6 +107,17 @@ export function DimensionsSection({ editor, t, anchorRef, fieldErrors }: {
   fieldErrors?: PaperProfileFieldMessages;
 }) {
   const { form, ux } = editor;
+  // One shared diagnostic, recomputed on every keystroke, so the card and the
+  // save validator can never disagree about whether the layout fits.
+  const layoutDiagnostic = useMemo(() => paperLayoutDiagnostic(form), [form]);
+  // The switch decides what the controls show; the totals below are the tiling
+  // the printer will actually lay out (see model/layout.ts).
+  const layoutEnabled = isMultiColumnEnabled(form.layout);
+  const tiling = isTilingLayout(form.layout);
+  const sizing = resolveLayoutSizing(form);
+  const printableWidth = printableWidthMm(form);
+  const totalWidthMm = tiling && form.layout ? layoutTotalWidthMm(form.layout) : 0;
+  const remainingWidthMm = tiling && form.layout ? layoutRemainingWidthMm(form, form.layout) : printableWidth;
   return (
     <div ref={anchorRef} className="pp-section-anchor">
       <Section title={t('page.paperProfiles.dimensions')} icon={<PaperProfileIcon name="dimensions" />}
@@ -216,29 +231,65 @@ export function DimensionsSection({ editor, t, anchorRef, fieldErrors }: {
             onChange={(event) => editor.patchForm('flipVertical', event.target.checked)}
           />
         </Grid>
-        <div className="pp-layout-controls">
+        <div className="pp-layout-controls" data-layout-enabled={layoutEnabled ? 'true' : 'false'}>
           <div className="pp-layout-controls__heading">
             <strong>{t('page.paperProfiles.layoutTitle')}</strong>
-            <span>{t('page.paperProfiles.layoutHint')}</span>
+            <span>{t(layoutEnabled ? 'page.paperProfiles.layoutEnabledHint' : 'page.paperProfiles.layoutDisabledHint')}</span>
           </div>
-          <Grid columns={3} gap="md">
-            <LayoutInput editor={editor} field="columns" label="page.paperProfiles.layoutColumns" t={t}
-              error={fieldErrors?.['layout.columns']} />
-            <LayoutInput editor={editor} field="cellWidthMm" label="page.paperProfiles.layoutCellWidth" t={t}
-              error={fieldErrors?.['layout.cellWidthMm']} />
-            <LayoutInput editor={editor} field="cellHeightMm" label="page.paperProfiles.layoutCellHeight" t={t}
-              error={fieldErrors?.['layout.cellHeightMm']} />
-            <LayoutInput editor={editor} field="columnGapMm" label="page.paperProfiles.layoutColumnGap" t={t}
-              error={fieldErrors?.['layout.columnGapMm']} />
-            <LayoutInput editor={editor} field="rowPitchMm" label="page.paperProfiles.layoutRowPitch" t={t}
-              error={fieldErrors?.['layout.rowPitchMm']} />
-          </Grid>
-          <div className="pp-layout-summary" role="status">
-            {editor.form.layout
-              ? `${t('page.paperProfiles.layoutUsedWidth')}: ${(editor.form.layout.columns * editor.form.layout.cellWidthMm + Math.max(0, editor.form.layout.columns - 1) * editor.form.layout.columnGapMm).toFixed(2)} / ${Math.max(0, editor.form.widthMm - editor.form.marginLeftMm - editor.form.marginRightMm).toFixed(2)} mm`
-              : t('page.paperProfiles.layoutSingleColumn')}
-          </div>
-          {layoutIssues(editor.form).map((issue) => <div className="pp-layout-error" role="alert" key={issue}>{t(issue)}</div>)}
+          <Switch
+            name={formFieldControlName('layout.enabled')}
+            label={t('page.paperProfiles.layoutEnable')}
+            description={t(layoutEnabled ? 'page.paperProfiles.layoutHint' : 'page.paperProfiles.layoutEnableHint')}
+            onLabel={t('status.on')}
+            offLabel={t('status.off')}
+            checked={layoutEnabled}
+            onChange={(event) => editor.setMultiColumn(event.target.checked)}
+          />
+          {layoutEnabled && (
+            <>
+              {/* Equal width vs manual sizing sits with the numbers it governs. */}
+              <div className="pp-rotation-presets" role="group" aria-label={t('page.paperProfiles.layoutSizing')}>
+                {(['auto', 'manual'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={`pp-rotation-preset${sizing === mode ? ' is-active' : ''}`}
+                    aria-pressed={sizing === mode}
+                    onClick={() => editor.patchForm('layout', layoutWithSizing(form, mode))}
+                  >
+                    {t(mode === 'auto' ? 'page.paperProfiles.layoutSizingAuto' : 'page.paperProfiles.layoutSizingManual')}
+                  </button>
+                ))}
+              </div>
+              <p className="pp-layout-summary">{t('page.paperProfiles.layoutSizingHint')}</p>
+              <Grid columns={3} gap="md">
+                <LayoutInput editor={editor} field="columns" label="page.paperProfiles.layoutColumns" t={t}
+                  error={fieldErrors?.['layout.columns']} />
+                <LayoutInput editor={editor} field="cellWidthMm" label="page.paperProfiles.layoutCellWidth" t={t}
+                  error={fieldErrors?.['layout.cellWidthMm']} disabled={sizing === 'auto'} />
+                <LayoutInput editor={editor} field="cellHeightMm" label="page.paperProfiles.layoutCellHeight" t={t}
+                  error={fieldErrors?.['layout.cellHeightMm']} />
+                <LayoutInput editor={editor} field="columnGapMm" label="page.paperProfiles.layoutColumnGap" t={t}
+                  error={fieldErrors?.['layout.columnGapMm']} />
+                <LayoutInput editor={editor} field="rowPitchMm" label="page.paperProfiles.layoutRowPitch" t={t}
+                  error={fieldErrors?.['layout.rowPitchMm']} />
+              </Grid>
+              <div className="pp-layout-summary" role="status">
+                <span>
+                  {t('page.paperProfiles.layoutUsedWidth')}
+                  {': '}
+                  {totalWidthMm.toFixed(2)} / {printableWidth.toFixed(2)} mm
+                </span>
+                {' · '}
+                <span data-layout-remaining-mm={remainingWidthMm.toFixed(2)}>
+                  {remainingWidthMm >= 0
+                    ? `${t('page.paperProfiles.layoutRemaining')}: ${remainingWidthMm.toFixed(2)} mm`
+                    : formatMessage(t('page.paperProfiles.layoutOverflowWidth'), { mm: Math.abs(remainingWidthMm).toFixed(2) })}
+                </span>
+              </div>
+            </>
+          )}
+          <LayoutDiagnosticsCard editor={editor} diagnostic={layoutDiagnostic} t={t} />
         </div>
       </Section>
     </div>

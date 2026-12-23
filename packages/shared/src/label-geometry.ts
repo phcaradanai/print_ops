@@ -35,6 +35,7 @@
  */
 
 import type { PaperOrientation } from './rendering.js';
+import { isMultiColumnEnabled, LAYOUT_EPSILON_MM, MAX_LAYOUT_COLUMNS } from './paper-layout.js';
 
 export const MM_PER_INCH = 25.4;
 
@@ -78,6 +79,20 @@ export function toQuarterTurn(value: unknown): QuarterTurn {
   return normalized === 90 || normalized === 180 || normalized === 270 ? normalized : 0;
 }
 
+/**
+ * The quarter turn stored on one *field*, from any loose value.
+ *
+ * A field rotation is a quarter-turn integer in the model (see `FieldRotation`
+ * in @printerops/domain). An editor may let an operator type a free angle, but
+ * it snaps here — to the nearest quarter turn — before any geometry or CSS is
+ * produced, so the model, the canvas and the paper cannot disagree about what a
+ * field's angle means. Every consumer (renderer, footprint maths, TSPL/DPL) calls
+ * this one function; none re-derives the rule.
+ */
+export function normaliseFieldRotation(value: unknown): QuarterTurn {
+  return toQuarterTurn(value);
+}
+
 export interface LabelMarginsMm {
   topMm: number;
   rightMm: number;
@@ -91,6 +106,10 @@ export interface LabelCellLayoutInput {
   cellHeightMm: number;
   columnGapMm: number;
   rowPitchMm: number;
+  /** Persisted multi-column switch; absent means the legacy `columns > 1` rule. */
+  enabled?: boolean;
+  /** Equal-width sizing option, carried but not used by the geometry. */
+  sizing?: 'auto' | 'manual';
 }
 
 export interface LabelCalibrationDots {
@@ -285,14 +304,35 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
   const printableWidthMm = Math.max(0, mediaWidthMm - margins.leftMm - margins.rightMm);
   const printableHeightMm = Math.max(0, mediaHeightMm - margins.topMm - margins.bottomMm);
 
-  const layout: LabelCellLayout = {
-    columns: Math.max(1, Math.round(finiteOr(input.layout?.columns ?? 1, 1))),
-    cellWidthMm: Math.max(0, finiteOr(input.layout?.cellWidthMm ?? printableWidthMm, printableWidthMm)),
-    cellHeightMm: Math.max(0, finiteOr(input.layout?.cellHeightMm ?? printableHeightMm, printableHeightMm)),
-    columnGapMm: Math.max(0, finiteOr(input.layout?.columnGapMm ?? 0, 0)),
-    rowPitchMm: Math.max(0, finiteOr(input.layout?.rowPitchMm ?? printableHeightMm, printableHeightMm)),
-  };
-  const usedWidthMm = layout.columns * layout.cellWidthMm + (layout.columns - 1) * layout.columnGapMm;
+  const rawLayout = input.layout;
+  const columns = Math.max(1, Math.min(
+    MAX_LAYOUT_COLUMNS,
+    Math.round(finiteOr(rawLayout?.columns ?? 1, 1)),
+  ));
+  // The persisted switch decides the mode (see isMultiColumnEnabled): OFF is the
+  // single-label workflow even when the block still stores several columns, and
+  // a legacy block with no switch is a tiling iff it has more than one column.
+  const singleCell = columns <= 1 || !isMultiColumnEnabled(rawLayout);
+  // A single label's cell is inert: the sheet is the label and the design
+  // surface is already the printable area (see `design` below), so a stale
+  // stored cell is normalised here instead of being allowed to fail the page.
+  // A tiling keeps the operator's numbers; a legacy partial block is completed
+  // with the printable-area defaults rather than producing `NaN`.
+  const layout: LabelCellLayout = singleCell
+    ? {
+        columns: 1,
+        cellWidthMm: printableWidthMm,
+        cellHeightMm: printableHeightMm,
+        columnGapMm: 0,
+        rowPitchMm: printableHeightMm,
+      }
+    : {
+        columns,
+        cellWidthMm: Math.max(0, finiteOr(rawLayout?.cellWidthMm ?? printableWidthMm, printableWidthMm)),
+        cellHeightMm: Math.max(0, finiteOr(rawLayout?.cellHeightMm ?? printableHeightMm, printableHeightMm)),
+        columnGapMm: Math.max(0, finiteOr(rawLayout?.columnGapMm ?? 0, 0)),
+        rowPitchMm: Math.max(0, finiteOr(rawLayout?.rowPitchMm ?? printableHeightMm, printableHeightMm)),
+      };
 
   const cells: LabelCell[] = Array.from({ length: layout.columns }, (_, column) => {
     const xMm = margins.leftMm + column * (layout.cellWidthMm + layout.columnGapMm);
@@ -311,7 +351,6 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
     };
   });
 
-  const singleCell = layout.columns <= 1;
   const design: LabelGeometry['design'] = singleCell
     ? {
         xMm: clean(margins.leftMm),
@@ -404,15 +443,51 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
       detail: { widthMm: clean(mediaWidthMm), heightMm: clean(mediaHeightMm) },
     });
   }
-  if (usedWidthMm > printableWidthMm + EPSILON_MM || layout.cellHeightMm > printableHeightMm + EPSILON_MM) {
-    issues.push({
-      code: 'LAYOUT_OVERFLOW',
-      messageKey: 'geometry.issue.layoutOverflow',
-      message: `${layout.columns} columns of ${clean(layout.cellWidthMm)} mm do not fit the `
-        + `${clean(printableWidthMm)} mm printable width.`,
-      hintKey: 'geometry.fix.columns',
-      detail: { columns: layout.columns, cellWidthMm: clean(layout.cellWidthMm), printableWidthMm: clean(printableWidthMm) },
-    });
+  // The cell-fit rule is a *tiling* rule. With one column the page is the
+  // sheet, so the stored cell is normalised above and cannot overflow.
+  if (!singleCell) {
+    const usedWidthMm = layout.columns * layout.cellWidthMm + (layout.columns - 1) * layout.columnGapMm;
+    const widthOverflowMm = usedWidthMm - printableWidthMm;
+    const heightOverflowMm = layout.cellHeightMm - printableHeightMm;
+    if (widthOverflowMm > LAYOUT_EPSILON_MM || heightOverflowMm > LAYOUT_EPSILON_MM) {
+      const widthOverflows = widthOverflowMm > LAYOUT_EPSILON_MM;
+      const heightOverflows = heightOverflowMm > LAYOUT_EPSILON_MM;
+      const axis = widthOverflows && heightOverflows ? 'both' : widthOverflows ? 'width' : 'height';
+      issues.push({
+        code: 'LAYOUT_OVERFLOW',
+        messageKey: 'geometry.issue.layoutOverflow',
+        message: axis === 'width'
+          ? `${layout.columns} columns of ${clean(layout.cellWidthMm)} mm (${mmToDots(layout.cellWidthMm, dpi)} dots) with `
+            + `${clean(layout.columnGapMm)} mm gaps need ${clean(usedWidthMm)} mm (${mmToDots(usedWidthMm, dpi)} dots), `
+            + `but only ${clean(printableWidthMm)} mm (${mmToDots(printableWidthMm, dpi)} dots) of the `
+            + `${clean(mediaWidthMm)} × ${clean(mediaHeightMm)} mm sheet is printable — `
+            + `${clean(widthOverflowMm)} mm (${mmToDots(widthOverflowMm, dpi)} dots) too wide.`
+          : axis === 'height'
+            ? `The cell is ${clean(layout.cellHeightMm)} mm (${mmToDots(layout.cellHeightMm, dpi)} dots) tall, but only `
+              + `${clean(printableHeightMm)} mm (${mmToDots(printableHeightMm, dpi)} dots) of the `
+              + `${clean(mediaWidthMm)} × ${clean(mediaHeightMm)} mm sheet is printable — `
+              + `${clean(heightOverflowMm)} mm (${mmToDots(heightOverflowMm, dpi)} dots) too tall.`
+            : `The tiling needs ${clean(usedWidthMm)} × ${clean(layout.cellHeightMm)} mm `
+              + `(${mmToDots(usedWidthMm, dpi)} × ${mmToDots(layout.cellHeightMm, dpi)} dots), but only `
+              + `${clean(printableWidthMm)} × ${clean(printableHeightMm)} mm of the sheet is printable.`,
+        hintKey: widthOverflows ? 'geometry.fix.columns' : 'geometry.fix.cellHeight',
+        detail: {
+          mode: 'tiling',
+          axis,
+          columns: layout.columns,
+          cellWidthMm: clean(layout.cellWidthMm),
+          cellHeightMm: clean(layout.cellHeightMm),
+          columnGapMm: clean(layout.columnGapMm),
+          usedWidthMm: clean(usedWidthMm),
+          printableWidthMm: clean(printableWidthMm),
+          printableHeightMm: clean(printableHeightMm),
+          widthOverflowMm: clean(Math.max(0, widthOverflowMm)),
+          widthOverflowDots: mmToDots(Math.max(0, widthOverflowMm), dpi),
+          heightOverflowMm: clean(Math.max(0, heightOverflowMm)),
+          heightOverflowDots: mmToDots(Math.max(0, heightOverflowMm), dpi),
+        },
+      });
+    }
   }
   const overflowed = overflow.leftMm > EPSILON_MM || overflow.rightMm > EPSILON_MM
     || overflow.topMm > EPSILON_MM || overflow.bottomMm > EPSILON_MM;

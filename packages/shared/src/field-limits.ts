@@ -1,7 +1,8 @@
+import { normaliseFieldRotation } from './label-geometry.js';
 import {
   mapPrintablePointToVisual,
   resolveRenderTransformFrame,
-  transformedRectBounds,
+  transformPoint,
   type PaperGeometry,
   type RenderTransform,
 } from './rendering.js';
@@ -13,8 +14,9 @@ import {
  * A field prints as one content box: an explicit rectangle for barcode/QR
  * codes, one line of text for text/date/number. The box is anchored at
  * (xMm, yMm) in printable coordinates, mapped into the visual coordinate
- * system and carried through the paper's rotation/flip; the four transformed
- * corners are what must stay inside the transform frame.
+ * system, turned about that same anchor by the field's own quarter turn and
+ * then carried through the paper's rotation/flip; the four transformed corners
+ * are what must stay inside the transform frame.
  */
 export interface FieldContentBox {
   xMm: number;
@@ -22,6 +24,12 @@ export interface FieldContentBox {
   widthMm: number;
   heightMm: number;
   align: 'left' | 'center' | 'right';
+  /**
+   * The field's own quarter turn, in degrees, about its anchor on the top edge —
+   * the same pivot the renderer's `transform-origin` uses. Any value is
+   * normalised to a quarter turn; omitted means upright.
+   */
+  rotationDeg?: number;
 }
 
 /** Frame-relative bounds of the content box, in millimetres. */
@@ -57,24 +65,64 @@ export function fieldContentBounds(
   const point = mapPrintablePointToVisual(box.xMm, box.yMm, geometry);
   const anchorX = geometry.marginLeftMm + point.xMm;
   const anchorY = geometry.marginTopMm + point.yMm;
-  const left = box.align === 'center' ? anchorX - box.widthMm / 2
-    : box.align === 'right' ? anchorX - box.widthMm
-      : anchorX;
-  const bounds = transformedRectBounds(
-    left,
-    anchorY,
-    box.widthMm,
-    box.heightMm,
-    geometry.widthMm,
-    geometry.heightMm,
-    transform,
-  );
+  // Rotate in design space first, then carry the corners through the paper
+  // transform: the field turn happens *inside* the page transform, exactly as
+  // the per-element CSS does. Mapping the unrotated rectangle instead would
+  // report a footprint that is too small in one axis and too large in the other.
+  const points = fieldContentCornersMm(box, anchorX, anchorY).map((corner) =>
+    transformPoint(corner.xMm, corner.yMm, geometry.widthMm, geometry.heightMm, transform));
+  const minX = Math.min(...points.map((corner) => corner.x));
+  const minY = Math.min(...points.map((corner) => corner.y));
+  const maxX = Math.max(...points.map((corner) => corner.x));
+  const maxY = Math.max(...points.map((corner) => corner.y));
   return {
-    minX: bounds.minX + frame.offsetX,
-    minY: bounds.minY + frame.offsetY,
-    maxX: bounds.maxX + frame.offsetX,
-    maxY: bounds.maxY + frame.offsetY,
+    minX: minX + frame.offsetX,
+    minY: minY + frame.offsetY,
+    maxX: maxX + frame.offsetX,
+    maxY: maxY + frame.offsetY,
   };
+}
+
+/**
+ * The four corners of a field's content box in design-surface millimetres,
+ * after the field's own quarter turn about its anchor.
+ *
+ * The pivot is the anchor on the box's *top edge* — `left top` / `center top` /
+ * `right top`, the `transform-origin` the renderer emits — not the box centre.
+ * A 90° turn therefore swings a left-aligned box down-left from its anchor, and
+ * a right-aligned box leftward; validation, the canvas and output geometry must
+ * all use this function rather than assume a symmetric rotation.
+ *
+ * Quarter turns are computed from the exact axis swaps rather than with
+ * trigonometry, so the reported footprint is exact millimetres (no 6e-17
+ * residue from `cos(90°)`).
+ */
+export function fieldContentCornersMm(
+  box: FieldContentBox,
+  anchorXMm: number,
+  anchorYMm: number,
+): Array<{ xMm: number; yMm: number }> {
+  const left = box.align === 'center' ? anchorXMm - box.widthMm / 2
+    : box.align === 'right' ? anchorXMm - box.widthMm
+      : anchorXMm;
+  const top = anchorYMm;
+  const corners = [
+    { xMm: left, yMm: top },
+    { xMm: left + box.widthMm, yMm: top },
+    { xMm: left + box.widthMm, yMm: top + box.heightMm },
+    { xMm: left, yMm: top + box.heightMm },
+  ];
+  const rotation = normaliseFieldRotation(box.rotationDeg);
+  if (rotation === 0) return corners;
+  return corners.map((corner) => {
+    const dx = corner.xMm - anchorXMm;
+    const dy = corner.yMm - anchorYMm;
+    switch (rotation) {
+      case 90: return { xMm: anchorXMm - dy, yMm: anchorYMm + dx };
+      case 180: return { xMm: anchorXMm - dx, yMm: anchorYMm - dy };
+      default: return { xMm: anchorXMm + dy, yMm: anchorYMm - dx };
+    }
+  });
 }
 
 /**

@@ -188,6 +188,39 @@ async function editMixedProfile(page: Page) {
   await expect(page.locator('.pp-preview-panel .pp-canvas-field')).toHaveCount(MIXED_FIELDS.length);
 }
 
+/**
+ * Switches the three coordinate snap targets off through the canvas switches.
+ *
+ * The six snapping switches are canvas-wide and are edited in the inspector's
+ * paper context (no field selected); with a field selected the studio renders the
+ * same disclosure read-only. With the coordinate targets off a keyboard step is
+ * the exact millimetre the operator pressed, so the cases below can prove the
+ * arrow-key step and the lock gate without a snap line moving the field on the
+ * perpendicular axis.
+ */
+async function disableCoordinateSnapping(page: Page): Promise<void> {
+  const props = page.locator('.pp-studio__inspector .pp-props');
+  if ((await props.count()) > 0) {
+    // Clicking the stage outside the sheet clears the selection, the same path an
+    // operator uses to reach the paper context.
+    const viewport = await page.locator('.pp-canvas-viewport').first().boundingBox();
+    if (viewport) await page.mouse.click(viewport.x + 4, viewport.y + 4);
+    await expect(props).toHaveCount(0);
+  }
+  const details = page.locator('.pp-studio__inspector details.pp-props__details');
+  await expect(details, 'the paper context must expose the canvas snap switches').toHaveCount(1);
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await details.locator('summary').click();
+  }
+  for (const label of ['Sheet edges', 'Printable edges', 'Other fields']) {
+    const button = details.getByRole('button', { name: label, exact: true });
+    await expect(button, `${label} snapping must be on by default`).toHaveAttribute('aria-pressed', 'true');
+    await button.click();
+    await expect(button, `${label} snapping must switch off`).toHaveAttribute('aria-pressed', 'false');
+  }
+  await expect(details.getByRole('button', { name: 'Grid', exact: true })).toHaveAttribute('aria-pressed', 'false');
+}
+
 /** Bounding boxes, with a helper for "is a inside b". */
 async function box(page: Page, selector: string) {
   return page.locator(selector).first().boundingBox();
@@ -590,6 +623,9 @@ test.describe('paper profile controls', () => {
   test('a locked field ignores arrow keys and alignment until unlocked', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
+    // Exact keyboard steps: with the snap targets off, the only thing that can
+    // stop the arrow key from moving the field is the lock itself.
+    await disableCoordinateSnapping(page);
     const props = page.locator('.pp-studio__inspector .pp-props');
     const field = page.locator('.pp-preview-panel [data-field-id="f-1"]');
     await field.dispatchEvent('pointerdown', { button: 0 });
@@ -713,9 +749,14 @@ test.describe('paper profile controls', () => {
     // Text-only styling is not offered for a QR field at all (the inspector only
     // renders the controls the selected type actually has).
     await expect(props.getByLabel('Font size (pt)')).toHaveCount(0);
-    await expect(props.getByLabel('Color')).toHaveCount(0);
+    // Appearance (ink and background colour) is offered for every field type now,
+    // so the colour pickers are not text-only styling. What a QR field must not
+    // offer is the Text section: font size, alignment, bold and vertical alignment.
+    await expect(props.getByLabel('Color', { exact: true })).toHaveCount(1);
+    await expect(props.getByLabel('Background color', { exact: true })).toHaveCount(1);
+    await expect(props.getByRole('group', { name: 'Vertical alignment inside the text box' })).toHaveCount(0);
     await expect(props.getByRole('button', { name: 'Bold' })).toHaveCount(0);
-    await expect(props.getByRole('group', { name: 'Align' })).toHaveCount(0);
+    await expect(props.getByRole('group', { name: 'Align', exact: true })).toHaveCount(0);
 
     // Measure the symbol on the design canvas, normalised by the canvas' own
     // px-per-mm scale: the QR is drawn at its millimetre size, and tripling the

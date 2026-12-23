@@ -15,7 +15,8 @@
  *      `.print-preview__paper`), the paper fraction of the window width,
  *      window height and canvas area, whether the whole paper sits inside its
  *      pane (2 px tolerance), the document scrollWidth/scrollHeight against the
- *      viewport, the single toolbar count, and the six status-bar readouts.
+ *      viewport, the single toolbar count, and the status-bar read-outs (size,
+ *      dots, dpi, zoom, selection, print scale) plus its linked-scale control.
  *   3. The inspector in its three contexts, the advanced-geometry disclosure and
  *      the calibration modal at 1440x900.
  *   4. Selection persistence across a mode switch, and the Split divider drag
@@ -104,7 +105,15 @@ interface PaneReport {
 interface StatusReport {
   visible: boolean;
   text: string;
-  items: { key: string; text: string; box: Box | null }[];
+  /** `[data-status]` entries: the six read-outs, plus the linked-scale control. */
+  items: {
+    key: string;
+    text: string;
+    box: Box | null;
+    tag: string;
+    /** `aria-pressed` for control entries; `null` for read-outs. */
+    pressed: string | null;
+  }[];
   box: Box | null;
   /** Share of the status bar's own width covered by something else at mid-height. */
   occludedFraction: number;
@@ -151,7 +160,13 @@ interface Row {
   designUnusedCanvasHeightPx: number | null;
   /** Window width the canvas leaves unused on its right (focus-mode grid bug). */
   unusedWidthPx: number | null;
-  zoomPillVisible: boolean;
+  /** The status zoom cluster: present, and reading the scale the canvas reports. */
+  statusZoom: {
+    clusterVisible: boolean;
+    readout: number | null;
+    canvasPercent: number | null;
+    matches: boolean;
+  };
   previewHeaderDisplay: string | null;
   inspectorOverflows: OverflowReport[];
   toolbarOverflows: OverflowReport[];
@@ -222,6 +237,69 @@ async function shot(page: Page, name: string): Promise<string> {
   await page.screenshot({ path: join(OUT_DIR, file), fullPage: true, animations: 'disabled' });
   if (!STATE.screenshots.includes(file)) STATE.screenshots.push(file);
   return file;
+}
+
+/**
+ * The status read-outs the acceptance is about, by name.
+ *
+ * The bar also carries a control the acceptance does not read (the linked-scale
+ * toggle, `data-status="linked-scale"`). It is validated as a control instead of
+ * being counted, so the product's new toggle did not have to weaken the check into
+ * "any six items": each required read-out must still be present and non-empty.
+ */
+const REQUIRED_STATUS_KEYS = ['size', 'dots', 'dpi', 'zoom', 'selection', 'policy'] as const;
+
+function assertStatusBar(row: Row, where: string): void {
+  const byKey = new Map(row.status.items.map((item) => [item.key, item]));
+  for (const key of REQUIRED_STATUS_KEYS) {
+    const item = byKey.get(key);
+    expect(item, `${where}: status "${key}" read-out present`).toBeDefined();
+    expect((item?.text ?? '').trim().length, `${where}: status "${key}" read-out not empty`).toBeGreaterThan(0);
+  }
+  // The zoom read-out is the canvas scale, stated as a number.
+  const zoomItem = byKey.get('zoom');
+  const zoomMatch = /(\d+)\s*%/.exec(zoomItem?.text ?? '');
+  expect(zoomMatch, `${where}: status zoom read-out states a percentage (got "${zoomItem?.text ?? ''}")`).not.toBeNull();
+  expect(Number(zoomMatch?.[1]), `${where}: status zoom read-out is the canvas scale`)
+    .toBe(row.statusZoom.canvasPercent);
+  expect(row.statusZoom.clusterVisible, `${where}: status zoom cluster present`).toBe(true);
+  expect(row.statusZoom.matches, `${where}: status zoom read-out matches canvas data-canvas-zoom`).toBe(true);
+  // Anything else in the bar must be a real toggle, not an unreadable read-out.
+  for (const extra of row.status.items.filter((item) => !(REQUIRED_STATUS_KEYS as readonly string[]).includes(item.key))) {
+    expect(extra.tag, `${where}: extra status item "${extra.key}" is a control`).toBe('button');
+    expect(['true', 'false'], `${where}: extra status item "${extra.key}" has aria-pressed`).toContain(extra.pressed);
+  }
+}
+
+/**
+ * Drag the split divider to `targetX` in small steps.
+ *
+ * A single large jump lands the pointer on the Live Output iframe, whose sandboxed
+ * document takes the rest of the gesture: the pointermove no longer reaches the
+ * window listener that owns the split, and the browser stops acknowledging input
+ * until the test times out. Small steps keep the pointer on the gutter (the app
+ * puts the divider's leading edge under it), and the loop stops as soon as the app
+ * clamps the split, so the pointer never steps off the divider.
+ */
+async function dragDivider(page: Page, targetX: number, stepPx = 3): Promise<void> {
+  const divider = page.locator('.pp-studio__divider');
+  const before = await divider.boundingBox();
+  expect(before, 'split divider has a box before the drag').not.toBeNull();
+  const y = before!.y + before!.height / 2;
+  let x = before!.x + before!.width / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  const direction = targetX >= x ? 1 : -1;
+  let steps = 0;
+  while (Math.abs(targetX - x) > 0.5 && steps < 700) {
+    steps += 1;
+    x += direction * Math.min(stepPx, Math.abs(targetX - x));
+    await page.mouse.move(x, y);
+    const now = await divider.boundingBox();
+    // The divider's leading edge tracks the pointer; when it stops, the split is clamped.
+    if (!now || Math.abs(now.x - x) > 1) break;
+  }
+  await page.mouse.up();
 }
 
 function persist(): void {
@@ -399,6 +477,8 @@ async function measureState(page: Page, meta: RowMeta): Promise<Row> {
       key: el.getAttribute('data-status') ?? '',
       text: (el.textContent ?? '').trim(),
       box: boxOf(el),
+      tag: el.tagName.toLowerCase(),
+      pressed: el.getAttribute('aria-pressed'),
     }));
     let sampled = 0;
     let occluded = 0;
@@ -483,7 +563,28 @@ async function measureState(page: Page, meta: RowMeta): Promise<Row> {
       designCanvasZoom: designContent?.dataset.canvasZoom ?? null,
       designCanvasScale: designContent?.dataset.canvasBaseScale ?? null,
       designPreviewPanelBox: boxOf(q('.pp-studio__pane--design .pp-preview-panel')),
-      zoomPillVisible: qa('.pp-canvas-zoom').some((element) => boxOf(element) !== null),
+      statusZoom: (() => {
+        // The floating canvas pill is gone from the studio ('.pp-canvas-zoom' is
+        // hidden); the viewport scale is now stated by the status-bar zoom cluster.
+        // The honest assertion is that the cluster is visible and reads exactly the
+        // scale the canvas itself reports in 'data-canvas-zoom'.
+        const cluster = q('.pp-studio__status .pp-studio__zoom');
+        const valueElement = q('.pp-studio__status .pp-studio__zoom-value');
+        const match = /(\d+)/.exec(valueElement?.textContent ?? '');
+        const rawZoom = Number(designContent?.dataset.canvasZoom ?? Number.NaN);
+        // Mirror canvasZoomPercent(clampCanvasZoom(zoom)), the app's own read-out math.
+        const clamped = Number.isFinite(rawZoom) && rawZoom > 0
+          ? Math.max(0.25, Math.min(8, Math.round(rawZoom * 1000) / 1000))
+          : 1;
+        const canvasPercent = Number.isFinite(rawZoom) ? Math.round(clamped * 100) : null;
+        const readout = match ? Number(match[1]) : null;
+        return {
+          clusterVisible: boxOf(cluster) !== null,
+          readout,
+          canvasPercent,
+          matches: boxOf(cluster) !== null && readout !== null && canvasPercent !== null && readout === canvasPercent,
+        };
+      })(),
       previewHeaderDisplay: (() => {
         const element = q('.pp-studio .pp-preview-header');
         return element ? getComputedStyle(element).display : null;
@@ -532,7 +633,7 @@ async function measureState(page: Page, meta: RowMeta): Promise<Row> {
     designPreviewPanelBox: raw.designPreviewPanelBox,
     designUnusedCanvasHeightPx,
     unusedWidthPx,
-    zoomPillVisible: raw.zoomPillVisible,
+    statusZoom: raw.statusZoom as Row['statusZoom'],
     previewHeaderDisplay: raw.previewHeaderDisplay,
     inspectorOverflows: raw.inspectorOverflows as OverflowReport[],
     toolbarOverflows: raw.toolbarOverflows as OverflowReport[],
@@ -561,7 +662,7 @@ test('matrix: Design / Output / Split at every width, plus the focus state at 14
       for (const pane of row.panes) {
         expect(pane.paperBox, `${viewport.width}x${viewport.height} ${mode}: ${pane.pane} paper box`).not.toBeNull();
       }
-      expect(row.status.items.length, `${viewport.width}x${viewport.height} ${mode}: status items`).toBe(6);
+      assertStatusBar(row, `${viewport.width}x${viewport.height} ${mode}`);
 
       row.screenshot = await shot(page, `${viewport.width}x${viewport.height}-${mode}`);
       STATE.rows.push(row);
@@ -717,14 +818,12 @@ test('selection survives a mode switch and the Split divider can be dragged', as
     width: 1440, height: 900, mode: 'split', focus: false, locale: 'en',
   });
 
-  // A moderate drag: 60 px right of centre keeps both panes wide enough for the
-  // 100 mm paper at its rendered scale.
-  const startX = dividerBefore!.x + dividerBefore!.width / 2;
-  const startY = dividerBefore!.y + dividerBefore!.height / 2;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(startX + 60, startY, { steps: 10 });
-  await page.mouse.up();
+  // A moderate drag, to the *left* of centre. Split View now shares one display
+  // scale by default: shrinking the design pane makes that shared scale refit, so
+  // the output pane (which follows it) still shows the whole sheet, undistorted.
+  // Dragging right instead leaves the output sheet wider than its pane, which the
+  // extreme case below records on purpose.
+  await dragDivider(page, dividerBefore!.x + dividerBefore!.width / 2 - 80);
   await page.waitForTimeout(500);
   const dividerAfter = await divider.boundingBox();
   expect(dividerAfter).not.toBeNull();
@@ -737,11 +836,7 @@ test('selection survives a mode switch and the Split divider can be dragged', as
   // A far drag past the point where the output pane is narrower than the paper:
   // recorded to show what the fixed physical scale does when a pane shrinks.
   const canvasBox = await page.locator('.pp-studio__canvas').boundingBox();
-  const extremeStart = dividerAfter!.x + dividerAfter!.width / 2;
-  await page.mouse.move(extremeStart, startY);
-  await page.mouse.down();
-  await page.mouse.move(canvasBox!.x + canvasBox!.width - 12, startY, { steps: 12 });
-  await page.mouse.up();
+  await dragDivider(page, canvasBox!.x + canvasBox!.width - 12);
   await page.waitForTimeout(500);
   const extremeRow = await measureState(page, {
     width: 1440, height: 900, mode: 'split', focus: false, locale: 'en',
@@ -969,7 +1064,7 @@ test('acceptance verdicts and measurement table', async () => {
   console.log(`  Focus mode: canvas ${focusRow?.canvasBox ? `${focusRow.canvasBox.w.toFixed(0)}px wide` : '?'} of a ${focusRow?.studioBox?.w ?? '?'}px window, ${focusRow?.unusedWidthPx ?? '?'}px unused on the right`);
   console.log(`  Status bar occluded by floating panels: ${rows.filter((row) => row.status.occludedFraction > 0.01).map((row) => `${row.width}x${row.height}-${row.mode}:${(row.status.occludedFraction * 100).toFixed(0)}%`).join(', ') || 'none'}`);
   console.log(`  Paper occluded by floating panels: ${rows.flatMap((row) => row.panes.map((pane) => ({ row, pane }))).filter(({ pane }) => (pane.occludedByRailFraction ?? 0) + (pane.occludedByInspectorFraction ?? 0) > 0.01).map(({ row, pane }) => `${row.width}x${row.height}-${row.mode}/${pane.pane}: ${(((pane.occludedByRailFraction ?? 0) + (pane.occludedByInspectorFraction ?? 0)) * 100).toFixed(0)}%`).join(', ') || 'none'}`);
-  console.log(`  Zoom pill (.pp-canvas-zoom) visible in any state: ${rows.some((row) => row.zoomPillVisible)}; .pp-preview-header display: ${rows[0]?.previewHeaderDisplay ?? '?'}`);
+  console.log(`  Status zoom cluster (.pp-studio__zoom) present and matching data-canvas-zoom in every state: ${rows.every((row) => row.statusZoom.matches)} (read-out/canvas: ${rows.map((row) => `${row.width}x${row.height}-${row.mode}${row.focus ? '-focus' : ''}:${row.statusZoom.readout}/${row.statusZoom.canvasPercent}`).join(', ')})`);
   console.log(`  Inspector overflow (scrollWidth > clientWidth) entries at 1440 Design: ${(design1440?.inspectorOverflows ?? []).map((item) => `${item.tag}.${item.cls} "${item.text.slice(0, 28)}" ${item.scrollWidth}>${item.clientWidth}`).join('; ') || 'none'}`);
   console.log(`  Rail closed at 1440: canvas ${railClosed?.canvasBox ? `${railClosed.canvasBox.w.toFixed(0)}x${railClosed.canvasBox.h.toFixed(0)}` : '?'}, unused width ${railClosed?.unusedWidthPx ?? '?'}px`);
   console.log(`  Split extreme drag distorts/clips a paper = ${splitExtremeClipped}; split panes after moderate drag = ${afterSummary}`);

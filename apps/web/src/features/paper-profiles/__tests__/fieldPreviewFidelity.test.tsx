@@ -117,11 +117,18 @@ describe('field preview fidelity against the printed output', () => {
     expect(renderCanvas(CSS_PX_PER_MM)).not.toMatch(/border:1px dashed var\(--pp-canvas-outline\)/);
   });
 
-  it('designs one cell of a multi-column layout, as each job prints one cell', () => {
+  it('draws every label cell of a multi-column sheet, with the design surface in cell one', () => {
     const grid = { ...FORM, widthMm: 104, heightMm: 30, orientation: 'landscape' as const,
       layout: { columns: 2, cellWidthMm: 48, cellHeightMm: 25, columnGapMm: 4, rowPitchMm: 28 } };
     const markup = renderCanvas(CSS_PX_PER_MM, grid);
+    // The sheet is the media, so the tiling and its gaps are visible around the
+    // design surface; each job still prints exactly one cell.
+    expect(markup).toContain(`width:${104 * CSS_PX_PER_MM}px;height:${30 * CSS_PX_PER_MM}px`);
+    expect(markup).toContain('data-layout-cell="0"');
+    expect(markup).toContain('data-layout-cell="1"');
+    expect(markup).toContain('data-layout-gap="0"');
     expect(markup).toContain(`width:${48 * CSS_PX_PER_MM}px;height:${25 * CSS_PX_PER_MM}px`);
+    expect(markup).toContain('data-design-cell="true"');
   });
 
   it('keeps every part of the field proportional to the paper', () => {

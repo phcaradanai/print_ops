@@ -4,6 +4,7 @@ import type {
   PaperProfile,
   PaperProfileRepositoryPort,
 } from '@printerops/domain';
+import { normaliseStoredPaperLayout } from '@printerops/domain';
 import { generateId } from '@printerops/shared';
 
 export class InMemoryPaperProfileRepository implements PaperProfileRepositoryPort {
@@ -40,6 +41,9 @@ export class InMemoryPaperProfileRepository implements PaperProfileRepositoryPor
       // Objects are stored whole, so the policy just travels with the profile;
       // an omitted one is the documented `actual` (print at 100%).
       outputPolicy: input.outputPolicy ?? 'actual',
+      // Write the migrated multi-column switch explicitly, exactly like the
+      // SQLite read path, so both backends answer the same for a legacy block.
+      layout: normaliseStoredPaperLayout(input.layout),
       id: generateId(),
       createdAt: now,
       updatedAt: now,
@@ -51,7 +55,13 @@ export class InMemoryPaperProfileRepository implements PaperProfileRepositoryPor
   async update(id: string, patch: Partial<PaperProfile>): Promise<PaperProfile> {
     const existing = this.store.get(id);
     if (!existing) throw new Error(`PaperProfile ${id} not found`);
-    const updated: PaperProfile = { ...existing, ...patch, id, updatedAt: new Date() };
+    const updated: PaperProfile = {
+      ...existing,
+      ...patch,
+      id,
+      updatedAt: new Date(),
+      layout: normaliseStoredPaperLayout('layout' in patch ? patch.layout : existing.layout),
+    };
     this.store.set(id, updated);
     return updated;
   }

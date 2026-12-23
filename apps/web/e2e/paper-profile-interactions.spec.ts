@@ -268,6 +268,59 @@ async function alignmentGuides(page: Page) {
   });
 }
 
+
+/**
+ * The snap guides the engine drew for the current gesture.
+ *
+ * A snap guide is a `.pp-canvas-snap-guide` line carrying the target it explains
+ * on its data attributes; the two dashed lines a selected field always publishes
+ * are its selection bounds, not snap explanations.
+ */
+async function snapGuides(page: Page) {
+  return page.locator('.pp-preview-panel .pp-canvas-snap-guide').evaluateAll((elements) =>
+    elements.map((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        axis: element.getAttribute('data-snap-axis') === 'x' ? ('x' as const) : ('y' as const),
+        kind: element.getAttribute('data-snap-guide') ?? '',
+        positionMm: Number(element.getAttribute('data-snap-position-mm')),
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+      };
+    }),
+  );
+}
+
+/**
+ * Switches the three coordinate snap targets off through the product's own UI.
+ *
+ * The six snap switches are canvas-wide and are edited in the inspector's paper
+ * context (nothing selected); with a field selected the studio renders the same
+ * disclosure read-only. With the coordinate targets off the pointer and the arrow
+ * keys own the coordinate exactly, which is the contract the precision cases
+ * below measure. The defaults are asserted first, so "off" is a product state the
+ * operator can reach, not a test-only bypass.
+ */
+async function disableCoordinateSnapping(page: Page): Promise<void> {
+  if ((await page.locator('.pp-studio__inspector .pp-props').count()) > 0) {
+    const viewport = await viewportBox(page);
+    await page.mouse.click(viewport.x + 4, viewport.y + 4);
+    await expect(page.locator('.pp-studio__inspector .pp-props')).toHaveCount(0);
+  }
+  const details = page.locator('.pp-studio__inspector details.pp-props__details');
+  await expect(details, 'the paper context must expose the canvas snap switches').toHaveCount(1);
+  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await details.locator('summary').click();
+  }
+  for (const label of ['Sheet edges', 'Printable edges', 'Other fields']) {
+    const button = details.getByRole('button', { name: label, exact: true });
+    await expect(button, `${label} snapping must be on by default`).toHaveAttribute('aria-pressed', 'true');
+    await button.click();
+    await expect(button, `${label} snapping must switch off`).toHaveAttribute('aria-pressed', 'false');
+  }
+  // Grid snapping is off by default; assert it so the default set is explicit.
+  await expect(details.getByRole('button', { name: 'Grid', exact: true })).toHaveAttribute('aria-pressed', 'false');
+}
+
 /**
  * The Geometry inspector's Design X, formatted to 0.01 mm (e.g. "12.00").
  *
@@ -360,6 +413,10 @@ test.describe('paper profile studio interactions', () => {
 
   test('a 10 mm drag commits exactly 12.00 mm at 100%, 25% and the ~400% zoom detent', async ({ page }) => {
     await openEditor(page);
+    // A pointer drag is measured against the document, not against a snap line:
+    // the coordinate snap targets are switched off so the drag commits the 10 mm
+    // of pointer travel exactly at every zoom.
+    await disableCoordinateSnapping(page);
     const header = canvasField(page, 'f-header');
     const footer = canvasField(page, 'f-footer');
     // The canvas now opens fitted to its viewport; reset to 100% for this case.
@@ -385,6 +442,8 @@ test.describe('paper profile studio interactions', () => {
     await expect(xInput(page)).toHaveValue('12');
     await expect.poll(() => designGeometryX(page), { message: 'inspector X after the 100% drag' }).toBe('12.00');
     await expect(footer).toHaveAttribute('aria-label', 'footer at 60, 60 mm');
+    expect(await snapGuides(page), 'with the snap targets off no line explains a snap: the pointer coordinate stands')
+      .toHaveLength(0);
 
     // Undo restores the pre-drag document so the next zoom starts from x = 2 mm.
     await page.keyboard.press('Control+z');
@@ -430,6 +489,8 @@ test.describe('paper profile studio interactions', () => {
 
   test('one drag is exactly one undo step and redo replays it', async ({ page }) => {
     await openEditor(page);
+    // Exact coordinates: one 10 mm drag, one undo step, whatever the zoom.
+    await disableCoordinateSnapping(page);
     await fitPage(page);
     const header = canvasField(page, 'f-header');
     await header.click();
@@ -506,6 +567,9 @@ test.describe('paper profile studio interactions', () => {
 
   test('arrow keys nudge 0.1 mm and Shift+arrow 1 mm for one field and a multi-selection', async ({ page }) => {
     await openEditor(page);
+    // Keyboard steps are exact millimetres: the snap targets are off so a nudge
+    // on one axis cannot be captured by a line on the other.
+    await disableCoordinateSnapping(page);
     await fitPage(page);
     const header = canvasField(page, 'f-header');
     const barcode = canvasField(page, 'f-barcode');
@@ -540,9 +604,12 @@ test.describe('paper profile studio interactions', () => {
     const footer = canvasField(page, 'f-footer');
     await header.click();
 
-    // A selected field always publishes its two guides (vertical X, horizontal Y).
+    // A selected field always publishes its two guides (vertical X, horizontal Y);
+    // nothing has snapped yet, so no snap-explanation line is drawn.
     expect(await alignmentGuides(page)).toHaveLength(2);
+    expect(await snapGuides(page)).toHaveLength(0);
     const scale = await pixelsPerMm(page);
+    const sheet = await sheetBox(page);
     const headerBox = await header.boundingBox();
     const footerBox = await footer.boundingBox();
     if (!headerBox || !footerBox) throw new Error('fields are not rendered');
@@ -554,20 +621,56 @@ test.describe('paper profile studio interactions', () => {
     // Move the anchor to 58.5 mm — 1.5 mm shy of the footer's X = 60 mm, inside
     // the 2 mm snap threshold.
     await page.mouse.move(x + (58.5 - 2) * scale, y, { steps: 10 });
-    await expect(header, 'the header must snap to the footer X while still dragging').toHaveAttribute(
+
+    // The snap engine aligns the *printed footprint*: all three moving edges are
+    // candidates and the nearest line wins, so the committed anchor is a snapped
+    // coordinate (here the nearer edge pair), never the raw pointer position.
+    await expect(header, 'the header must snap while still dragging').not.toHaveAttribute(
       'aria-label',
-      'header at 60, 2 mm',
+      'header at 58.5, 2 mm',
     );
-    const guidesDuringDrag = await alignmentGuides(page);
-    expect(guidesDuringDrag).toHaveLength(2);
-    const verticalGuide = guidesDuringDrag.find((guide) => guide.vertical);
-    expect(verticalGuide, 'the vertical alignment guide must be visible while dragging').toBeDefined();
-    expect(Math.abs(verticalGuide!.x - footerBox.x), 'the guide must sit on the footer X').toBeLessThanOrEqual(1);
+    const label = (await header.getAttribute('aria-label')) ?? '';
+    const parsed = label.match(/header at (-?\d+(?:\.\d+)?), (-?\d+(?:\.\d+)?) mm/);
+    if (!parsed) throw new Error(`unexpected header aria-label: ${label}`);
+    const snappedXMm = Number(parsed[1]);
+    const snappedYMm = Number(parsed[2]);
+
+    const guidesDuringDrag = await snapGuides(page);
+    const verticalGuide = guidesDuringDrag.find((guide) => guide.axis === 'x');
+    expect(verticalGuide, 'the vertical snap guide must be visible while dragging').toBeDefined();
+    expect(verticalGuide!.kind, 'the header must snap to another field').toBe('field');
+    const guideX = sheet.x + verticalGuide!.positionMm * scale;
+    const printedBox = await header.locator('.pp-canvas-field__content').boundingBox();
+    if (!printedBox) throw new Error('the printed header layer is not rendered');
+    // The guide sits on the footer edge the header caught, and the header's
+    // rendered footprint is on that same line: the snapped X is an alignment, not
+    // a coincidence.
+    const footerEdges = [footerBox.x, footerBox.x + footerBox.width / 2, footerBox.x + footerBox.width];
+    expect(Math.min(...footerEdges.map((edge) => Math.abs(edge - guideX))), 'the guide must sit on a footer edge')
+      .toBeLessThanOrEqual(1);
+    const headerEdges = [printedBox.x, printedBox.x + printedBox.width / 2, printedBox.x + printedBox.width];
+    expect(Math.min(...headerEdges.map((edge) => Math.abs(edge - guideX))), 'the header footprint must land on the guide')
+      .toBeLessThanOrEqual(1);
+
+    // The Y axis snaps too: the top edge was 2 mm from the printable top, inside
+    // the same 2 mm threshold, and the engine drew the horizontal guide for it.
+    expect(snappedYMm, 'the top edge must snap to the printable top').toBe(0);
+    const horizontalGuide = guidesDuringDrag.find((guide) => guide.axis === 'y');
+    expect(horizontalGuide, 'the horizontal snap guide must be visible while dragging').toBeDefined();
+    expect(horizontalGuide!.positionMm).toBe(0);
+    expect(printedBox.y, 'the printed top edge must sit on the guide').toBeCloseTo(sheet.y, 0);
+
+    // While the drag lasts, the label and the inspector both state the committed
+    // snapped coordinate.
+    await expect(xInput(page)).toHaveValue(String(snappedXMm));
+    await expect(yInput(page)).toHaveValue('0');
     await page.mouse.up();
 
-    await expect(header).toHaveAttribute('aria-label', 'header at 60, 2 mm');
-    await expect(xInput(page)).toHaveValue('60');
-    expect(await alignmentGuides(page)).toHaveLength(2);
+    await expect(header).toHaveAttribute('aria-label', label);
+    await expect(xInput(page)).toHaveValue(String(snappedXMm));
+    await expect(footer).toHaveAttribute('aria-label', 'footer at 60, 60 mm');
+    expect(await snapGuides(page), 'the snap line is released with the drag').toHaveLength(0);
+    expect(await alignmentGuides(page), 'the selection keeps its own two guides').toHaveLength(2);
   });
 
   test('clipboard, delete, lock and stacking commands operate on the selection', async ({ page }) => {

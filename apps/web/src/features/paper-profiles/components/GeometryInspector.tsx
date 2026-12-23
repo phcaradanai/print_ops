@@ -59,6 +59,7 @@ const LABELS = {
   height: 'page.paperProfiles.geometryInspector.height',
   effectiveScale: 'page.paperProfiles.geometryInspector.effectiveScale',
   rotation: 'page.paperProfiles.geometryInspector.rotation',
+  fieldRotation: 'page.paperProfiles.geometryInspector.fieldRotation',
   flipHorizontal: 'page.paperProfiles.geometryInspector.flipHorizontal',
   flipVertical: 'page.paperProfiles.geometryInspector.flipVertical',
   flipOn: 'page.paperProfiles.geometryInspector.flipOn',
@@ -113,6 +114,7 @@ const NOTE_LABEL: Record<FieldGeometryNote, string> = {
   'flip-vertical': 'page.paperProfiles.geometryInspector.note.flipVertical',
   'scale-applied': 'page.paperProfiles.geometryInspector.note.scaleApplied',
   'calibration-applied': 'page.paperProfiles.geometryInspector.note.calibrationApplied',
+  'field-turn': 'page.paperProfiles.geometryInspector.note.fieldTurn',
   'size-from-display-width': 'page.paperProfiles.geometryInspector.note.sizeFromDisplayWidth',
   'size-from-measured-text': 'page.paperProfiles.geometryInspector.note.sizeFromMeasuredText',
   'size-from-default-box': 'page.paperProfiles.geometryInspector.note.sizeFromDefaultBox',
@@ -257,6 +259,9 @@ export function GeometryInspector({
         <Section title={t(LABELS.transform)}>
           <Grid columns={2} gap="sm">
             <Metric label={t(LABELS.rotation)} value={String(geometry.transform.rotation) + '°'} />
+            {/* The field's own turn, next to the paper's: together they explain the
+                output numbers above, which already include both. */}
+            <Metric label={t(LABELS.fieldRotation)} value={String(geometry.fieldRotation) + '°'} />
             <Metric
               label={t(LABELS.flipHorizontal)}
               value={t(geometry.transform.flipHorizontal ? LABELS.flipOn : LABELS.flipOff)}

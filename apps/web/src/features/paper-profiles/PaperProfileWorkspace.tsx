@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocale } from '../../i18n/index.js';
 import { CanvasToolbar, type CanvasOptions } from './components/CanvasToolbar.js';
 import { DeleteProfileDialog } from './components/DeleteProfileDialog.js';
+import { DEFAULT_SNAP_OPTIONS, SNAP_KEYS, loadSnapOptions, saveSnapOptions } from './model/snapping.js';
 import { EditorDrawer } from './components/EditorDrawers.js';
 import { FullPreviewDialog } from './components/FullPreviewDialog.js';
 import { ImportDesignDrawer } from './components/ImportDesignDrawer.js';
@@ -38,6 +39,9 @@ const DEFAULT_CANVAS_OPTIONS: CanvasOptions = {
   alignmentGuides: false,
   dimensions: true,
   gridSpacingMm: 10,
+  // Alignment and snapping are on by default, except the grid: a 10 mm grid line
+  // is a design aid, not a constraint a label should start with.
+  ...DEFAULT_SNAP_OPTIONS,
 };
 
 export default function PaperProfileWorkspace() {
@@ -76,7 +80,11 @@ export default function PaperProfileWorkspace() {
   // The canvas viewport owns zoom; the status bar reads it through a tiny store so
   // zooming never re-renders the document tree.
   const zoomReadout = useStudioZoomReadout();
-  const [canvasOptions, setCanvasOptionsState] = useState(DEFAULT_CANVAS_OPTIONS);
+  // The snap switches survive a reload: turning guides off must mean off next
+  // time too. Missing or unreadable storage simply keeps the defaults.
+  const [canvasOptions, setCanvasOptionsState] = useState<CanvasOptions>(
+    () => ({ ...DEFAULT_CANVAS_OPTIONS, ...loadSnapOptions() }),
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const showNotice = useCallback((message: string) => {
@@ -91,7 +99,11 @@ export default function PaperProfileWorkspace() {
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
   }, []);
   const setCanvasOptions = useCallback((patch: Partial<CanvasOptions>) => {
-    setCanvasOptionsState((current) => ({ ...current, ...patch }));
+    setCanvasOptionsState((current) => {
+      const next = { ...current, ...patch };
+      if (SNAP_KEYS.some((key) => key in patch)) saveSnapOptions(next);
+      return next;
+    });
   }, []);
 
   // The numbers the view-mode chrome states: one geometry resolution shared by

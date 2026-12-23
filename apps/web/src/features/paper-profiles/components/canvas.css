@@ -106,6 +106,59 @@
   }
 }
 
+/*
+ * The printed field layer.
+ *
+ * A field's button is the unturned, aligned wrapper every measurement and hit
+ * test reads; its inner content layer is the printed element itself, carrying the
+ * same `transform` / `transform-origin` pair the HTML transport emits (see
+ * fieldTransformCss). That is why the selection ring and both grips live inside
+ * it: a turned field's box, ring and handles are one rotated rectangle.
+ */
+.paper-profiles-page .pp-canvas-field__content {
+  position: relative;
+  display: block;
+  transform-origin: left top;
+}
+
+/* The printed box's own fill and clip. Separate from the turned layer so the
+ * pointer grips (which sit just outside it) are not clipped away. */
+.paper-profiles-page .pp-canvas-field__ink {
+  display: block;
+}
+
+/* The focus ring follows the field, not the wrapper it is positioned in. */
+.paper-profiles-page .pp-canvas-field:focus-visible {
+  outline: none;
+}
+
+.paper-profiles-page .pp-canvas-field:focus-visible > .pp-canvas-field__content {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Rotation grip: the pointer drags the field round its own anchor. */
+.paper-profiles-page .pp-rotate-handle {
+  position: absolute;
+  top: -1.4rem;
+  right: -1.4rem;
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 1.5px solid var(--primary);
+  border-radius: 50%;
+  background: var(--neutral-surface);
+  cursor: grab;
+  touch-action: none;
+  z-index: 6;
+}
+
+/* A comfortable grab target that does not resize the grip itself. */
+.paper-profiles-page .pp-rotate-handle::before {
+  content: '';
+  position: absolute;
+  inset: -0.4rem;
+}
+
 /* Field context menu: fixed so it is not clipped by the viewport scroller. */
 .pp-field-menu {
   position: fixed;
@@ -158,4 +211,203 @@
 
 .paper-preview-modal__sheet-stage.pp-canvas-stage.is-panning {
   cursor: grabbing;
+}
+
+/*
+ * The printable boundary a tiling crosses (shared layout diagnostic, error
+ * severity). Two hairlines, not a tint: the operator must still see the fields
+ * and the paper underneath.
+ */
+.pp-canvas-layout-warning {
+  position: absolute;
+  z-index: 4;
+  pointer-events: none;
+  background: var(--state-danger-text);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--state-danger-text) 35%, transparent);
+}
+.pp-canvas-layout-cell {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px dashed var(--pp-canvas-outline);
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* The first cell is the design surface: the fields the operator edits live here
+   and the whole tiling repeats them at every other cell origin. */
+.pp-canvas-layout-cell[data-design-cell="true"] {
+  border-style: solid;
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 4%, transparent);
+}
+
+.pp-canvas-layout-gap {
+  position: absolute;
+  box-sizing: border-box;
+  background: repeating-linear-gradient(
+    45deg,
+    color-mix(in srgb, var(--pp-canvas-grid) 70%, transparent) 0 2px,
+    transparent 2px 5px
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+.pp-canvas-layout-warning--width { width: 2px; }
+.pp-canvas-layout-warning--height { height: 2px; }
+
+/*
+ * Alignment controls in the contextual inspector (the studio column is 288 px).
+ *
+ * Only alignment-specific classes are added here. `.pp-props` and its rows are
+ * owned by paperProfilesEditor.css, so nothing in this block redefines one of its
+ * base rules; the shared switches and number boxes are reused as they are.
+ */
+.paper-profiles-page .pp-props__section {
+  display: grid;
+  gap: var(--spacing-xs);
+  min-width: 0;
+}
+
+.paper-profiles-page .pp-props__section-title {
+  margin: 0;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+/* The nine-position pad: a 3 × 3 square, so its shape is the paper's shape. */
+.paper-profiles-page .pp-props__preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 2rem);
+  gap: 1px;
+  width: max-content;
+  padding: 1px;
+  border: 1px solid var(--neutral-border);
+  border-radius: 6px;
+  background: var(--neutral-border);
+}
+
+.paper-profiles-page .pp-props__preset-grid button {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+  cursor: pointer;
+}
+
+.paper-profiles-page .pp-props__preset-grid button[aria-pressed="true"] {
+  background: var(--state-info-surface);
+  color: var(--primary);
+}
+
+.paper-profiles-page .pp-props__preset-grid button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+/* Six independent snap switches: two compact columns, icon plus short name. */
+.paper-profiles-page .pp-props__toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-xs);
+}
+
+.paper-profiles-page .pp-props__toggle-grid button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  min-height: 2rem;
+  padding: 0 0.4rem;
+  border: 1px solid var(--neutral-border);
+  border-radius: 6px;
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+  cursor: pointer;
+  font-size: var(--font-label-size);
+  text-align: start;
+}
+
+.paper-profiles-page .pp-props__toggle-grid button[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: var(--state-info-surface);
+  color: var(--primary);
+}
+
+.paper-profiles-page .pp-props__toggle-grid button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.paper-profiles-page .pp-props__toggle-grid button > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Disabled options stay legible and neutral: a switch that cannot be used is
+   not an error, and it must not look like one. */
+.paper-profiles-page .pp-props__preset-grid button:disabled,
+.paper-profiles-page .pp-props__toggle-grid button:disabled,
+.paper-profiles-page .pp-props__segmented button:disabled,
+.paper-profiles-page .pp-props__toggle:disabled {
+  border-color: var(--neutral-border);
+  background: var(--neutral-subtle);
+  color: var(--neutral-text-muted);
+  cursor: default;
+}
+
+.paper-profiles-page .pp-props__details {
+  padding-top: var(--spacing-xs);
+  border-top: 1px solid var(--neutral-border);
+}
+
+.paper-profiles-page .pp-props__summary {
+  color: var(--neutral-text);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.paper-profiles-page .pp-props__summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/*
+ * Snap guides.
+ *
+ * One line per snap, positioned and spanned by the snap result - the canvas never
+ * invents a guide from the selection anchor. Field-to-field guides carry the
+ * primary colour, boundary guides the canvas-guide token, grid guides are dotted,
+ * so the line itself says what the field caught on.
+ */
+.pp-canvas-snap-guide {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.pp-canvas-snap-guide[data-snap-axis="x"] {
+  width: 0;
+  border-left: 1px dashed var(--pp-canvas-guide);
+}
+
+.pp-canvas-snap-guide[data-snap-axis="y"] {
+  height: 0;
+  border-top: 1px dashed var(--pp-canvas-guide);
+}
+
+.pp-canvas-snap-guide[data-snap-guide="field"] {
+  border-color: var(--primary);
+}
+
+.pp-canvas-snap-guide[data-snap-guide="grid"] {
+  border-style: dotted;
 }

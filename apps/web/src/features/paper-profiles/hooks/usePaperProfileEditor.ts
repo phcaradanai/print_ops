@@ -1,16 +1,35 @@
 import { copyFieldsToClipboard, readFieldsFromClipboard } from '../model/clipboard.js';
-import { useCallback, useMemo, useReducer } from 'react';
+import { useCallback, useMemo, useReducer, useRef } from 'react';
 import { DEFAULT_FORM, DEFAULT_UX } from '../model/defaults.js';
 import {
   centerFieldAnchorHorizontal,
   centerFieldAnchorVertical,
 } from '../model/fieldGeometry.js';
-import { clampGroupDelta, getDesignPaperGeometry, nudgePrintablePoint } from '../model/geometry.js';
+import { clampGroupDelta, getDesignPaperGeometry, mapPrintablePointToVisual, nudgePrintablePoint } from '../model/geometry.js';
+import { snapFootprintForBoxes, snapPoint, type SnapOptions } from '../model/snapping.js';
+import type { PlacementRectMm } from '../model/fieldPlacement.js';
 import type { FieldMove } from '../model/align.js';
-import type { DynamicField, PaperForm, PaperProfile, PaperProfileUx } from '../model/types.js';
+import type { DynamicField, FieldAnchor, PaperForm, PaperProfile, PaperProfileUx } from '../model/types.js';
 import { editorReducer } from '../state/editorReducer.js';
 import { createEditorState, type SectionKey } from '../state/editorState.js';
 import { selectSelectedField } from '../state/selectors.js';
+
+/**
+ * The snapping configuration the keyboard nudge reads.
+ *
+ * Pointer drags call `snapPoint` themselves (they own the footprint they
+ * measured at drag start); a keyboard nudge has no pointer and no sheet rect, so
+ * the canvas registers this small runtime instead of the hook reaching into the
+ * DOM. Absent means "no snapping is configured yet", and the nudge stays exact.
+ */
+export interface EditorSnapRuntime {
+  options: Partial<SnapOptions> | undefined;
+  /** Every field's measured footprint on the design canvas, mm from the printable origin. */
+  measure: () => { id: string; rect: PlacementRectMm }[];
+  paper: PlacementRectMm;
+  printable: PlacementRectMm;
+  gridMm: number;
+}
 
 function fieldId() {
   return Math.random().toString(36).slice(2, 10);
@@ -32,6 +51,12 @@ export function scrollPaperProfileEditorIntoView(): void {
 
 export function usePaperProfileEditor() {
   const [state, dispatch] = useReducer(editorReducer, undefined, createEditorState);
+  // Registered by the canvas; see EditorSnapRuntime. A ref, not state, because
+  // moving the pointer must never re-render the document.
+  const snapRuntimeRef = useRef<EditorSnapRuntime | null>(null);
+  const setSnapRuntime = useCallback((runtime: EditorSnapRuntime | null) => {
+    snapRuntimeRef.current = runtime;
+  }, []);
 
   const patchForm = useCallback(<K extends keyof PaperForm>(key: K, value: PaperForm[K]) => {
     dispatch({ type: 'PATCH_FORM', patch: { [key]: value } });
@@ -134,6 +159,17 @@ export function usePaperProfileEditor() {
   const applyPreset = useCallback((preset: { widthMm: number; heightMm: number; dpi: number }) => {
     dispatch({ type: 'APPLY_PRESET', ...preset });
   }, []);
+  /**
+   * The multi-column printing switch. `columns` is only used when switching ON
+   * a block that has no tiling yet; every existing number is preserved.
+   */
+  const setMultiColumn = useCallback((enabled: boolean, columns?: number) => {
+    dispatch({
+      type: 'SET_LAYOUT_ENABLED',
+      enabled,
+      ...(columns !== undefined ? { columns } : {}),
+    });
+  }, []);
   const startEditing = useCallback((profile: PaperProfile) => {
     dispatch({ type: 'LOAD_PROFILE', profile });
     scrollPaperProfileEditorIntoView();
@@ -155,7 +191,36 @@ export function usePaperProfileEditor() {
     const fields = state.ux.dynamicFields.filter((candidate) => ids.includes(candidate.id) && !candidate.locked);
     if (fields.length === 0) return;
     const geometry = getDesignPaperGeometry(state.form);
-    const { dxMm, dyMm } = clampGroupDelta(fields, deltaXmm, deltaYmm, geometry);
+    let { dxMm, dyMm } = clampGroupDelta(fields, deltaXmm, deltaYmm, geometry);
+    // The keyboard path asks the same `snapPoint` the pointer uses, through the
+    // runtime the canvas registered: one snapping rule, whichever input moved
+    // the field. Without a registered runtime the nudge is exact.
+    // Keyboard nudges are precise steps: snapping is a pointer-gesture aid, so an
+  // arrow key always moves exactly the requested amount and never teleports the
+  // field, which also means it needs no guide to explain itself.
+  const runtime = null as typeof snapRuntimeRef.current;
+    const primary = fields.find((candidate) => candidate.id === id) ?? fields[0]!;
+    if (runtime) {
+      const anchor = mapPrintablePointToVisual(primary.xMm, primary.yMm, geometry);
+      const target = { xMm: anchor.xMm + dxMm, yMm: anchor.yMm + dyMm };
+      const measured = runtime.measure();
+      const moving = new Set(fields.map((field) => field.id));
+      const footprint = snapFootprintForBoxes(
+        measured.filter((entry) => moving.has(entry.id)).map((entry) => entry.rect),
+        anchor,
+      );
+      const snapped = snapPoint(target, {
+        options: runtime.options,
+        footprint,
+        paper: runtime.paper,
+        printable: runtime.printable,
+        fields: measured.filter((entry) => !moving.has(entry.id)),
+        gridMm: runtime.gridMm,
+      });
+      dxMm += snapped.xMm - target.xMm;
+      dyMm += snapped.yMm - target.yMm;
+      ({ dxMm, dyMm } = clampGroupDelta(fields, dxMm, dyMm, geometry));
+    }
     dispatch({
       type: 'UPDATE_FIELDS',
       patches: fields.map((field) => ({
@@ -164,6 +229,15 @@ export function usePaperProfileEditor() {
       })),
     });
   }, [groupOf, state.form, state.ux.dynamicFields]);
+
+  /** Turn persistent anchoring on, or change the preset it keeps. */
+  const setFieldAnchors = useCallback((placements: { id: string; anchor: FieldAnchor; xMm: number; yMm: number }[]) => {
+    dispatch({ type: 'SET_FIELD_ANCHOR', placements });
+  }, []);
+  /** Back to free positioning; the stored coordinates are left untouched. */
+  const clearFieldAnchors = useCallback((ids: string[]) => {
+    dispatch({ type: 'CLEAR_FIELD_ANCHOR', ids });
+  }, []);
 
   return useMemo(() => ({
     state,
@@ -195,8 +269,12 @@ export function usePaperProfileEditor() {
     setSection,
     setAllSections,
     applyPreset,
+    setMultiColumn,
     centerField,
     nudgeField,
+    setFieldAnchors,
+    clearFieldAnchors,
+    setSnapRuntime,
     startEditing,
     resetEditor,
     saveStarted: () => dispatch({ type: 'SAVE_STARTED' }),
@@ -204,8 +282,8 @@ export function usePaperProfileEditor() {
     saveFailed: (error: string) => dispatch({ type: 'SAVE_FAILED', error }),
     dismissSaveError: () => dispatch({ type: 'DISMISS_SAVE_ERROR' }),
   }), [
-    addField, applyPreset, breakHistory, centerField, copySelection, deleteField, deleteFields, duplicateField, moveFields, pasteFields, reorderFields, toggleLock, nudgeField, redo, setSelection, toggleFieldSelection, undo, updateFields, patchForm, patchUx,
-    resetEditor, selectField, setAllSections, setSection, startEditing, state, updateField,
+    addField, applyPreset, breakHistory, centerField, clearFieldAnchors, copySelection, deleteField, deleteFields, duplicateField, moveFields, pasteFields, reorderFields, setFieldAnchors, setSnapRuntime, toggleLock, nudgeField, redo, setSelection, toggleFieldSelection, undo, updateFields, patchForm, patchUx,
+    resetEditor, selectField, setAllSections, setSection, setMultiColumn, startEditing, state, updateField,
   ]);
 }
 

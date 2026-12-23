@@ -3,7 +3,7 @@ import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import type { PaperProfilePopups } from '../hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from '../hooks/useCanvasInteraction.js';
 import { CANVAS_ZOOM_STEP, useCanvasViewport } from '../hooks/useCanvasViewport.js';
-import { actualSizePercent, clampGridSpacing, CSS_PX_PER_MM, getDesignPaperGeometry } from '../model/geometry.js';
+import { actualSizePercent, clampGridSpacing, CSS_PX_PER_MM, getVisualPaperGeometry } from '../model/geometry.js';
 import { displayValue } from '../model/units.js';
 import { getFieldInspectorState } from '../state/selectors.js';
 import { type CanvasOptions } from './CanvasToolbar.js';
@@ -56,7 +56,7 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
 }) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const paper = getDesignPaperGeometry(editor.form);
+  const paper = getVisualPaperGeometry(editor.form);
   // Preview-only: a pasted job payload replaces the sample values; nothing is saved.
   const [sampleJson, setSampleJson] = useState('');
   const sample = useMemo(() => applySampleData(editor.ux.dynamicFields, sampleJson), [editor.ux.dynamicFields, sampleJson]);
@@ -80,6 +80,9 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
   });
   const inspector = getFieldInspectorState(editor.ux.dynamicFields.length, Boolean(editor.selectedField));
   const selectedFieldId = editor.state.selectedFieldId;
+  // The expanded dialog edits the same document with the same canvas switches,
+  // so a drag here snaps by the same rules and draws the same guides.
+  const snapGesture = { options, gridMm: options.gridSpacingMm };
 
   // One stable identity per editor method, so the memoised field rows only
   // re-render when their own field or its selection flag moves.
@@ -164,11 +167,14 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
                   <PaperCanvas form={editor.form} ux={{ ...editor.ux, dynamicFields: sample.fields }} scale={CSS_PX_PER_MM} sheetRef={sheetRef}
                     selectedFieldId={selectedFieldId}
                     selectedFieldIds={editor.selectedFieldIds}
-                    onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, viewport.effectiveScale)}
-                    onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, viewport.effectiveScale)}
+                    onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, viewport.effectiveScale, snapGesture)}
+                    onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, viewport.effectiveScale, sheetRef.current, snapGesture)}
+                    onFieldRotatePointerDown={(event, id) => interaction.startRotate(event, id, sheetRef.current, viewport.effectiveScale, snapGesture)}
+                    rotationPreview={interaction.rotationPreview}
                     onFieldSelect={editor.selectField} onFieldNudge={editor.nudgeField}
                     showVerticalGrid={options.verticalGrid} showHorizontalGrid={options.horizontalGrid}
-                    showAlignmentGuides={options.alignmentGuides} showDimensions={options.dimensions}
+                    showAlignmentGuides={options.alignmentGuides} snapGuides={interaction.snapGuides}
+                    showDimensions={options.dimensions}
                     gridIntervalMm={options.gridSpacingMm} artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode} />
                 </RulerSheet>
               </div>

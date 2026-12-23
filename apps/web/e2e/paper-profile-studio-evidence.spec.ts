@@ -383,6 +383,28 @@ async function setDimension(page: Page, control: string, value: number): Promise
   await input.press('Enter');
 }
 
+/**
+ * Flips the multi-column switch through the product's own control.
+ *
+ * The block is a real persisted setting (layout.enabled): while it is off the
+ * five cell controls are not rendered at all, so the test has to switch it on
+ * before it can set a cell. The shared switch keeps a visually hidden 1x1 input,
+ * so the operator - and this helper - clicks the wrapping label.
+ */
+async function setMultiColumn(page: Page, enabled: boolean): Promise<void> {
+  await clearSelection(page);
+  const layout = page.locator('.pp-layout-controls').first();
+  const toggle = layout.locator('label.ui-switch', { hasText: 'Multi-column printing' });
+  if ((await toggle.locator('input[name="pp-field-layout-enabled"]').isChecked()) !== enabled) await toggle.click();
+  await expect(layout).toHaveAttribute('data-layout-enabled', enabled ? 'true' : 'false');
+}
+
+/** The layout block's status line (the sizing hint above it shares the class). */
+async function layoutSummary(page: Page): Promise<string> {
+  const summary = page.locator('div.pp-layout-summary').first();
+  return ((await summary.textContent()) ?? '').replace(/\s+/g, ' ').trim();
+}
+
 async function selectLayer(page: Page, name: string): Promise<void> {
   const row = page.locator('.pp-studio__layer').filter({ hasText: name }).first();
   await row.click();
@@ -1097,22 +1119,44 @@ test('settings feedback: width, margins, columns and column gap update the chrom
   });
 
   // 3) Two columns with a 38 x 34 mm cell: the page becomes the cell.
-  await setDimension(page, 'layout-columns', 2);
-  await expect.poll(async () => (await page.locator('.pp-layout-error').count())).toBeGreaterThan(0);
-  const layoutGuard: string[] = [];
-  await verify(layoutGuard, 'columns 2 before the cell is sized: the layout guard warns that columns and gaps exceed the printable width', async () => {
-    expect((await page.locator('.pp-layout-error').allTextContents()).join(' ')).toContain('Columns and gaps exceed the printable width');
+  //
+  // Multi-column printing is a switch of its own: the five cell controls only
+  // exist while it is on, and switching it on with two columns gives an
+  // equal-width 40 mm cell that fits the 80 mm printable width exactly.
+  await setMultiColumn(page, true);
+  const columnGuard: string[] = [];
+  await verify(columnGuard, 'multi-column on: the block states the 80.00 / 80.00 mm fit for two equal-width cells and the layout check stays silent', async () => {
+    expect(await layoutSummary(page)).toBe('Used width: 80.00 / 80.00 mm \u00b7 Printable width left: 0.00 mm');
+    expect(await page.locator('.pp-layout-diagnostics').count()).toBe(0);
   });
+
+  // Manual sizing then makes the cell the operator's: 42 mm across two columns is
+  // 84 mm, 4 mm wider than the 80 mm printable area, so the shared layout
+  // diagnostic must raise the error the old inline guard used to show.
+  await page.locator('.pp-studio__inspector [role="group"][aria-label="Label sizing"] button', { hasText: 'Manual' }).click();
+  await setDimension(page, 'layout-cellWidthMm', 42);
+  await expect.poll(async () => (await page.locator('.pp-layout-diagnostics[data-severity="error"]').count())).toBe(1);
+  await verify(columnGuard, 'a 42 mm manual cell across two columns overflows the 80 mm printable width: the layout check raises an error that names the overflow, the responsible setting and its fixes', async () => {
+    const check = page.locator('.pp-layout-diagnostics[data-severity="error"]');
+    await expect(check).toHaveAttribute('data-category', 'layout-overflow');
+    await expect(check).toHaveAttribute('role', 'alert');
+    expect((await check.innerText()).replace(/\s+/g, ' ')).toContain('Layout overflow');
+    expect((await check.innerText()).replace(/\s+/g, ' ')).toContain('too large on the width');
+    expect((await check.locator('.pp-layout-diagnostics__responsible').innerText()).trim()).toBe('Change: Cell width (mm)');
+    expect((await check.locator('.pp-layout-diagnostics__fix').allTextContents()).map((item) => item.replace(/\s+/g, ' ').trim()))
+      .toContain('Reduce cell width to 40.00 mmApply');
+  });
+
   await setDimension(page, 'layout-cellWidthMm', 38);
   await setDimension(page, 'layout-cellHeightMm', 34);
   await setDimension(page, 'layout-rowPitchMm', 36);
-  await expect.poll(async () => statusValue(page, 'size')).toBe('38 × 34 mm');
+  await expect.poll(async () => statusValue(page, 'size')).toBe('38 \u00d7 34 mm');
   await expect.poll(async () => (await readLabelDocument(page))?.pageRule).toBe('@page{size:38mm 34mm;margin:0}');
-  const columnChecks: string[] = layoutGuard;
-  await verify(columnChecks, 'columns 2 with 38 x 34 mm cells: the status bar states the cell "38 × 34 mm" and the layout guard clears', async () => {
-    expect(await statusValue(page, 'size')).toBe('38 × 34 mm');
-    expect(await page.locator('.pp-layout-error').count()).toBe(0);
-    expect(((await page.locator('.pp-layout-summary').textContent()) ?? '').replace(/\s+/g, ' ').trim()).toBe('Used width: 76.00 / 80.00 mm');
+  const columnChecks: string[] = columnGuard;
+  await verify(columnChecks, 'columns 2 with 38 x 34 mm cells: the status bar states the cell "38 \u00d7 34 mm" and the layout check clears', async () => {
+    expect(await statusValue(page, 'size')).toBe('38 \u00d7 34 mm');
+    expect(await page.locator('.pp-layout-diagnostics').count()).toBe(0);
+    expect(await layoutSummary(page)).toBe('Used width: 76.00 / 80.00 mm \u00b7 Printable width left: 4.00 mm');
   });
   await verify(columnChecks, 'columns 2: the live output composes the 38 x 34 mm cell page', async () => {
     expect((await labelDocument(page)).pageRule).toBe('@page{size:38mm 34mm;margin:0}');
@@ -1122,18 +1166,18 @@ test('settings feedback: width, margins, columns and column gap update the chrom
     locale: 'en',
     mode: 'preview',
     surface: 'studio',
-    settings: { viewport: '1440x900', widthMm: 90, heightMm: 75, marginsMm: 5, columns: 2, cellWidthMm: 38, cellHeightMm: 34, rowPitchMm: 36, columnGapMm: 0, outputPolicy: 'actual' },
+    settings: { viewport: '1440x900', widthMm: 90, heightMm: 75, marginsMm: 5, multiColumn: true, columns: 2, cellWidthMm: 38, cellHeightMm: 34, rowPitchMm: 36, columnGapMm: 0, outputPolicy: 'actual' },
     assertions: columnChecks,
     group: '4-settings-feedback',
   });
 
   // 4) Column gap 4 mm: 38 + 4 + 38 = the 80 mm printable width exactly.
   await setDimension(page, 'layout-columnGapMm', 4);
-  await expect.poll(async () => ((await page.locator('.pp-layout-summary').textContent()) ?? '')).toContain('80.00 / 80.00');
+  await expect.poll(async () => layoutSummary(page)).toContain('80.00 / 80.00');
   const gapChecks: string[] = [];
-  await verify(gapChecks, 'column gap 4 mm: the layout summary states the full printable width is now used (80.00 / 80.00 mm) with no guard', async () => {
-    expect(((await page.locator('.pp-layout-summary').textContent()) ?? '').replace(/\s+/g, ' ').trim()).toBe('Used width: 80.00 / 80.00 mm');
-    expect(await page.locator('.pp-layout-error').count()).toBe(0);
+  await verify(gapChecks, 'column gap 4 mm: the layout summary states the full printable width is now used (80.00 / 80.00 mm) with no layout check', async () => {
+    expect(await layoutSummary(page)).toBe('Used width: 80.00 / 80.00 mm \u00b7 Printable width left: 0.00 mm');
+    expect(await page.locator('.pp-layout-diagnostics').count()).toBe(0);
   });
   await verify(gapChecks, 'column gap 4 mm: the cell page and the status bar are unchanged by the gap (38 x 34 mm)', async () => {
     expect(await statusValue(page, 'size')).toBe('38 × 34 mm');
