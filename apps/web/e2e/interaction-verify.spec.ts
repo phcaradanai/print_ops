@@ -18,6 +18,11 @@
  *  - the stored numbers are the ones the app PUT to the API, captured from the
  *    request body, and compared against the measured ones.
  *
+ * Every resize gesture is verified against the grip inventory the canvas renders
+ * (`[data-grip]` = `nw n ne e se s sw w`, plus `rotate`) and is measured on the four
+ * box edges, so "the dragged edge follows the pointer and the opposite edge stays
+ * fixed" is a number in `results.jsonl`, not an opinion in a comment.
+ *
  * Evidence lands in `artifacts/browser/interaction-verify/`:
  *   results.jsonl  — one row per gesture/state, appended as it is measured
  *   video/         — one recording per workflow
@@ -192,6 +197,7 @@ interface CanvasRead {
   snapStates: Record<string, boolean>;
   fields: any[];
   grips: any[];
+  gripNames: string[];
   viewport: any;
 }
 
@@ -226,8 +232,13 @@ async function readCanvas(page: Page, root = ''): Promise<CanvasRead> {
         rect: { left: r.left, top: r.top, width: r.width, height: r.height },
         printableOrigin: pr ? { left: pr.left, top: pr.top, width: pr.width, height: pr.height } : null,
         visible: r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight,
-        resizeGrips: el.querySelectorAll('[data-grip="resize"]').length,
+        // Counted by name: the eight resize grips are `nw n ne e se s sw w`. A grip
+        // that is renamed or missing has to show up as a count, not hide behind a class.
+        resizeGrips: Array.from(el.querySelectorAll('[data-grip]'))
+          .filter((node) => ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].includes(node.getAttribute('data-grip') ?? '')).length,
         rotateGrips: el.querySelectorAll('[data-grip="rotate"]').length,
+        gripNames: Array.from(el.querySelectorAll('[data-grip]')).map((node) => node.getAttribute('data-grip')),
+        legacyResizeHandles: el.querySelectorAll('.pp-resize-handle').length,
       };
     });
     const grips = Array.from(scope?.querySelectorAll('[data-grip]') ?? []).map((node) => {
@@ -272,6 +283,7 @@ async function readCanvas(page: Page, root = ''): Promise<CanvasRead> {
       snapStates,
       fields,
       grips,
+      gripNames: Array.from(scope?.querySelectorAll('[data-grip]') ?? []).map((node) => node.getAttribute('data-grip')),
       viewport: vr ? { left: vr.left, top: vr.top, width: vr.width, height: vr.height } : null,
       // The viewport paints a pan cursor while the Space latch is held.
       panReady: Boolean(document.querySelector('.pp-canvas-viewport.is-pan-ready')),
@@ -831,10 +843,11 @@ test('W2 field interior next to every grip edge moves, never resizes', async ({ 
       mode: canvas.mode,
       zoom: zoomInfo(canvas),
       grips: canvas.grips,
-      resizeHandleCount: canvas.grips.filter((g) => g.kind === 'resize').length,
+      resizeHandleCount: resizeGripCount(canvas),
       rotateHandleCount: canvas.grips.filter((g) => g.kind === 'rotate').length,
-      gripKinds: Array.from(new Set(canvas.grips.map((g) => g.kind))),
-      pass: true,
+      gripKinds: canvas.gripNames,
+      legacyResizeHandleCount: canvas.fields.find((f) => f.id === 'f-header')?.legacyResizeHandles ?? null,
+      pass: resizeGripCount(canvas) === 8 && canvas.grips.filter((g) => g.kind === 'rotate').length === 1,
       note: `${canvas.grips.length} grip(s): ${canvas.grips.map((g) => `${g.kind} ${round(g.width, 1)}x${round(g.height, 1)} screen px`).join(', ')} — 12 CSS px handles with a 6 px air gap, magnified by the ${round(canvas.zoom * 100, 0)}% zoom`,
     });
     expect(inventory.pass).toBe(true);
@@ -914,6 +927,41 @@ test('W2 field interior next to every grip edge moves, never resizes', async ({ 
 // rotate with the rotation handle, then drag the rotated field.
 // ===========================================================================
 
+/** The eight resize grips, clockwise from the top-left corner, as `data-grip`. */
+const RESIZE_GRIP_NAMES: string[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+
+/** Which edges of the field's own box each grip drags (-1 leading, 0 none, +1 trailing). */
+const RESIZE_GRIP_AXES: Record<string, { xMm: -1 | 0 | 1; yMm: -1 | 0 | 1 }> = {
+  nw: { xMm: -1, yMm: -1 },
+  n: { xMm: 0, yMm: -1 },
+  ne: { xMm: 1, yMm: -1 },
+  e: { xMm: 1, yMm: 0 },
+  se: { xMm: 1, yMm: 1 },
+  s: { xMm: 0, yMm: 1 },
+  sw: { xMm: -1, yMm: 1 },
+  w: { xMm: -1, yMm: 0 },
+};
+
+/** How many of the eight named resize grips a canvas reading found. */
+function resizeGripCount(canvas: CanvasRead): number {
+  return canvas.grips.filter((grip) => RESIZE_GRIP_NAMES.includes(grip.kind)).length;
+}
+
+/** The four edges of a measured field box, in millimetres. */
+function edgesOf(measured: any): any {
+  return {
+    leftMm: measured.xMm,
+    rightMm: round(measured.xMm + measured.widthMm),
+    topMm: measured.yMm,
+    bottomMm: round(measured.yMm + measured.heightMm),
+    widthMm: measured.widthMm,
+    heightMm: measured.heightMm,
+  };
+}
+
+/** Printer dots for a millimetre distance, computed here from dpi / 25.4. */
+const toDots = (mm: number): number => round((mm * DPI) / MM_PER_INCH, 1);
+
 function rotationDegrees(transform: string | null | undefined): number | null {
   if (!transform || transform === 'none') return 0;
   const m = /matrix\(([^)]+)\)/.exec(transform);
@@ -924,7 +972,7 @@ function rotationDegrees(transform: string | null | undefined): number | null {
 }
 
 test('W3 resize grips, rotation grip, then drag the turned field', async ({ page }) => {
-  test.setTimeout(300_000);
+  test.setTimeout(600_000);
   const video = page.video();
   const workflow = 'W3 resize and rotate';
   try {
@@ -933,90 +981,291 @@ test('W3 resize grips, rotation grip, then drag the turned field', async ({ page
     const canvas = await readCanvas(page);
     const field = fieldOf(canvas, 'f-barcode');
 
-    const handleClasses = await page.evaluate(() => {
-      const classes = new Set<string>();
-      for (const el of Array.from(document.querySelectorAll('.pp-canvas-field [class*="handle"], .pp-canvas-field [data-handle]'))) {
-        classes.add(`${el.tagName}.${el.className}${el.getAttribute('data-grip') ? `[data-grip=${el.getAttribute('data-grip')}]` : ''}`);
-      }
-      return Array.from(classes);
-    });
-    const resizeCount = canvas.grips.filter((g) => g.kind === 'resize').length;
-    const inventory = record({
-      workflow,
-      step: 'inventory the resize/rotation handles the studio renders for one selected field',
-      type: 'inventory',
-      mode: canvas.mode,
-      zoom: zoomInfo(canvas),
-      grips: canvas.grips,
-      resizeHandleCount: resizeCount,
-      rotateHandleCount: canvas.grips.filter((g) => g.kind === 'rotate').length,
-      handleClasses,
-      pass: resizeCount === 8,
-      note: resizeCount === 8
-        ? 'eight resize handles present'
-        : `PRODUCT GAP: ${resizeCount} resize handle rendered, not the eight a bounding-box resizer needs; handle elements ${JSON.stringify(handleClasses)}`,
-    });
-
-    // --- the one resize grip that does exist: vertical drag scales, horizontal
-    // drag promotes to a move (text has no box width to resize) ---
-    const resize = canvas.grips.find((g) => g.kind === 'resize');
-    if (resize) {
-      const gripPoint = { x: resize.left + resize.width / 2, y: resize.top + resize.height / 2 };
-      const before = fieldOf(await readCanvas(page), 'f-barcode');
-      await mouseDrag(page, gripPoint.x, gripPoint.y, 0, 30);
-      const after = fieldOf(await readCanvas(page), 'f-barcode');
-      const grect = (await elementAt(page, gripPoint.x, gripPoint.y)).top;
-      record({
-        workflow,
-        step: 'drag the resize grip straight down (vertical-first = a resize)',
-        kind: 'resize',
-        mode: canvas.mode,
-        zoom: zoomInfo(canvas),
-        field: 'f-barcode',
-        pointer: { x: round(gripPoint.x, 1), y: round(gripPoint.y, 1), element: grect },
-        before: metrics(before, canvas),
-        after: metrics(after, await readCanvas(page)),
-        pass: Math.abs(after.rect.height - before.rect.height) > 1,
-        note: `size ${round(before.rect.width, 1)}x${round(before.rect.height, 1)} -> ${round(after.rect.width, 1)}x${round(after.rect.height, 1)} px (anchor x,y unchanged: ${round(after.rect.left - before.rect.left, 1)}, ${round(after.rect.top - before.rect.top, 1)} px)`,
-        rule: 'a symbol field resizes on both axes from its grip',
-      });
-      await page.getByRole('button', { name: 'Undo (Ctrl/Cmd+Z)' }).first().click().catch(() => undefined);
-      await page.waitForTimeout(180);
-
-      // A text field without an explicit box width has no width to resize, so a
-      // horizontal-first grip drag must become a move (a symbol resizes instead).
-      await selectField(page, 'f-header');
-      const textCanvas = await readCanvas(page);
-      const textGrip = textCanvas.grips.find((g) => g.kind === 'resize');
-      if (textGrip) {
-        const textGripPoint = { x: textGrip.left + textGrip.width / 2, y: textGrip.top + textGrip.height / 2 };
-        const beforeH = fieldOf(await readCanvas(page), 'f-header');
-        const textElement = (await elementAt(page, textGripPoint.x, textGripPoint.y)).top;
-        await mouseDrag(page, textGripPoint.x, textGripPoint.y, 40, 8);
-        const afterH = fieldOf(await readCanvas(page), 'f-header');
-        record({
-          workflow,
-          step: 'drag a text field\'s resize grip horizontally (no box width, so the drag must move it)',
-          kind: 'grip-promotes-to-move',
-          mode: textCanvas.mode,
-          zoom: zoomInfo(textCanvas),
-          field: 'f-header',
-          pointer: { x: round(textGripPoint.x, 1), y: round(textGripPoint.y, 1), element: textElement },
-          before: metrics(beforeH, textCanvas),
-          after: metrics(afterH, await readCanvas(page)),
-          pass: Math.abs(afterH.rect.left - beforeH.rect.left) > 1 && Math.abs(afterH.rect.width - beforeH.rect.width) < 1,
-          note: `moved ${round(afterH.rect.left - beforeH.rect.left, 1)} px, width ${round(beforeH.rect.width, 1)} -> ${round(afterH.rect.width, 1)} px`,
-          rule: 'a horizontal-first grip drag moves the field; it must not silently do nothing',
-        });
-      } else {
-        FAILURES.push(`${workflow} :: no resize grip on the text field`);
-      }
-      await page.getByRole('button', { name: 'Undo (Ctrl/Cmd+Z)' }).first().click().catch(() => undefined);
-      await page.waitForTimeout(180);
-    } else {
-      FAILURES.push(`${workflow} :: no resize grip at all`);
+    // --- the eight resize grips on the symbol field -----------------------
+    //
+    // A barcode stores an independent width and height, so every one of the eight
+    // grips has two real axes it can edit. Each gesture has to write exactly one
+    // patch: the edge the grip drags follows the pointer, the edge opposite it does
+    // not move at all, and ONE undo puts every field back exactly where it was (a
+    // gesture that wrote two history entries could only half-revert). Snapping is
+    // switched off first, so the assertion is pointer arithmetic and not a snap
+    // threshold.
+    for (const label of ['Smart guides', 'Sheet edges', 'Printable edges', 'Other fields', 'Grid', 'Quarter turns']) {
+      await setToggle(page, workflow, label, false);
     }
 
+    /** Every field's anchor and size in millimetres, keyed by field id. */
+    const fieldStateKey = (canvas: CanvasRead): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const f of canvas.fields) {
+        const m = metrics(f, canvas);
+        out[f.id] = `${m.xMm}/${m.yMm}/${m.widthMm}/${m.heightMm}`;
+      }
+      return out;
+    };
+
+    interface GripRun {
+      id: string;
+      name: string;
+      fieldType: 'barcode' | 'text';
+      dxPx: number;
+      dyPx: number;
+      expect: 'resize' | 'move';
+      toleranceMm?: number;
+    }
+
+    /**
+     * One real pointer drag on one named grip, measured and then undone.
+     *
+     * `data-grip` is read from the element under the pointer before the press, the
+     * four box edges are measured before and after, and the canvas is re-read after
+     * a single Undo press — that is where "one gesture = one patch" is proven.
+     */
+    const runGrip = async (run: GripRun): Promise<void> => {
+      // The pane's pan range cannot always put a corner field at its centre, so the
+      // minimal correction is used: bring the field wholly inside the pane, select it,
+      // and insist the selection really landed before a grip is looked for.
+      await ensureFieldVisible(page, run.id);
+      await selectField(page, run.id);
+      let before = await readCanvas(page);
+      if (fieldOf(before, run.id)?.pressed !== 'true') {
+        await ensureFieldVisible(page, run.id);
+        await selectField(page, run.id);
+        before = await readCanvas(page);
+      }
+      const grip = before.grips.find((g) => g.kind === run.name) ?? null;
+      const m0 = metrics(fieldOf(before, run.id), before);
+      if (!grip || !m0) {
+        record({
+          workflow,
+          step: `${run.name} grip on the ${run.fieldType} field`,
+          pass: false,
+          mode: before.mode,
+          zoom: zoomInfo(before),
+          note: `no [data-grip="${run.name}"] inside the field: aria-pressed=${fieldOf(before, run.id)?.pressed ?? 'missing'}, rect ${JSON.stringify(fieldOf(before, run.id)?.rect ?? null)}, canvas grips ${JSON.stringify(before.gripNames)}`,
+        });
+        return;
+      }
+      const point = { x: grip.left + grip.width / 2, y: grip.top + grip.height / 2 };
+      const pointer = await elementAt(page, point.x, point.y);
+      const onGrip = pointer.top?.grip === run.name;
+      // What this grip can actually edit. Text without a stored box width has no
+      // horizontal dimension, so its x axis is inert: the model hands `e`/`w` and the
+      // horizontal half of a corner to the move surface instead of doing nothing.
+      const declared = RESIZE_GRIP_AXES[run.name] ?? { xMm: 0 as -1 | 0 | 1, yMm: 0 as -1 | 0 | 1 };
+      const axes: { xMm: -1 | 0 | 1; yMm: -1 | 0 | 1 } = run.expect === 'move'
+        ? { xMm: 0, yMm: 0 }
+        : run.fieldType === 'text' ? { xMm: 0, yMm: declared.yMm } : declared;
+      const expected = {
+        dxMm: round(run.dxPx / before.effectiveScale),
+        dyMm: round(run.dyPx / before.effectiveScale),
+      };
+      await mouseDrag(page, point.x, point.y, run.dxPx, run.dyPx);
+      const after = await readCanvas(page);
+      const m1 = metrics(fieldOf(after, run.id), after);
+      if (!m1) {
+        record({
+          workflow,
+          step: `${run.name} grip on the ${run.fieldType} field`,
+          pass: false,
+          mode: after.mode,
+          zoom: zoomInfo(after),
+          note: 'the field disappeared from the canvas after the grip drag',
+        });
+        return;
+      }
+      const e0 = edgesOf(m0);
+      const e1 = edgesOf(m1);
+      const dragged: string[] = [];
+      const fixed: string[] = [];
+      if (axes.xMm === -1) { dragged.push('left'); fixed.push('right'); }
+      if (axes.xMm === 1) { dragged.push('right'); fixed.push('left'); }
+      if (axes.yMm === -1) { dragged.push('top'); fixed.push('bottom'); }
+      if (axes.yMm === 1) { dragged.push('bottom'); fixed.push('top'); }
+      // A left-aligned text field keeps its left edge: its width is the ink's own.
+      if (run.fieldType === 'text') fixed.push('left');
+      const draggedDelta = {
+        dxMm: axes.xMm === 0 ? 0 : round(axes.xMm === -1 ? e1.leftMm - e0.leftMm : e1.rightMm - e0.rightMm),
+        dyMm: axes.yMm === 0 ? 0 : round(axes.yMm === -1 ? e1.topMm - e0.topMm : e1.bottomMm - e0.bottomMm),
+      };
+      const moveDelta = { dxMm: round(m1.xMm - m0.xMm), dyMm: round(m1.yMm - m0.yMm) };
+      const dragError = Math.max(
+        axes.xMm === 0 ? 0 : Math.abs(draggedDelta.dxMm - expected.dxMm),
+        axes.yMm === 0 ? 0 : Math.abs(draggedDelta.dyMm - expected.dyMm),
+      );
+      const fixedDelta = fixed.reduce(
+        (worst, edge) => Math.max(worst, Math.abs(round(e1[`${edge}Mm`] - e0[`${edge}Mm`]))),
+        0,
+      );
+      const moveError = Math.max(Math.abs(moveDelta.dxMm - expected.dxMm), Math.abs(moveDelta.dyMm - expected.dyMm));
+      const sizeDelta = Math.max(Math.abs(e1.widthMm - e0.widthMm), Math.abs(e1.heightMm - e0.heightMm));
+      const tolerance = run.toleranceMm ?? 0.15;
+      const undoDisabledAfter = after.undoDisabled;
+      await page.getByRole('button', { name: 'Undo (Ctrl/Cmd+Z)' }).first().click().catch(() => undefined);
+      await page.waitForTimeout(240);
+      const undone = await readCanvas(page);
+      const mU = metrics(fieldOf(undone, run.id), undone);
+      const restored = Boolean(mU)
+        && Math.abs(mU.xMm - m0.xMm) <= 0.02 && Math.abs(mU.yMm - m0.yMm) <= 0.02
+        && Math.abs(mU.widthMm - m0.widthMm) <= 0.02 && Math.abs(mU.heightMm - m0.heightMm) <= 0.02;
+      const beforeKey = fieldStateKey(before);
+      const undoneKey = fieldStateKey(undone);
+      const othersUnchanged = Object.keys(undoneKey).every((id) => undoneKey[id] === beforeKey[id]);
+      // A resize may not touch the axis its grip does not drag; text is exempt on the
+      // width axis, because the ink widens when the font grows, and is checked on its
+      // anchor instead.
+      const untouchedDelta = run.expect === 'resize' && run.fieldType === 'text'
+        ? Math.abs(m1.xMm - m0.xMm)
+        : run.expect === 'resize'
+          ? Math.max(axes.xMm === 0 ? Math.abs(e1.widthMm - e0.widthMm) : 0, axes.yMm === 0 ? Math.abs(e1.heightMm - e0.heightMm) : 0)
+          : 0;
+      const pass = onGrip
+        && undoDisabledAfter === false
+        && restored
+        && othersUnchanged
+        && (run.expect === 'resize'
+          ? dragError <= tolerance && fixedDelta <= 0.08 && untouchedDelta <= 0.08
+          : moveError <= tolerance && sizeDelta <= 0.08);
+      record({
+        workflow,
+        step: `${run.name} grip on the ${run.fieldType} field: drag ${run.dxPx},${run.dyPx} px`,
+        kind: run.expect === 'resize' ? 'resize-grip' : 'grip-promotes-to-move',
+        mode: before.mode,
+        zoom: zoomInfo(before),
+        field: run.id,
+        fieldType: run.fieldType,
+        grip: {
+          name: run.name,
+          declaredAxes: declared,
+          effectiveAxes: axes,
+          draggedEdges: dragged,
+          oppositeEdgesFixed: fixed,
+          box: {
+            left: round(grip.left, 1), top: round(grip.top, 1),
+            width: round(grip.width, 1), height: round(grip.height, 1),
+          },
+          fieldGrips: before.gripNames,
+        },
+        pointer: { x: round(point.x, 1), y: round(point.y, 1), element: pointer.top, onGrip },
+        before: m0,
+        after: m1,
+        edges: { before: e0, after: e1 },
+        draggedDeltaMm: draggedDelta,
+        draggedDeltaDots: { dx: toDots(draggedDelta.dxMm), dy: toDots(draggedDelta.dyMm) },
+        moveDeltaMm: moveDelta,
+        expectedMm: expected,
+        dragErrorMm: round(dragError),
+        oppositeEdgeDeltaMm: round(fixedDelta),
+        untouchedAxisDeltaMm: round(untouchedDelta),
+        sizeDeltaMm: round(sizeDelta),
+        toleranceMm: tolerance,
+        history: { undoDisabledAfter, restoredToBefore: restored, otherFieldsUnchanged: othersUnchanged },
+        pass,
+        rule: run.expect === 'resize'
+          ? 'the dragged edge moves by the pointer delta, the opposite edge stays fixed, and the whole gesture is one patch'
+          : 'a grip whose axis the field cannot resize moves the field, it never does nothing',
+        note: run.expect === 'resize'
+          ? `${run.name}: ${dragged.join('+') || 'no'} edge moved ${draggedDelta.dxMm},${draggedDelta.dyMm} mm (${toDots(draggedDelta.dxMm)},${toDots(draggedDelta.dyMm)} dots) against a ${expected.dxMm},${expected.dyMm} mm pointer delta; ${fixed.join('+')} stayed put (${round(fixedDelta, 3)} mm); box ${round(m1.widthMm, 2)} x ${round(m1.heightMm, 2)} mm; one undo restored every field (${restored})`
+          : `${run.name}: the field moved ${moveDelta.dxMm},${moveDelta.dyMm} mm (pointer ${expected.dxMm},${expected.dyMm} mm) and its box stayed ${round(m1.widthMm, 2)} x ${round(m1.heightMm, 2)} mm; one undo restored it (${restored})`,
+      });
+    };
+
+    // The eight-name inventory, asserted before a grip is touched.
+    await selectField(page, 'f-barcode');
+    const gripCanvas = await readCanvas(page);
+    const gripDom = await page.evaluate(() => {
+      const field = document.querySelector('.pp-canvas-field[aria-pressed="true"]');
+      const grips = Array.from(field?.querySelectorAll('[data-grip]') ?? []).map((node) => ({
+        grip: node.getAttribute('data-grip'),
+        className: String((node as HTMLElement).className ?? ''),
+        widthPx: Math.round((node as HTMLElement).getBoundingClientRect().width * 10) / 10,
+        heightPx: Math.round((node as HTMLElement).getBoundingClientRect().height * 10) / 10,
+      }));
+      return {
+        names: grips.map((grip) => grip.grip),
+        classes: grips.map((grip) => grip.className),
+        sizesPx: grips.map((grip) => `${grip.widthPx}x${grip.heightPx}`),
+        resizeGripElements: field?.querySelectorAll('.pp-resize-grip').length ?? 0,
+        legacyResizeHandleElements: field?.querySelectorAll('.pp-resize-handle').length ?? 0,
+        rotateHandleElements: field?.querySelectorAll('.pp-rotate-handle').length ?? 0,
+      };
+    });
+    const expectedGripNames = [...RESIZE_GRIP_NAMES, 'rotate'];
+    record({
+      workflow,
+      step: 'inventory the pointer grips on one selected field: eight resize names plus rotate',
+      type: 'inventory',
+      mode: gripCanvas.mode,
+      zoom: zoomInfo(gripCanvas),
+      grips: gripCanvas.grips,
+      gripNames: gripDom.names,
+      resizeHandleCount: gripDom.resizeGripElements,
+      legacyResizeHandleCount: gripDom.legacyResizeHandleElements,
+      rotateHandleCount: gripDom.rotateHandleElements,
+      handleClasses: gripDom.classes,
+      gripSizesPx: gripDom.sizesPx,
+      pass: JSON.stringify(gripDom.names) === JSON.stringify(expectedGripNames)
+        && gripDom.resizeGripElements === 8
+        && gripDom.legacyResizeHandleElements === 1
+        && gripDom.rotateHandleElements === 1,
+      note: `${gripDom.names.length} grips in DOM order ${JSON.stringify(gripDom.names)}: ${gripDom.resizeGripElements} .pp-resize-grip${gripDom.resizeGripElements === 1 ? '' : 's'} plus ${gripDom.rotateHandleElements} .pp-rotate-handle; the legacy .pp-resize-handle corner still matches exactly ${gripDom.legacyResizeHandleElements} element (${gripDom.classes.find((text) => text.includes('pp-resize-handle')) ?? 'none'}), each ${gripDom.sizesPx[0] ?? 'n/a'} screen px at ${round(gripCanvas.zoom * 100, 0)}% zoom`,
+      rule: 'one selected field carries the eight named resize grips and the rotate grip; the legacy corner class stays unique',
+    });
+
+    // --- all eight grips, on the barcode -----------------------------------
+    const barcodeRuns: GripRun[] = [
+      { id: 'f-barcode', name: 'nw', fieldType: 'barcode', dxPx: -20, dyPx: -16, expect: 'resize' },
+      { id: 'f-barcode', name: 'n', fieldType: 'barcode', dxPx: 12, dyPx: -16, expect: 'resize' },
+      { id: 'f-barcode', name: 'ne', fieldType: 'barcode', dxPx: 20, dyPx: -16, expect: 'resize' },
+      { id: 'f-barcode', name: 'e', fieldType: 'barcode', dxPx: 20, dyPx: 12, expect: 'resize' },
+      { id: 'f-barcode', name: 'se', fieldType: 'barcode', dxPx: 20, dyPx: 16, expect: 'resize' },
+      { id: 'f-barcode', name: 's', fieldType: 'barcode', dxPx: -12, dyPx: 16, expect: 'resize' },
+      { id: 'f-barcode', name: 'sw', fieldType: 'barcode', dxPx: -20, dyPx: 16, expect: 'resize' },
+      { id: 'f-barcode', name: 'w', fieldType: 'barcode', dxPx: -20, dyPx: -12, expect: 'resize' },
+    ];
+    for (const run of barcodeRuns) await runGrip(run);
+
+    // --- the eight grips, on the text field --------------------------------
+    //
+    // Text stores no box width: `n`/`s` and the vertical half of a corner resize the
+    // font, while `e`/`w` and horizontal-first corners hand the gesture to the move
+    // surface. Every grip is exercised so none can silently do nothing.
+    const textRuns: GripRun[] = [
+      { id: 'f-header', name: 'n', fieldType: 'text', dxPx: 10, dyPx: -30, expect: 'resize', toleranceMm: 0.35 },
+      { id: 'f-header', name: 's', fieldType: 'text', dxPx: -10, dyPx: 30, expect: 'resize', toleranceMm: 0.35 },
+      { id: 'f-header', name: 'nw', fieldType: 'text', dxPx: -6, dyPx: -30, expect: 'resize', toleranceMm: 0.35 },
+      { id: 'f-header', name: 'ne', fieldType: 'text', dxPx: 6, dyPx: -30, expect: 'resize', toleranceMm: 0.35 },
+      { id: 'f-header', name: 'sw', fieldType: 'text', dxPx: -6, dyPx: 30, expect: 'resize', toleranceMm: 0.35 },
+      { id: 'f-header', name: 'se', fieldType: 'text', dxPx: 6, dyPx: 30, expect: 'resize', toleranceMm: 0.35 },
+      { id: 'f-header', name: 'e', fieldType: 'text', dxPx: 40, dyPx: 8, expect: 'move' },
+      { id: 'f-header', name: 'w', fieldType: 'text', dxPx: -40, dyPx: -8, expect: 'move' },
+    ];
+    // The header starts at 4,4 mm, where a 40 px move to the left is clamped at the
+    // printable edge — correct app behaviour, but it would hide the gesture. Put it
+    // in the middle of the paper with the real preset first, then exercise the grips.
+    await selectField(page, 'f-header');
+    const centrePreset = buttonByLabel(page, 'Center');
+    if ((await centrePreset.count()) === 0) {
+      record({ workflow, step: 'place the header at the paper centre', pass: false, note: 'position preset "Center" not found' });
+    } else {
+      await clickLocator(page, centrePreset);
+      await page.waitForTimeout(220);
+      const centred = await readCanvas(page);
+      const centredField = metrics(fieldOf(centred, 'f-header'), centred);
+      record({
+        workflow,
+        step: 'place the header at the paper centre with the "Center" preset so a 40 px grip move has room',
+        type: 'preset',
+        mode: centred.mode,
+        zoom: zoomInfo(centred),
+        after: centredField,
+        pass: Boolean(centredField),
+        note: `the header now sits at ${centredField?.xMm},${centredField?.yMm} mm; every text grip drag below starts from here`,
+      });
+    }
+    await ensureFieldVisible(page, 'f-header');
+    await recordState(page, workflow, 'state before the eight text-field grip runs');
+    for (const run of textRuns) await runGrip(run);
     // --- rotation ---
     await selectField(page, 'f-header');
     const rotCanvas = await readCanvas(page);
@@ -1063,8 +1312,73 @@ test('W3 resize grips, rotation grip, then drag the turned field', async ({ page
         dxPx: 45,
         dyPx: 30,
         expect: 'move',
-        tolMm: 2.5,
-        note: 'the anchor moves by pointer delta / effective scale even though the box is turned; with snapping on, the turned box\'s own footprint is captured by the barcode\'s edges, which is why the measured delta is up to the 2 mm threshold short',
+        tolMm: 0.15,
+        note: 'snapping is off for this workflow, so the turned box must follow the pointer exactly: the anchor moves by pointer delta / effective scale even though the bounding box is turned',
+      });
+    }
+
+    // --- one kept resize at the persistence boundary ----------------------
+    //
+    // The eight gestures above were undone one by one; this one is kept and saved,
+    // so the PUT body proves the patch that lands in the document carries the
+    // millimetres and printer dots the canvas measured.
+    await ensureFieldVisible(page, 'f-barcode');
+    await selectField(page, 'f-barcode');
+    const keptBefore = await readCanvas(page);
+    const keptGrip = keptBefore.grips.find((g) => g.kind === 'se') ?? null;
+    const keptM0 = metrics(fieldOf(keptBefore, 'f-barcode'), keptBefore);
+    if (!keptGrip || !keptM0) {
+      record({ workflow, step: 'keep one se resize, save it, and compare the PUT body', pass: false, note: 'no se grip on the barcode' });
+    } else {
+      await mouseDrag(page, keptGrip.left + keptGrip.width / 2, keptGrip.top + keptGrip.height / 2, 20, 16);
+      const keptAfter = await readCanvas(page);
+      const keptM1 = metrics(fieldOf(keptAfter, 'f-barcode'), keptAfter);
+      const savesBefore = store.saves.length;
+      const putPromise = page.waitForResponse((response) =>
+        response.request().method() === 'PUT' && /\/api\/v1\/paper-profiles\/[^/]+$/.test(new URL(response.url()).pathname),
+      { timeout: 20_000 }).catch(() => null);
+      const saveChip = page.locator('[data-save-status]').first();
+      if ((await saveChip.count()) > 0) await clickLocator(page, saveChip);
+      else await page.getByRole('button', { name: 'Save', exact: true }).first().click().catch(() => undefined);
+      const put = await putPromise;
+      await page.waitForTimeout(600);
+      const savedRequests = store.saves.length - savesBefore;
+      const storedBody = savedRequests === 1 ? store.saves.at(-1) : null;
+      const storedField = storedBody?.fields?.find((f: any) => f.id === 'f-barcode') ?? null;
+      const storedSizes = storedField ? {
+        widthMm: round(storedField.barcodeWidthMm),
+        heightMm: round(storedField.barcodeHeightMm),
+        xMm: round(storedField.xMm),
+        yMm: round(storedField.yMm),
+      } : null;
+      const sizeDelta = storedSizes
+        ? Math.max(Math.abs(storedSizes.widthMm - keptM1.widthMm), Math.abs(storedSizes.heightMm - keptM1.heightMm))
+        : Infinity;
+      const anchorDelta = storedSizes
+        ? Math.hypot(storedSizes.xMm - keptM1.xMm, storedSizes.yMm - keptM1.yMm)
+        : Infinity;
+      const e0 = edgesOf(keptM0);
+      const e1 = edgesOf(keptM1);
+      record({
+        workflow,
+        step: 'keep one se resize, save it, and compare the PUT body with the measured box',
+        kind: 'resize-persistence',
+        mode: keptAfter.mode,
+        zoom: zoomInfo(keptAfter),
+        field: 'f-barcode',
+        fieldType: 'barcode',
+        grip: { name: 'se', axes: RESIZE_GRIP_AXES.se, draggedEdges: ['right', 'bottom'], oppositeEdgesFixed: ['left', 'top'] },
+        before: keptM0,
+        after: keptM1,
+        measuredDeltaMm: { widthMm: round(e1.widthMm - e0.widthMm), heightMm: round(e1.heightMm - e0.heightMm) },
+        measuredDeltaDots: { width: toDots(e1.widthMm - e0.widthMm), height: toDots(e1.heightMm - e0.heightMm) },
+        fixedEdgesMm: { leftMm: round(e1.leftMm - e0.leftMm), topMm: round(e1.topMm - e0.topMm) },
+        stored: storedSizes,
+        savedRequests,
+        pass: Boolean(put) && savedRequests === 1 && sizeDelta <= 0.12 && anchorDelta <= 0.05
+          && Math.abs(e1.leftMm - e0.leftMm) <= 0.08 && Math.abs(e1.topMm - e0.topMm) <= 0.08,
+        note: `se drag 20,16 px made the box ${round(e1.widthMm, 2)} x ${round(e1.heightMm, 2)} mm (${round(e1.widthMm - e0.widthMm, 2)} x ${round(e1.heightMm - e0.heightMm, 2)} mm = ${toDots(e1.widthMm - e0.widthMm)} x ${toDots(e1.heightMm - e0.heightMm)} dots); left/top edges moved ${round(e1.leftMm - e0.leftMm, 3)} / ${round(e1.topMm - e0.topMm, 3)} mm; ${savedRequests} PUT(s), HTTP ${put?.status() ?? 'none'}; stored ${storedSizes?.widthMm ?? 'n/a'} x ${storedSizes?.heightMm ?? 'n/a'} mm at ${storedSizes?.xMm ?? 'n/a'},${storedSizes?.yMm ?? 'n/a'} mm (size delta ${round(sizeDelta, 3)} mm)`,
+        rule: 'a kept resize gesture is one patch, and the persisted patch equals the millimetres and dots the canvas measured',
       });
     }
   } finally {
@@ -1665,7 +1979,7 @@ test('W7 undo redo every gesture, save reload and compare stored mm and dots', a
     // --- a resize ---
     await selectField(page, 'f-barcode');
     const sizeBefore = (await readCanvas(page)).fields.find((f) => f.id === 'f-barcode');
-    const resizeGrip = (await readCanvas(page)).grips.find((g) => g.kind === 'resize');
+    const resizeGrip = (await readCanvas(page)).grips.find((g) => g.kind === 's');
     if (resizeGrip) {
       await mouseDrag(page, resizeGrip.left + resizeGrip.width / 2, resizeGrip.top + resizeGrip.height / 2, 0, 30);
       const sizeAfter = (await readCanvas(page)).fields.find((f) => f.id === 'f-barcode');
