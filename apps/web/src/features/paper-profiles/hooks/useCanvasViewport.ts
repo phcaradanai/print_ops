@@ -785,14 +785,23 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     return true;
   }, [commitView, viewportRect]);
 
-  // Centre the paper when the viewport first has a size, and when the paper
-  // profile itself changes size — but never yank a view the operator has
-  // zoomed into. Layout effect: the first paint must already be centred.
+  // Centre the paper when the viewport first has a size, and whenever a fit input
+  // under the automatic fit changes (paper size, fit scale, ruler offset) — but
+  // never yank a view the operator has moved. Layout effect: the first paint must
+  // already be centred.
+  //
+  // The guard is `autoFitRef`, not `zoom === 1`. The old zoom check used "is the
+  // multiplier still the canonical one?" as a proxy for "has the operator touched the
+  // view?", and the two answers differ: an operator at `Actual size` (zoom 1, their own
+  // pan) was re-centred under them, while a studio fit — which opens at 212 %, 165 %,
+  // whatever the pane allows — never re-centred at all when the paper size, the fit
+  // scale or the ruler offset changed, so it kept the fit computed for the old sheet.
+  // The automatic-fit flag is the question that was actually meant.
   useLayoutEffect(() => {
     if (!enabled) return;
     const signature = `${options.baseScale}:${options.widthMm}:${options.heightMm}:${options.sheetOffsetPx ?? 0}`;
     if (signatureRef.current === signature && centeredRef.current) return;
-    if (zoomRef.current !== 1) {
+    if (!autoFitRef.current) {
       signatureRef.current = signature;
       return;
     }
@@ -822,6 +831,11 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
         last = next;
         return;
       }
+      // Half the width change, and that is the whole story: a pan is a translate from
+      // the viewport's own origin, so the document point under the *viewport's centre*
+      // is anchored by `width / 2` alone — moving the pane's left edge (the layer rail
+      // closing) must not enter this sum, or an operator's pan jumps by the distance
+      // the edge moved. `__tests__/canvasCentring.test.tsx` pins that anchor.
       const dx = (next.width - last.width) / 2;
       const dy = (next.height - last.height) / 2;
       if (autoFitRef.current) {
@@ -840,17 +854,14 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
         commitView(zoomRef.current, { x: panRef.current.x + dx, y: panRef.current.y + dy });
       }
       // Keep the whole sheet visible: if the pane shrank below the current zoom,
-      // pull the viewport back to fit instead of cropping the paper.
+      // pull the viewport back to fit instead of cropping the paper. One fit path
+      // (`centerInViewport` = `fitCanvasView` + the auto-fit bookkeeping), so the
+      // pan is centred in the box the pane has *now* and a later grow follows it —
+      // the same code that opened the canvas, not a second, pan-only copy of it.
       const sheetWidth = widthRef.current * baseScaleRef.current * zoomRef.current;
       const sheetHeight = heightRef.current * baseScaleRef.current * zoomRef.current;
-      if (sheetWidth > next.width - 8 || sheetHeight > next.height - 8) {
-        const fitted = fitCanvasView(
-          { xMm: 0, yMm: 0, widthMm: widthRef.current, heightMm: heightRef.current },
-          { width: next.width, height: next.height },
-          baseScaleRef.current,
-          offsetRef.current,
-        );
-        commitView(fitted.zoom, fitted.pan);
+      if (sheetWidth > next.width - CANVAS_FIT_PADDING_PX || sheetHeight > next.height - CANVAS_FIT_PADDING_PX) {
+        centerInViewport();
       }
       last = next;
     });
