@@ -182,16 +182,17 @@ describe('viewport maths', () => {
       BASE_SCALE,
       0,
     );
-    // (800-32) / 200 = 3.84 beats (600-32) / 100 = 5.68.
-    expect(page.zoom).toBeCloseTo(3.84, 9);
-    expect(page.pan.x).toBeCloseTo(800 / 2 - 50 * BASE_SCALE * 3.84, 9);
-    expect(page.pan.y).toBeCloseTo(600 / 2 - 25 * BASE_SCALE * 3.84, 9);
+    // The fit gutter is `CANVAS_FIT_PADDING_PX` (8) per side: (800-16) / 200 = 3.92
+    // beats (600-16) / 100 = 5.84.
+    expect(page.zoom).toBeCloseTo(3.92, 9);
+    expect(page.pan.x).toBeCloseTo(800 / 2 - 50 * BASE_SCALE * 3.92, 9);
+    expect(page.pan.y).toBeCloseTo(600 / 2 - 25 * BASE_SCALE * 3.92, 9);
 
     const selection = fitCanvasView({ xMm: 10, yMm: 10, widthMm: 60, heightMm: 30 }, viewport, BASE_SCALE, 0);
-    // (800-32) / 120 = 6.4 beats (600-32) / 60 ≈ 9.47.
-    expect(selection.zoom).toBeCloseTo(6.4, 9);
-    expect(selection.pan.x).toBeCloseTo(800 / 2 - 40 * BASE_SCALE * 6.4, 9);
-    expect(selection.pan.y).toBeCloseTo(600 / 2 - 25 * BASE_SCALE * 6.4, 9);
+    // (800-16) / 120 = 6.533 beats (600-16) / 60 ≈ 9.73.
+    expect(selection.zoom).toBeCloseTo(6.533, 9);
+    expect(selection.pan.x).toBeCloseTo(800 / 2 - 40 * BASE_SCALE * 6.533, 9);
+    expect(selection.pan.y).toBeCloseTo(600 / 2 - 25 * BASE_SCALE * 6.533, 9);
   });
 
   it('clamps the multiplier to the supported 25%–800% range', () => {
@@ -283,15 +284,15 @@ describe('viewport navigation', () => {
 
     await act(async () => { out.current!.zoomToFit(); });
     await flush();
-    expect(out.current!.zoom).toBeCloseTo(3.84, 6);
-    expect(out.current!.pan.x).toBeCloseTo(400 - 50 * BASE_SCALE * 3.84, 6);
-    expect(out.current!.pan.y).toBeCloseTo(300 - 25 * BASE_SCALE * 3.84, 6);
+    expect(out.current!.zoom).toBeCloseTo(3.92, 6);
+    expect(out.current!.pan.x).toBeCloseTo(400 - 50 * BASE_SCALE * 3.92, 6);
+    expect(out.current!.pan.y).toBeCloseTo(300 - 25 * BASE_SCALE * 3.92, 6);
 
     await act(async () => { out.current!.zoomToSelection(); });
     await flush();
-    expect(out.current!.zoom).toBeCloseTo(6.4, 6);
-    expect(out.current!.pan.x).toBeCloseTo(400 - 40 * BASE_SCALE * 6.4, 6);
-    expect(out.current!.pan.y).toBeCloseTo(300 - 25 * BASE_SCALE * 6.4, 6);
+    expect(out.current!.zoom).toBeCloseTo(6.533, 6);
+    expect(out.current!.pan.x).toBeCloseTo(400 - 40 * BASE_SCALE * 6.533, 6);
+    expect(out.current!.pan.y).toBeCloseTo(300 - 25 * BASE_SCALE * 6.533, 6);
   });
 
   it('pans with a plain wheel (no ctrl/cmd), and zooms with ctrl', async () => {
@@ -359,10 +360,10 @@ describe('viewport navigation', () => {
     expect(out.current!.pan.y).toBeCloseTo(centered.y, 6);
 
     await pressKey({ key: '!', code: 'Digit1', shiftKey: true });
-    expect(out.current!.zoom).toBeCloseTo(3.84, 6);
+    expect(out.current!.zoom).toBeCloseTo(3.92, 6);
 
     await pressKey({ key: '@', code: 'Digit2', shiftKey: true });
-    expect(out.current!.zoom).toBeCloseTo(6.4, 6);
+    expect(out.current!.zoom).toBeCloseTo(6.533, 6);
   });
 
   it('publishes the zoom to the Studio status readout', async () => {

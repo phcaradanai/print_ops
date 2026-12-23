@@ -31,6 +31,7 @@ import { Badge, Inline, Panel, Stack, Text } from '../../../components/ui/index.
 import { type DynamicField, type PaperForm } from '../model/types.js';
 import { buildPrintPreview, type ResolvePaperGeometryOptions } from '../model/labelGeometry.js';
 import { outputPolicyLabel } from '../model/outputPolicy.js';
+import { CANVAS_FIT_PADDING_PX } from '../hooks/useCanvasViewport.js';
 import './printPreview.css';
 
 export interface PrintPreviewProps {
@@ -66,6 +67,11 @@ function mm(value: number): string {
  * Zoom that fits the sheet into its stage without changing anything physical.
  * Applied as CSS `zoom` on the paper element (it participates in layout, so the
  * sheet stays centred); the document, its dots and the iframe keep their real size.
+ *
+ * The gutter is the design canvas's own `CANVAS_FIT_PADDING_PX`, so both fits keep
+ * the same breathing room: a fixed 56 px used to hold the sheet at 23.6 % of the
+ * output pane. The old cap at 100 % stays — an output preview must never claim
+ * the paper is larger than life.
  */
 function useFitZoom(enabled: boolean, widthMm: number, heightMm: number) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -79,7 +85,9 @@ function useFitZoom(enabled: boolean, widthMm: number, heightMm: number) {
       const paperWidth = widthMm * (96 / 25.4);
       const paperHeight = heightMm * (96 / 25.4);
       if (!(box.width > 0) || !(box.height > 0) || !(paperWidth > 0) || !(paperHeight > 0)) return;
-      const next = Math.min(1, (box.width - 56) / paperWidth, (box.height - 56) / paperHeight);
+      const usableWidth = Math.max(1, box.width - CANVAS_FIT_PADDING_PX * 2);
+      const usableHeight = Math.max(1, box.height - CANVAS_FIT_PADDING_PX * 2);
+      const next = Math.min(1, usableWidth / paperWidth, usableHeight / paperHeight);
       setZoom((current) => {
         if (!(Number.isFinite(next) && next > 0)) return current === 1 ? current : 1;
         const rounded = Number(next.toFixed(4));

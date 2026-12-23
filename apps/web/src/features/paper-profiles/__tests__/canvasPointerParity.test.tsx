@@ -29,6 +29,7 @@ import { LocaleProvider, useLocale } from '../../../i18n/index.js';
 import { PreviewPanel } from '../components/PreviewPanel.js';
 import type { CanvasOptions } from '../components/CanvasToolbar.js';
 import { useCanvasInteraction, pointerGrabOffsetMm, pointerGrabbedPointMm } from '../hooks/useCanvasInteraction.js';
+import { CANVAS_FIT_PADDING_PX } from '../hooks/useCanvasViewport.js';
 import { usePaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import { usePaperProfilePopups } from '../hooks/usePaperProfilePopups.js';
 import { CSS_PX_PER_MM, getVisualPaperGeometry, mapPrintablePointToVisual } from '../model/geometry.js';
@@ -236,8 +237,8 @@ async function mountCanvas(): Promise<CanvasRig> {
   const baseScale = Math.min(560 / geometry.widthMm, 560 / geometry.heightMm, CSS_PX_PER_MM);
   const scale = () => baseScale * transform().zoom;
   const fitZoom = () => Math.min(8, Math.max(0.25, Math.min(
-    (VIEWPORT_RECT.width - 32) / (geometry.widthMm * baseScale),
-    (VIEWPORT_RECT.height - 32) / (geometry.heightMm * baseScale),
+    (VIEWPORT_RECT.width - CANVAS_FIT_PADDING_PX * 2) / (geometry.widthMm * baseScale),
+    (VIEWPORT_RECT.height - CANVAS_FIT_PADDING_PX * 2) / (geometry.heightMm * baseScale),
   )));
   const sheetBox = () => {
     const live = transform();

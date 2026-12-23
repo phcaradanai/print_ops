@@ -3,13 +3,14 @@ import { PageHeader } from './molecules/PageHeader/index.js';
 import { BackButton } from './molecules/BackButton/index.js';
 import {
   PageScaffold,
+  type PageContentPadding,
   type PageDensity,
   type PageWidth,
 } from './organisms/PageScaffold/index.js';
 
 export { PageFooter, type PageFooterProps } from './molecules/PageFooter/index.js';
 export { PageSection, type PageSectionProps } from './molecules/PageSection/index.js';
-export type { PageDensity, PageWidth } from './organisms/PageScaffold/index.js';
+export type { PageContentPadding, PageDensity, PageWidth } from './organisms/PageScaffold/index.js';
 
 export interface PageLayoutProps extends Omit<HTMLAttributes<HTMLElement>, 'title'> {
   title?: ReactNode;
@@ -20,6 +21,12 @@ export interface PageLayoutProps extends Omit<HTMLAttributes<HTMLElement>, 'titl
   footer?: ReactNode;
   width?: PageWidth;
   density?: PageDensity;
+  /**
+   * `none` drops the page's outer gutters and its width cap so a workspace that
+   * owns its own surface (the Paper Studio) can fill the shell's content region
+   * edge to edge. Every other route keeps the default page padding.
+   */
+  contentPadding?: PageContentPadding;
   /**
    * Detail pages pass the parent list route here (e.g. '/jobs'). The layout
    * renders a Back button that pops in-app history when available and falls
@@ -46,6 +53,7 @@ export function PageLayout({
   footer,
   width = 'wide',
   density = 'comfortable',
+  contentPadding = 'default',
   className = '',
   backTo,
   backLabel,
@@ -76,6 +84,7 @@ export function PageLayout({
       footer={footer}
       width={width}
       density={density}
+      contentPadding={contentPadding}
       className={className}
     >
       {children}

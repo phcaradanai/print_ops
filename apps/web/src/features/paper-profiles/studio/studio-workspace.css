@@ -1,53 +1,61 @@
 /*
  * Paper Studio workspace.
  *
- * One stylesheet owns the studio's chrome: the full-bleed shell, its single
- * toolbar, the two resizable panels, the canvas surface and the status line.
- * Everything inside the panels keeps its own component stylesheet; this file only
- * flattens the legacy card treatment those sections were originally built for.
+ * One stylesheet owns the studio's chrome: the editor surface inside the
+ * application shell, its single toolbar, the two resizable panels, the canvas
+ * surface and the status line. Everything inside the panels keeps its own
+ * component stylesheet; this file only flattens the legacy card treatment those
+ * sections were originally built for.
  *
- * The layout is a three-region grid — toolbar / body / status — with the body
- * split into rail · canvas · inspector. Only the rail, the inspector and the canvas
- * viewports scroll; the page itself never does while the studio is mounted.
+ * The studio is a normal flow container, not a fixed overlay: it fills the
+ * shell's content region (`.app-main`) edge to edge, and the navigation rail,
+ * the global top bar and the mobile header stay exactly where they are. The
+ * layout is a flex column — toolbar (44 px) / body (fills) / status (26 px) —
+ * with the body split into rail · canvas · inspector. Only the rail, the
+ * inspector and the canvas viewports scroll; the page itself never does while
+ * the studio is mounted.
  */
 
 .pp-studio {
   --pp-bar-height: 44px;
   --pp-status-height: 26px;
   --pp-panel-head: 34px;
+  /* Split View divider width: both panes take (100% - this) * --pp-split. */
+  --pp-divider-width: 9px;
   --pp-hairline: 1px solid var(--neutral-border);
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  display: grid;
-  grid-template-rows: var(--pp-bar-height) minmax(0, 1fr) var(--pp-status-height);
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
   overflow: hidden;
   background: var(--neutral-surface);
   color: var(--neutral-text);
 }
 
-/* Editing is a destination, not a page: the application navigation steps aside
-   and the studio's own Back control is the way out. */
-html[data-pp-studio='on'] .app-nav,
-html[data-pp-studio='on'] .app-topbar,
-html[data-pp-studio='on'] .app-breadcrumb,
-html[data-pp-studio='on'] .app-header,
-html[data-pp-studio='on'] .app-header__inner {
-  display: none !important;
-}
-
-html[data-pp-studio='on'] .app-main,
-html[data-pp-studio='on'] .app-content {
+/* The editor is the shell's content region. The shell's own page gutter is
+   removed for this page only, so the studio's box is the content box; the page
+   still never scrolls, because the studio owns every scrolling region inside
+   it. `scrollbar-gutter: stable` is dropped as well: the shell reserves a
+   scrollbar track that nothing here can use, and it would leave a 15 px dead
+   strip between the editor and the window edge. The chrome around the studio
+   (navigation rail, top bar, mobile header) is untouched. */
+html[data-pp-studio='on'] .app-main {
   min-height: 0 !important;
   padding: 0 !important;
   overflow: hidden !important;
+  scrollbar-gutter: auto !important;
 }
 
 /* ── Toolbar ─────────────────────────────────────────────────────────────── */
 
 .pp-studio__bar {
   display: flex;
+  height: var(--pp-bar-height);
   min-width: 0;
+  flex: 0 0 var(--pp-bar-height);
   align-items: center;
   gap: var(--spacing-sm);
   padding: 0 var(--spacing-sm);
@@ -216,8 +224,10 @@ html[data-pp-studio='on'] .app-content {
 .pp-studio__body {
   /* Flex, not a fixed three-column grid: hiding a panel then gives the canvas the
      whole width instead of leaving an empty track behind. */
+  position: relative;
   display: flex;
   min-height: 0;
+  flex: 1 1 auto;
   overflow: hidden;
 }
 
@@ -482,14 +492,17 @@ html[data-pp-studio='on'] .app-content {
   display: none;
 }
 
+/* Split View: each pane takes an exact share of the canvas *minus* the divider,
+   so at the default 50 % the two panes are the same width to the pixel — the
+   divider never makes one pane 9 px wider (or wider than the paper it fits). */
 .pp-studio[data-mode='split'] .pp-studio__pane--design {
-  flex: 0 0 var(--pp-split, 50%);
+  flex: 0 0 calc((100% - var(--pp-divider-width)) * var(--pp-split, 0.5));
 }
 
 .pp-studio__divider {
   display: flex;
-  width: 9px;
-  flex: 0 0 9px;
+  width: var(--pp-divider-width);
+  flex: 0 0 var(--pp-divider-width);
   align-items: center;
   justify-content: center;
   background: transparent;
@@ -637,11 +650,15 @@ html[data-pp-studio='on'] .app-content {
   overflow: hidden;
 }
 
-/* The viewport owns the whole stage, so it has a measurable box and can fit the
-   sheet. Centring is the viewport's job (pan), not the stage's. */
+/* The viewport owns the stage minus its own gutter, so it has a measurable box and
+   can fit the sheet. Centring is the viewport's job (pan), not the stage's. Keeping
+   the stage's `--spacing-sm` gutter here is what makes the sheet read as a physical
+   sheet on a surface: the pane's edge is 8 px (stage) + 8 px (canvas fit padding)
+   from the paper, and 8 px is the token the fit itself keeps. An `inset: 0` viewport
+   would have painted the paper's drop shadow onto the pane border. */
 .pp-studio .pp-canvas-viewport {
   position: absolute;
-  inset: 0;
+  inset: var(--spacing-sm);
   width: auto;
   min-height: 0;
 }
@@ -727,7 +744,9 @@ html[data-pp-studio='on'] .app-content {
 
 .pp-studio__status {
   display: flex;
+  height: var(--pp-status-height);
   min-width: 0;
+  flex: 0 0 var(--pp-status-height);
   align-items: center;
   gap: var(--spacing-md);
   padding: 0 var(--spacing-md);
@@ -752,6 +771,38 @@ html[data-pp-studio='on'] .app-content {
   text-overflow: ellipsis;
 }
 
+/* ── Status line inside the shell's content width ─────────────────────────── */
+
+/* The read-outs an operator actually reads — size, dots, DPI, zoom, selection —
+   keep their intrinsic width and never ellipsize. The print-scale sentence is the
+   least critical of the seven: below 1140 px the component states the policy's own
+   name and keeps the sentence in the tooltip (`useNarrowStatusLine`), which measured
+   away the clipping at 1024 — EN "Print scale: Actual size" was 155 px of text in a
+   149 px box and "Nothing selected" 121 in 116; TH "อัตราส่วนการพิมพ์: ขนาดจริง"
+   was 186 in 184. The policy span may still shrink and ellipsize as the last resort;
+   every other read-out is fixed-width, so it is the only one that can. */
+.pp-studio__status [data-status='selection'] {
+  flex: 0 0 auto;
+}
+
+.pp-studio__status [data-status='policy'] {
+  overflow: hidden;
+  min-width: 0;
+  flex: 0 1 auto;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1140px) {
+  .pp-studio__status {
+    gap: var(--spacing-xs);
+    padding: 0 var(--spacing-sm);
+  }
+
+  .pp-studio__zoom-value {
+    min-width: 3rem;
+  }
+}
+
 /* ── Narrow screens: panels float over the canvas ────────────────────────── */
 
 /* Tablet: the panels keep their place in the flow and simply take less room, so
@@ -770,13 +821,15 @@ html[data-pp-studio='on'] .app-content {
   }
 }
 
-/* Phone: three columns do not fit, so the panels become drawers over the canvas. */
+/* Phone: three columns do not fit, so the panels become drawers over the canvas.
+   They are positioned against the studio body, not the studio root, so they cover
+   the canvas and nothing else — no bar-height / status-height offsets to drift. */
 @media (max-width: 720px) {
   .pp-studio__rail,
   .pp-studio__inspector {
     position: absolute;
-    top: var(--pp-bar-height);
-    bottom: var(--pp-status-height);
+    top: 0;
+    bottom: 0;
     z-index: 12;
     width: min(20rem, 86vw) !important;
     box-shadow: 0 8px 24px color-mix(in srgb, var(--neutral-text) 18%, transparent);
@@ -1007,10 +1060,23 @@ html[data-pp-studio='on'] .app-content {
   text-overflow: ellipsis;
 }
 
-/* The zoom pill sits over the sheet's trim area; keep the sheet clear of it. */
+/* The studio's own internal gutter around the sheet: 8 px per side (the same
+   `--spacing-sm` token as the canvas fit padding), so a pane uses the whole area it
+   is given and Split View's two panes stay even.
+
+   `scrollbar-gutter` is dropped as well. The page stylesheet reserves a stable
+   gutter on both edges of the fullscreen stage; here the stage's only child is an
+   absolutely positioned viewport that clips its own content, so the reserved
+   30 px was dead space — measured at 1280: a 642 px viewport in a 672 px pane, a
+   531 px sheet (46.7 % of the pane area). `overflow: hidden` keeps the guarantee
+   that the stage frames the paper instead of scrolling to it.
+   Doubled class = higher specificity than the page stylesheet's own rule, whatever
+   order the two land in. */
 .pp-studio .print-preview[data-chrome='bare'] .print-preview__stage,
-.pp-studio .pp-preview-stage {
-  padding: 20px 20px 56px;
+.pp-studio .pp-preview-stage.pp-preview-stage {
+  padding: var(--spacing-sm);
+  overflow: hidden;
+  scrollbar-gutter: auto;
 }
 
 /* Focus mode keeps the previous zoom, so the freed space stayed empty. The canvas
@@ -1118,9 +1184,20 @@ html[data-pp-studio='on'] .app-content {
 }
 
 
-/* Layer rows keep a one-line name and reveal the full label on hover. */
+/* Layer rows keep the whole name: two lines, the tooltip kept, no ellipsis for an
+   ordinary field name. "Specimen barcode" is 133 px of text and the rail gave its
+   names 86 px (120 px rail) / 118 px (152 px rail), so the name was cut in every
+   state at every width. The canvas keeps its share: the fit fix above hands it the
+   79 px the phantom first fit was throwing away. */
 .pp-studio__layer-name {
-  text-overflow: ellipsis;
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  white-space: normal;
+  text-overflow: clip;
 }
 
 /* The canvas-local header duplicated the primary toolbar and carried the zoom
@@ -1151,6 +1228,19 @@ html[data-pp-studio='on'] .app-content {
 /* Layer names get a tooltip instead of a mid-word cut. */
 .pp-studio__layer-name {
   max-width: 100%;
+}
+
+/* Geometry notes are whole sentences ("ความกว้างมาจากการวัดข้อความที่จะพิมพ์" — "the
+   width comes from measuring the text that will be printed"). A badge is nowrap by
+   default, so one 239 px note forced the 223 px inspector content box wider: the
+   disclosure body, the panel and its stacks all reported 239 px inside 223 px at
+   1024 in Thai, and the panel clipped / grew a horizontal scrollbar. Inside the
+   inspector every badge wraps instead of widening the panel. */
+.pp-studio .pp-studio__inspector-body .ui-badge {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* The inspector is 288 px wide: every grid inside it is single-column so no value

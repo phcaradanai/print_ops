@@ -25,6 +25,49 @@
   --page-region-gap: var(--spacing-xl);
 }
 
+/* Flush content region (`contentPadding="none"`): a workspace that owns its own
+   surface fills the shell's content box edge to edge — no page gutter, no width
+   cap, and a body that takes the remaining height instead of its content's.
+   The workspace supplies its own internal gutters (4–8 px), so nothing here
+   stacks padding on top of them.
+
+   Doubled modifier class on purpose: the legacy page sheets (`styles.css`,
+   `layoutSystem.css`, `paperProfiles*.css`) load after this file and cap
+   individual routes (`.ops-page.paper-profiles-page` = 88rem, centred, as a
+   flex column with `min-height: 100%`). A page that opts into the flush variant
+   has to win that cascade by specificity, not by import order. */
+.ui-page-scaffold.ui-page-scaffold--flush.ui-page-scaffold--flush {
+  display: grid;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  margin-inline: 0;
+  gap: 0;
+  grid-template-areas:
+    "header"
+    "body";
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.ui-page-scaffold--flush > .ui-page-scaffold__header {
+  flex: 0 0 auto;
+}
+
+.ui-page-scaffold--flush > .ui-page-scaffold__body {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+}
+
+/* The workspace in the body sizes itself (it owns its own height contract). */
+.ui-page-scaffold--flush > .ui-page-scaffold__body > * {
+  min-height: 0;
+  flex: 0 0 auto;
+}
+
 .ui-page-scaffold__header {
   min-width: 0;
   grid-area: header;

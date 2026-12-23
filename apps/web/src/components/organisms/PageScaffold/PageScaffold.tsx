@@ -3,6 +3,15 @@ import './PageScaffold.css';
 
 export type PageWidth = 'standard' | 'wide' | 'full';
 export type PageDensity = 'comfortable' | 'compact';
+/**
+ * Outer spacing of the content region.
+ *
+ * `default` is the reading measure every route uses. `none` hands the whole
+ * content region to a workspace that owns its own surface and its own internal
+ * gutters (the Paper Studio): no page padding, no width cap, and the body fills
+ * the region's height instead of growing with its content.
+ */
+export type PageContentPadding = 'default' | 'none';
 
 export interface PageScaffoldProps extends HTMLAttributes<HTMLElement> {
   header?: ReactNode;
@@ -10,6 +19,7 @@ export interface PageScaffoldProps extends HTMLAttributes<HTMLElement> {
   footer?: ReactNode;
   width?: PageWidth;
   density?: PageDensity;
+  contentPadding?: PageContentPadding;
   children: ReactNode;
 }
 
@@ -27,6 +37,7 @@ export function PageScaffold({
   footer,
   width = 'wide',
   density = 'comfortable',
+  contentPadding = 'default',
   className = '',
   children,
   ...props
@@ -34,7 +45,7 @@ export function PageScaffold({
   return (
     <article
       {...props}
-      className={`ops-page ops-page--${width} ops-page--${density} ui-page-scaffold ui-page-scaffold--${width} ui-page-scaffold--${density}${className ? ` ${className}` : ''}`}
+      className={`ops-page ops-page--${width} ops-page--${density} ui-page-scaffold ui-page-scaffold--${width} ui-page-scaffold--${density}${contentPadding === 'none' ? ' ui-page-scaffold--flush' : ''}${className ? ` ${className}` : ''}`}
     >
       {header != null && (
         <div className="ui-page-scaffold__header">{header}</div>

@@ -113,15 +113,28 @@ const clampMm = (value: number, min: number, max: number) => Math.max(min, Math.
 
 // ── Pointer → document conversion ────────────────────────────────────
 //
-// One place turns a pointer sample into sheet millimetres, for every gesture
-// and every device. Mouse, pen and touch all report the same `clientX` /
-// `clientY` pair in CSS pixels, and the sheet's own `getBoundingClientRect()`
-// already carries the viewport's pan and zoom. The conversion therefore reads
-// nothing else — not `pointerType`, not `pageX`, not `movementX` — so a swipe of
-// N pixels commits the same millimetres whichever device produced it, at 25%,
-// 100%, 400%, and under a flipped or turned sheet. Keeping it pure is what lets
-// `__tests__/canvasPointerParity.test.tsx` feed a touch-shaped sequence and a
-// mouse-shaped one through the same maths and compare the result.
+// ONE conversion turns a pointer sample into sheet millimetres, for every
+// gesture (drag, resize, rotate) and every device:
+//
+//     Δmm = Δpx / (baseScale × zoom)        (`data-canvas-scale`)
+//
+// Mouse, pen and touch all report the same `clientX` / `clientY` pair in CSS
+// pixels, and the sheet's own `getBoundingClientRect()` already carries the
+// viewport's pan and zoom, so dividing the screen delta by that one effective
+// scale is the whole conversion. It reads nothing else — not `pointerType`, not
+// `pageX`, not `movementX` — so a swipe of N pixels commits the same millimetres
+// whichever device produced it, at 25%, 100%, 400%, and under a flipped or turned
+// sheet. `canvasPxToMm` / `sheetPointToClient` below are that one conversion; the
+// drag, the resize delta and the rotation pivot all call them, and
+// `__tests__/canvasPointerConversion.test.tsx` pins the formula at zoom 1.0,
+// 1.404938 (the embedded 141 % fit), 2.14 (the old fullscreen fit) and 4.0.
+//
+// A drag can still land up to `SNAP_THRESHOLD_MM` away from the pointer: that is
+// the smart-guide snap committing a document coordinate, not a conversion error.
+// At 141 % a 34 px drag moves the field 6.403 mm and a guide within 2 mm captures
+// it (measured: 7.222 mm = the neighbour's centre line at 11.22 mm, 0.819 mm from
+// where the pointer lands). The same 34 px at 214 % is only 4.198 mm of document
+// travel, which is why the same rows were green at the old fullscreen fit.
 
 /** The part of a `PointerEvent` the document maths needs. */
 export interface CanvasPointerSample {
@@ -141,16 +154,54 @@ export interface CanvasPointMm {
   yMm: number;
 }
 
+/** The scale a screen pixel is divided by; a zero or NaN scale never divides by zero. */
+function safePxScale(scale: number): number {
+  return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+
+/**
+ * The one screen-px → millimetre conversion: `mm = px / (baseScale × zoom)`.
+ *
+ * `scale` is always the canvas's effective scale (the `data-canvas-scale` the
+ * canvas publishes, i.e. base fit scale × viewport zoom). Drag, resize and
+ * rotate all convert through here — a second conversion anywhere is how the
+ * same gesture ends up committing two different millimetres.
+ */
+export function canvasPxToMm(px: number, scale: number): number {
+  return px / safePxScale(scale);
+}
+
+/** The inverse of `canvasPxToMm`, for the screen positions a gesture pivots on. */
+export function canvasMmToPx(mm: number, scale: number): number {
+  return mm * safePxScale(scale);
+}
+
 /** The sheet point a pointer sample is over, in millimetres from its top-left. */
 export function pointerSheetPointMm(
   pointer: CanvasPointerSample,
   sheet: CanvasSheetScreenBox,
   scale: number,
 ): CanvasPointMm {
-  const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
   return {
-    xMm: (pointer.clientX - sheet.left) / safeScale,
-    yMm: (pointer.clientY - sheet.top) / safeScale,
+    xMm: canvasPxToMm(pointer.clientX - sheet.left, scale),
+    yMm: canvasPxToMm(pointer.clientY - sheet.top, scale),
+  };
+}
+
+/**
+ * The screen point a sheet millimetre lands on (the inverse of
+ * `pointerSheetPointMm`): the rotation grip's pivot, so the angle it sweeps is
+ * measured against the same scale the drag commits with.
+ */
+export function sheetPointToClient(
+  sheet: CanvasSheetScreenBox,
+  scale: number,
+  xMm: number,
+  yMm: number,
+): CanvasPointerSample {
+  return {
+    clientX: sheet.left + canvasMmToPx(xMm, scale),
+    clientY: sheet.top + canvasMmToPx(yMm, scale),
   };
 }
 
@@ -847,14 +898,16 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
         hold.axis = intent;
       }
       const plan = resizeSnapRef.current;
-      let dxMm = dxPx / start.scale;
-      let dyMm = dyPx / start.scale;
+      // The same one conversion the drag uses: this delta is screen px ÷ the
+      // canvas's effective scale, never a second scale picked up elsewhere.
+      let dxMm = canvasPxToMm(dxPx, start.scale);
+      let dyMm = canvasPxToMm(dyPx, start.scale);
       if (plan) {
         // The grip is snapped as a point: whatever the pointer is about to make
         // the field's corner land on, the resize stops on that line.
         const pointerMm = {
-          xMm: (event.clientX - plan.sheetLeft) / start.scale - plan.marginLeftMm,
-          yMm: (event.clientY - plan.sheetTop) / start.scale - plan.marginTopMm,
+          xMm: canvasPxToMm(event.clientX - plan.sheetLeft, start.scale) - plan.marginLeftMm,
+          yMm: canvasPxToMm(event.clientY - plan.sheetTop, start.scale) - plan.marginTopMm,
         };
         const snapped = snapPoint(pointerMm, plan);
         publishGuides(snapped.guides);
@@ -1132,15 +1185,21 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
     const geometry = getVisualPaperGeometry(form);
     const rect = sheet.getBoundingClientRect();
     const point = mapPrintablePointToVisual(field.xMm, field.yMm, geometry);
-    const pivotX = rect.left + (geometry.marginLeftMm + point.xMm) * scale;
-    const pivotY = rect.top + (geometry.marginTopMm + point.yMm) * scale;
+    // The pivot goes through the same conversion the drag commits with, so a turn
+    // measured on screen and a move measured on screen agree on the millimetre.
+    const pivot = sheetPointToClient(
+      rect,
+      scale,
+      geometry.marginLeftMm + point.xMm,
+      geometry.marginTopMm + point.yMm,
+    );
     const rotation = normaliseFieldRotation(field.rotation);
     rotateStartRef.current = {
       id,
       rotation,
-      startAngleDeg: pointerAngleDeg(event.clientX, event.clientY, pivotX, pivotY),
-      pivotX,
-      pivotY,
+      startAngleDeg: pointerAngleDeg(event.clientX, event.clientY, pivot.clientX, pivot.clientY),
+      pivotX: pivot.clientX,
+      pivotY: pivot.clientY,
       // Default on: a rotation that detents at the four storable angles is the
       // honest default, and the inspector owns the switch that changes it.
       snapping: snap?.options?.rotationSnapping ?? true,

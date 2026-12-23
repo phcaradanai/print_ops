@@ -8,13 +8,13 @@
  * leaving the editor asks first — "Continue editing" leaves the work exactly
  * where it was, and "Discard changes" completes the exit they asked for.
  *
- * The Studio is a destination, not a page: the application navigation and
- * breadcrumb are hidden while it is mounted (`html[data-pp-studio]`), and the
- * studio's own Back control is the way out. The guard therefore hangs off that
- * Back control — the only exit the operator has while editing — instead of the
- * sidebar link and breadcrumb that used to sit beside the editor column. The
- * shell-level guard (`useUnsavedChangesGuard`) is still installed for the rest
- * of the application; this suite asserts the exit that exists.
+ * The Studio is embedded in the shell: the navigation rail and the top bar stay
+ * visible beside and above the editor, so the sidebar links and the breadcrumb
+ * are real exits an operator can take while editing. Every one of them has to be
+ * guarded — the studio's own Back control asks with the studio prompt, and a
+ * shell link (nav rail or breadcrumb) is stopped by the shared shell guard
+ * (`UnsavedChangesProvider`, armed by `useUnsavedChangesGuard`) before the route
+ * changes. This suite asserts both, and that a confirmed leave still completes.
  *
  * Known gap, deliberately not asserted here: the browser Back/Forward buttons
  * and programmatic `navigate()` calls are not intercepted — only a deliberate
@@ -100,7 +100,7 @@ async function installPaperProfileHarness(page: Page) {
       }
       // Destination pages after "leave" must render cleanly, not as a mocked-out
       // 501 error banner that could be mistaken for guard behaviour.
-      if (method === 'GET' && (path === '/jobs' || path === '/printers' || path === '/v1/printers')) {
+      if (method === 'GET' && (path === '/jobs' || path === '/v1/jobs' || path === '/printers' || path === '/v1/printers')) {
         route.fulfill({ json: [] });
         return true;
       }
@@ -179,23 +179,54 @@ test.describe('unsaved-changes guard in the paper-profile editor', () => {
     await expect(page.locator('table tbody tr', { hasText: 'Unsaved guard label' })).toHaveCount(1);
   });
 
-  test('the full-bleed studio has one exit, and it is guarded', async ({ page }) => {
+  test('every exit from the editor is guarded, including the shell navigation', async ({ page }) => {
     await openEditor(page);
     await editProfile(page);
 
-    // The application chrome that used to offer the sidebar and breadcrumb routes
-    // steps aside while the studio is mounted, so there is no unguarded way out.
-    await expect(page.locator('.app-nav')).toBeHidden();
-    await expect(page.locator('.app-topbar .app-breadcrumb__home')).toBeHidden();
+    // The shell chrome is intentionally visible around the editor: the rail and
+    // the breadcrumb are routes, so both are live exits and both must be guarded.
+    await expect(page.locator('.app-nav')).toBeVisible();
+    await expect(page.locator('.app-topbar .app-breadcrumb__home')).toBeVisible();
 
     // Escape is not an exit: it only closes panels, never the editor.
     await page.keyboard.press('Escape');
     await expect(page.locator('.pp-studio')).toBeVisible();
     await expect(guardDialog(page)).toHaveCount(0);
 
-    // The single exit asks first.
+    // Exit 1 — the studio's own Back control asks with the studio's prompt, and
+    // "Continue editing" keeps the work and the route exactly where they were.
     await backToLibrary(page).click();
     await expect(guardDialog(page)).toBeVisible();
     await expect(page).toHaveURL(/\/paper-profiles$/);
+    await guardDialog(page).getByRole('button', { name: 'Continue editing' }).click();
+    await expect(guardDialog(page)).toHaveCount(0);
+
+    // Exit 2 — a shell navigation link is stopped by the shared shell guard
+    // instead of navigating, and the edit is still on screen behind the prompt.
+    const shellGuard = page.getByRole('dialog', { name: 'Leave without saving?' });
+    await page.locator('.app-nav a[href="/jobs"]').click();
+    await expect(shellGuard).toBeVisible();
+    await expect(page).toHaveURL(/\/paper-profiles$/);
+    await expect(page.locator('.pp-studio')).toBeVisible();
+    await shellGuard.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(shellGuard).toHaveCount(0);
+    await expect(page).toHaveURL(/\/paper-profiles$/);
+    await expect(profileNameInput(page)).toHaveValue('Unsaved guard label (edited)');
+
+    // Exit 3 — the top bar's breadcrumb is a link too, and it is guarded the same.
+    await page.locator('.app-topbar .app-breadcrumb__home').click();
+    await expect(shellGuard).toBeVisible();
+    await expect(page).toHaveURL(/\/paper-profiles$/);
+    await shellGuard.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(shellGuard).toHaveCount(0);
+
+    // The prompt is not a dead end: confirming it completes the exit the operator
+    // asked for, and the edit is discarded with the unmounted editor.
+    await page.locator('.app-nav a[href="/jobs"]').click();
+    await expect(shellGuard).toBeVisible();
+    await shellGuard.getByRole('button', { name: 'Leave and discard' }).click();
+    await expect(shellGuard).toHaveCount(0);
+    await expect(page).toHaveURL(/\/jobs$/);
+    await expect(page.locator('.pp-studio')).toHaveCount(0);
   });
 });

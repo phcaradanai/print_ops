@@ -6,7 +6,6 @@ import { DEFAULT_SNAP_OPTIONS, SNAP_KEYS, loadSnapOptions, saveSnapOptions } fro
 import { EditorDrawer } from './components/EditorDrawers.js';
 import { FullPreviewDialog } from './components/FullPreviewDialog.js';
 import { ImportDesignDrawer } from './components/ImportDesignDrawer.js';
-import { PaperProfilePageHeader } from './components/PaperProfilePageHeader.js';
 import { PreviewPanel } from './components/PreviewPanel.js';
 import { GeometryInspector } from './components/GeometryInspector.js';
 import { ProfileFormPanel } from './components/ProfileFormPanel.js';
@@ -241,18 +240,7 @@ export default function PaperProfileWorkspace() {
           </Inline>
         ) : undefined
       }
-      header={
-        stage === 'editor' ? (
-          <PaperProfilePageHeader
-            editor={editor}
-            popups={popups}
-            stage={stage}
-            onCreate={openCreate}
-            onBack={returnToLibrary}
-            t={t}
-          />
-        ) : undefined
-      }
+      contentPadding={stage === 'editor' ? 'none' : 'default'}
     >
       {notice && <div className="pp-sticky-note" role="status"><PaperProfileIcon name="info" />{notice}</div>}
       {stage === 'library' && (

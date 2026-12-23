@@ -49,9 +49,12 @@ async function paintsAt(page: import('@playwright/test').Page, selector: string,
 }
 
 /**
- * The Studio is one full-bleed workspace, and this suite proves its layout
- * contract at the two arrangements it has:
+ * The Studio is one workspace embedded in the application shell, and this suite
+ * proves its layout contract at the two arrangements it has:
  *
+ *  - the chrome (navigation rail, global top bar) stays visible and the studio's
+ *    box is exactly the shell's content box (`.app-main`) — the editor owns the
+ *    content region edge to edge, with no leftover fullscreen offset;
  *  - from 721px up the rail, the canvas and the inspector share the body as
  *    flex columns: the canvas must never be painted over and the inspector must
  *    fit its column;
@@ -75,14 +78,38 @@ test.describe('Paper Profile screenshot regression', () => {
   test('panels and command controls never paint over each other', async ({ page }) => {
     await openStudio(page);
 
-    // ── Full bleed: the studio is the viewport, the app chrome steps aside ───
+    // ── Embedded: the studio *is* the shell's content box, chrome stays ──────
+    // The editor is no longer a fullscreen overlay: the navigation rail and the
+    // global top bar stay on screen, and the studio fills exactly the region
+    // they leave. Measured on this build at 900x600: content box 700x544 at
+    // (200, 56) — nav 200 wide, top bar 56 tall — and the studio box is
+    // identical to it, to the pixel.
     const studioBox = await page.locator('.pp-studio').boundingBox();
-    expect(studioBox).not.toBeNull();
-    expect(Math.abs(studioBox!.x), 'studio does not start at x = 0').toBeLessThanOrEqual(1);
-    expect(Math.abs(studioBox!.y), 'studio does not start at y = 0').toBeLessThanOrEqual(1);
-    expect(Math.abs(studioBox!.width - 900), 'studio does not span the viewport width').toBeLessThanOrEqual(1);
-    expect(Math.abs(studioBox!.height - 600), 'studio does not span the viewport height').toBeLessThanOrEqual(1);
-    await expect(page.locator('.app-nav')).toBeHidden();
+    const mainBox = await page.locator('.app-main').boundingBox();
+    const navBox = await page.locator('.app-nav').boundingBox();
+    const topbarBox = await page.locator('.app-topbar').boundingBox();
+    expect(studioBox, 'studio box').not.toBeNull();
+    expect(mainBox, 'shell content box (.app-main)').not.toBeNull();
+    expect(navBox, 'navigation rail box').not.toBeNull();
+    expect(topbarBox, 'top bar box').not.toBeNull();
+    // The shell chrome is visible, and the content region is what it leaves.
+    await expect(page.locator('.app-nav')).toBeVisible();
+    await expect(page.locator('.app-topbar')).toBeVisible();
+    expect(Math.abs(mainBox!.x - (navBox!.x + navBox!.width)), 'content box does not start where the rail ends')
+      .toBeLessThanOrEqual(1);
+    expect(Math.abs(mainBox!.y - (topbarBox!.y + topbarBox!.height)), 'content box does not start under the top bar')
+      .toBeLessThanOrEqual(1);
+    expect(Math.abs(mainBox!.x + mainBox!.width - 900), 'content box does not reach the window right edge')
+      .toBeLessThanOrEqual(1);
+    expect(Math.abs(mainBox!.y + mainBox!.height - 600), 'content box does not reach the window bottom edge')
+      .toBeLessThanOrEqual(1);
+    // The editor box is the content box — no leftover fullscreen offset.
+    for (const edge of ['x', 'y', 'width', 'height'] as const) {
+      expect(
+        Math.abs(studioBox![edge] - mainBox![edge]),
+        `studio ${edge} does not equal the shell content box (studio ${studioBox![edge]} vs content ${mainBox![edge]})`,
+      ).toBeLessThanOrEqual(1);
+    }
 
     // One toolbar owns the editing stage and it is inside the viewport.
     const toolbar = page.locator('.pp-studio__bar');
@@ -206,7 +233,7 @@ test.describe('Paper Profile screenshot regression', () => {
     await page.setViewportSize({ width: 900, height: 360 });
     await openStudio(page);
 
-    // A full-bleed workspace never scrolls the page; the regions own the scroll.
+    // The embedded workspace never scrolls the page; the regions own the scroll.
     const pageHeight = await page.evaluate(() => ({
       scrollHeight: document.documentElement.scrollHeight,
       clientHeight: document.documentElement.clientHeight,

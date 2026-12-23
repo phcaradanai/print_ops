@@ -110,6 +110,9 @@ function resetStore(): void {
 type Row = Record<string, any>;
 let FAILURES: string[] = [];
 
+/** Snap radius (2 mm) plus harness rounding, for drags measured while smart guides are on. */
+const SNAP_TOL_MM = 2.1;
+
 function record(row: Row): Row {
   appendFileSync(RESULTS_JSONL, `${JSON.stringify(row)}\n`, 'utf8');
   const head = `[${row.pass === false ? 'FAIL' : 'OK'}] ${row.workflow} :: ${row.step}`;
@@ -893,7 +896,7 @@ test('W2 field interior next to every grip edge moves, never resizes', async ({ 
           dxPx: 34,
           dyPx: 22,
           expect: 'move',
-          tolMm: 0.15,
+          tolMm: SNAP_TOL_MM,
           note: `press is ${round(gripDistance(point), 1)} px from the ${grip.kind} grip's box; the field interior must win`,
           extra: { grip: { kind: grip.kind, left: round(grip.left, 1), top: round(grip.top, 1), width: round(grip.width, 1), height: round(grip.height, 1) }, gripDistancePx: round(gripDistance(point), 2) },
         });

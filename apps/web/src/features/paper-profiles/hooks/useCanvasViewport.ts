@@ -44,8 +44,17 @@ export const CANVAS_ZOOM_MAX = 8;
 export const CANVAS_ZOOM_STEP = 1.25;
 /** One ctrl/cmd + wheel notch. */
 export const CANVAS_WHEEL_ZOOM_FACTOR = 1.1;
-/** Breathing room kept around a fitted page or selection, in screen px. */
-export const CANVAS_FIT_PADDING_PX = 16;
+/**
+ * Breathing room kept around a fitted page or selection, in screen px.
+ *
+ * One number for both fits: the design viewport (whole page, selection, and the
+ * fit the canvas applies when it first lays out) and the production preview's
+ * own fit (`PrintPreview`). Sixteen px per side of dead space held the sheet at
+ * 46.7 % of the design pane's area at 1280 and 22.9 % at 1024; eight is the same
+ * optical gutter the studio's own stage padding uses (`--spacing-sm`), so the
+ * sheet dominates the pane it lives in without touching its edge.
+ */
+export const CANVAS_FIT_PADDING_PX = 8;
 
 /** A point in some canvas space (screen px, or millimetres from the sheet's top-left). */
 export interface CanvasViewportPoint {
@@ -371,6 +380,19 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
   const gestureRef = useRef<{ startPan: CanvasViewportPoint; startX: number; startY: number } | null>(null);
   const centeredRef = useRef(false);
   const signatureRef = useRef('');
+  /**
+   * True while the view is still the automatic whole-page fit.
+   *
+   * An embedded pane is laid out in stages: the shell settles the editor's
+   * content region one frame after mount, and the first fit then measures a
+   * transient box (563 x 626 at 1280 while the real one is 642 x 674). Re-fitting
+   * on the settled box is what makes the paper fill the pane it actually lives
+   * in. Any operator view command (zoom, pan, Actual size) clears this, so a
+   * deliberate view is never yanked back to a fit.
+   */
+  const autoFitRef = useRef(true);
+  /** The viewport box the current automatic fit was computed for. */
+  const fittedBoxRef = useRef('');
 
   const baseScaleRef = useRef(options.baseScale);
   baseScaleRef.current = options.baseScale;
@@ -403,6 +425,7 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     const target = clampCanvasZoom(next);
     const rect = viewportRect();
     const cursor = { x: rect.width / 2, y: rect.height / 2 };
+    autoFitRef.current = false;
     commitView(target, zoomPanAboutPoint(panRef.current, cursor, zoomRef.current, target, offsetRef.current));
   }, [commitView, viewportRect]);
 
@@ -418,6 +441,7 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     const rect = viewportRect();
     const cursor = { x: clientX - rect.left, y: clientY - rect.top };
     const target = clampCanvasZoom(zoomRef.current * factor);
+    autoFitRef.current = false;
     commitView(target, zoomPanAboutPoint(panRef.current, cursor, zoomRef.current, target, offsetRef.current));
   }, [commitView, viewportRect]);
 
@@ -437,14 +461,23 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
 
   const zoomToFit = useCallback((bounds?: CanvasViewportBounds): void => {
     applyBounds(bounds ?? { xMm: 0, yMm: 0, widthMm: widthRef.current, heightMm: heightRef.current });
-  }, [applyBounds]);
+    // Fitting the whole page IS the automatic fit: a pane that resizes afterwards
+    // keeps the sheet framed instead of cropping it or leaving it small.
+    autoFitRef.current = true;
+    const rect = viewportRect();
+    fittedBoxRef.current = `${rect.width}x${rect.height}`;
+  }, [applyBounds, viewportRect]);
 
   const zoomToSelection = useCallback((bounds?: CanvasViewportBounds): void => {
     applyBounds(bounds ?? selectionRef.current?.() ?? null);
+    // A selection fit is not the page fit: resizing the pane must not re-frame the
+    // page and throw the operator's zoom at the selected field away.
+    autoFitRef.current = false;
   }, [applyBounds]);
 
   const reset = useCallback((): void => {
     const rect = viewportRect();
+    autoFitRef.current = false;
     if (!(rect.width > 0) || !(rect.height > 0)) {
       commitView(1, { x: 0, y: 0 });
       return;
@@ -460,6 +493,7 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
   }, [commitView, viewportRect]);
 
   const panBy = useCallback((dx: number, dy: number): void => {
+    autoFitRef.current = false;
     commitView(zoomRef.current, { x: panRef.current.x + dx, y: panRef.current.y + dy });
   }, [commitView]);
 
@@ -470,6 +504,7 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     // the cursor is never dragged while the operator is navigating.
     if (!spaceRef.current && event.button !== 1) return false;
     event.preventDefault?.();
+    autoFitRef.current = false;
     gestureRef.current = {
       startPan: { x: panRef.current.x, y: panRef.current.y },
       startX: event.clientX,
@@ -722,41 +757,31 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     };
   }, [enabled, releasePanModifier, reset, zoomBy, zoomToFit, zoomToSelection]);
 
+  /**
+   * Fit the whole sheet into the viewport with the one fit gutter.
+   *
+   * Opening the canvas, `Fit page` and the re-fit a settling pane triggers all
+   * run through `fitCanvasView`, so the sheet lands in the same place whichever
+   * of them produced the view. Only the view changes: no document millimetre
+   * moves, and "Actual size" stays one click away.
+   */
   const centerInViewport = useCallback((): boolean => {
     const rect = viewportRect();
-    if (!(rect.width > 0) || !(rect.height > 0)) return false;
-    // First paint fits the sheet into the canvas. Centring at 100% left a paper
-    // larger than the viewport clipped, so an edge field could not be clicked at
-    // all; "Actual size" stays one click away.
-    const pageWidthPx = widthRef.current * baseScaleRef.current;
-    const pageHeightPx = heightRef.current * baseScaleRef.current;
-    // Open fitted, not at 100%: a canvas-first workspace must show the whole
-    // sheet at a useful size, and "Actual size" stays one click away in the zoom
-    // pill. This changes the viewport only — never the document's millimetres.
-    if (pageWidthPx > 0 && pageHeightPx > 0) {
-      // Fill the viewport on open, within the viewport's own zoom limits. This is
-      // a view property: no document millimetre changes.
-      const padding = 32;
-      const ratio = Math.min(
-        (rect.width - padding) / pageWidthPx,
-        (rect.height - padding) / pageHeightPx,
-      );
-      const zoom = Math.min(CANVAS_ZOOM_MAX, Math.max(CANVAS_ZOOM_MIN, ratio));
-      const centred = centerCanvasView(
-        zoom, widthRef.current, heightRef.current,
-        { width: rect.width, height: rect.height }, baseScaleRef.current, offsetRef.current,
-      );
-      commitView(zoom, centred);
-      return true;
+    const width = widthRef.current;
+    const height = heightRef.current;
+    const base = baseScaleRef.current;
+    if (!(rect.width > 0) || !(rect.height > 0) || !(width > 0) || !(height > 0) || !(base > 0)) {
+      return false;
     }
-    commitView(zoomRef.current, centerCanvasView(
-      zoomRef.current,
-      widthRef.current,
-      heightRef.current,
+    const fitted = fitCanvasView(
+      { xMm: 0, yMm: 0, widthMm: width, heightMm: height },
       { width: rect.width, height: rect.height },
-      baseScaleRef.current,
+      base,
       offsetRef.current,
-    ));
+    );
+    commitView(fitted.zoom, fitted.pan);
+    autoFitRef.current = true;
+    fittedBoxRef.current = `${rect.width}x${rect.height}`;
     return true;
   }, [commitView, viewportRect]);
 
@@ -784,23 +809,38 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     let last = element.getBoundingClientRect();
     const observer = new ResizeObserver(() => {
       const next = element.getBoundingClientRect();
+      // A pane that is not laid out (another mode is showing) has no box: it must not
+      // refit, or the hidden canvas drags the viewport to the minimum zoom and the
+      // linked output scale follows it down.
+      const laidOut = next.width > 0 && next.height > 0 && element.offsetParent !== null;
       if (!(last.width > 0) || !(last.height > 0)) {
-        if (centerInViewport()) centeredRef.current = true;
+        if (laidOut && centerInViewport()) centeredRef.current = true;
+        last = next;
+        return;
+      }
+      if (!laidOut) {
         last = next;
         return;
       }
       const dx = (next.width - last.width) / 2;
       const dy = (next.height - last.height) / 2;
-      if (dx !== 0 || dy !== 0) commitView(zoomRef.current, { x: panRef.current.x + dx, y: panRef.current.y + dy });
+      if (autoFitRef.current) {
+        // Still the automatic fit: follow the box the pane really has. The embedded
+        // shell settles the editor's content region one frame after mount, so the
+        // first fit measured a transient 563 x 626 viewport while the real one is
+        // 642 x 674 - re-centring alone left the sheet at 46.7 % of its pane. Fit is
+        // a pure function of the viewport box, so this settles in one pass and can
+        // never chase the sheet.
+        if (fittedBoxRef.current !== `${next.width}x${next.height}`) {
+          centerInViewport();
+          last = next;
+          return;
+        }
+      } else if (dx !== 0 || dy !== 0) {
+        commitView(zoomRef.current, { x: panRef.current.x + dx, y: panRef.current.y + dy });
+      }
       // Keep the whole sheet visible: if the pane shrank below the current zoom,
       // pull the viewport back to fit instead of cropping the paper.
-      // A pane that is not laid out (another mode is showing) has no box: it must not
-      // refit, or the hidden canvas drags the viewport to the minimum zoom and the
-      // linked output scale follows it down.
-      if (!(next.width > 0) || !(next.height > 0) || element.offsetParent === null) {
-        last = next;
-        return;
-      }
       const sheetWidth = widthRef.current * baseScaleRef.current * zoomRef.current;
       const sheetHeight = heightRef.current * baseScaleRef.current * zoomRef.current;
       if (sheetWidth > next.width - 8 || sheetHeight > next.height - 8) {

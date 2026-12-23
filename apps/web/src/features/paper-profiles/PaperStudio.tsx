@@ -1,14 +1,14 @@
 /**
- * Paper Studio: a full-bleed, canvas-first editing workspace.
+ * Paper Studio: a canvas-first editing workspace inside the application shell.
  *
  * It replaces the page-layout + profile-header + per-pane toolbars arrangement,
  * which left the paper at roughly a third of the window and stacked four bars
- * above it. The studio takes the whole viewport (the application chrome is hidden
- * while it is mounted), keeps exactly one toolbar, one status line, two optional
- * side panels, and gives the rest to the canvas.
- *
- * Nothing here computes geometry: the canvas, the output document, the inspector
- * and the status line all read the same shared model.
+ * above it. The studio fills the shell's content region edge to edge — the
+ * navigation rail, the global top bar and the mobile header stay visible around
+ * it — and keeps exactly one toolbar, one status line, two optional side panels,
+ * and gives the rest to the canvas. Nothing here computes geometry: the canvas,
+ * the output document, the inspector and the status line all read the same
+ * shared model.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -46,6 +46,51 @@ import { OUTPUT_POLICIES, isOutputPolicy } from './model/outputPolicy.js';
 import type { PaperOutputPolicy } from './model/types.js';
 import type { Translate } from './components/types.js';
 import './studio/studio-workspace.css';
+
+/**
+ * The shell width below which the status line shortens its print-scale read-out.
+ *
+ * At 1024 px the shell leaves the editor 824 px and the full sentence does not fit:
+ * EN "Print scale: Actual size" measured 155 px of text in a 149 px box and the Thai
+ * "อัตราส่วนการพิมพ์: ขนาดจริง" 186 px in 184 px. The read-outs an operator acts on
+ * (size, dots, DPI, zoom, selection) keep their intrinsic width; the sentence is the
+ * least critical of the seven, so below this width the status line states the policy's
+ * own name and keeps the sentence in its tooltip.
+ *
+ * A media query, not two spans: both strings inside one element would be read as one
+ * run of text by assistive technology and by anything that reads `textContent`.
+ */
+const NARROW_STATUS_QUERY = '(max-width: 1140px)';
+
+/** True while the shell is narrow enough that the short status read-outs are needed. */
+function useNarrowStatusLine(): boolean {
+  const read = (): boolean => {
+    try {
+      return typeof window !== 'undefined' && window.matchMedia(NARROW_STATUS_QUERY).matches;
+    } catch {
+      return false;
+    }
+  };
+  const [narrow, setNarrow] = useState<boolean>(read);
+  useEffect(() => {
+    let query: MediaQueryList | null = null;
+    try {
+      query = window.matchMedia(NARROW_STATUS_QUERY);
+    } catch {
+      return undefined;
+    }
+    const onChange = () => setNarrow(query!.matches);
+    onChange();
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', onChange);
+      return () => query!.removeEventListener('change', onChange);
+    }
+    // Older Safari reports a listener API without `addEventListener`.
+    query.addListener(onChange);
+    return () => query!.removeListener(onChange);
+  }, []);
+  return narrow;
+}
 
 export interface PaperStudioProps {
   editor: PaperProfileEditor;
@@ -119,8 +164,10 @@ export function PaperStudio({
   }, [linkedScale]);
   const canvasAreaRef = useRef<HTMLDivElement>(null);
 
-  // Full bleed also means the application's navigation leaves the screen; the
-  // studio's own Back control is the way out, and Escape restores the chrome.
+  // The studio owns the shell's content region: this attribute is the page-scoped
+  // hook the stylesheet uses to drop the shell's own page gutter so the editor's
+  // box *is* the content box. It hides no chrome — the navigation rail, the top
+  // bar and the mobile header stay exactly as they are.
   useEffect(() => {
     document.documentElement.dataset['ppStudio'] = 'on';
     return () => { delete document.documentElement.dataset['ppStudio']; };
@@ -161,7 +208,15 @@ export function PaperStudio({
     const area = canvasAreaRef.current;
     if (!area) return;
     const rect = area.getBoundingClientRect();
-    const onMove = (move: PointerEvent) => setSplit(clampSplit((move.clientX - rect.left) / rect.width));
+    // `--pp-split` is the share of the pane area (the canvas minus the divider),
+    // so the pointer's distance from the canvas origin is divided by that same
+    // usable width. Dividing by the full canvas width instead would leave the
+    // divider a few pixels behind the pointer and the drag would stutter.
+    const dividerWidth = Number.parseFloat(
+      getComputedStyle(area).getPropertyValue('--pp-divider-width'),
+    ) || 0;
+    const usable = Math.max(1, rect.width - dividerWidth);
+    const onMove = (move: PointerEvent) => setSplit(clampSplit((move.clientX - rect.left) / usable));
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -173,6 +228,12 @@ export function PaperStudio({
   // SaveStatus is idle | dirty | saving | saved | error; the toolbar treats idle as clean.
   const saveStatus = editor.state.saveStatus === 'idle' ? 'clean' : editor.state.saveStatus;
   const canSave = saveStatus === 'dirty' || saveStatus === 'error';
+  // The print-scale read-out: the sentence on a wide screen, the policy's own name
+  // ("Actual size" / "ขนาดจริง") below the breakpoint, and the full sentence in the
+  // tooltip either way. One text node, so the accessible name stays one sentence.
+  const narrowStatus = useNarrowStatusLine();
+  const policyLabel = outputPolicyLabel(translate, outputPolicy);
+  const printScaleSentence = t('studio.status.printScale').replace('{scale}', policyLabel);
 
   return (
     <div className="pp-studio" data-mode={mode} data-focus={focusMode ? 'true' : undefined}>
@@ -211,7 +272,14 @@ export function PaperStudio({
           />
         )}
 
-        <div className="pp-studio__canvas" ref={canvasAreaRef} style={{ ['--pp-split' as string]: `${split * 100}%` }}>
+        <div
+          className="pp-studio__canvas"
+          ref={canvasAreaRef}
+          // A *fraction*, not a percentage: the stylesheet computes each pane as
+          // `(100% - divider) * split`, so 0.5 is two exactly equal panes and the
+          // 9 px divider never makes one pane 9 px wider than the other.
+          style={{ ['--pp-split' as string]: String(split) }}
+        >
           <section className="pp-studio__pane pp-studio__pane--design" aria-label={t('studio.mode.design')}>
             <PreviewPanel
               editor={editor} popups={popups} interaction={interaction}
@@ -385,8 +453,8 @@ export function PaperStudio({
             : selectionCount === 1 ? t('studio.status.selectionOne')
               : t('studio.status.selectionMany').replace('{count}', String(selectionCount))}
         </span>
-        <span data-status="policy">
-          {t('studio.status.printScale').replace('{scale}', outputPolicyLabel(translate, outputPolicy))}
+        <span data-status="policy" title={printScaleSentence}>
+          {narrowStatus ? policyLabel : printScaleSentence}
         </span>
         <span className="pp-studio__grow" />
         {geometry.issues.length > 0 && (

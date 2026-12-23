@@ -42,8 +42,8 @@ const VIEWPORT_RECT = { left: 100, top: 50, width: 800, height: 600 };
 const BASE_SCALE = 2;
 const SHEET_WIDTH_MM = 100;
 const SHEET_HEIGHT_MM = 50;
-/** What `centerInViewport` fits this sheet into this viewport: min(768/200, 568/100). */
-const FITTED_ZOOM = 3.84;
+/** What the canvas's fit puts this sheet at in this viewport: min(784/200, 584/100). */
+const FITTED_ZOOM = 3.92;
 
 // ── The pure command table ──────────────────────────────────────────
 

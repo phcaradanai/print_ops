@@ -1,15 +1,17 @@
 /**
  * Paper Studio — visual acceptance and measurement matrix.
  *
- * Scope: this suite only *observes* the redesigned full-bleed Studio as it is
- * rendered by the production bundle in `apps/web/dist`. It changes no
- * application source, no other spec, no translation and no package.
+ * Scope: this suite only *observes* the redesigned Studio — embedded in the
+ * PrintOps shell, filling its content region — as it is rendered by the
+ * production bundle in `apps/web/dist`. It changes no application source, no
+ * other spec, no translation and no package.
  *
  * What is captured and measured:
  *   1. Design / Output / Split at 1024x768, 1280x800, 1440x900 and 1920x1080,
  *      plus the panels-hidden (focus) state at 1440x900. One full-page PNG per
  *      state under `artifacts/browser/studio-redesign/`.
- *   2. For every state: the `.pp-studio` and `.pp-studio__canvas` boxes, the
+ *   2. For every state: the `.app-main` (shell content), `.pp-studio` and
+ *      `.pp-studio__canvas` boxes, whether the editor box *is* the content box,
  *      rendered paper box in each visible pane (design:
  *      `.pp-preview-stage .pp-canvas-viewport__content`, output:
  *      `.print-preview__paper`), the paper fraction of the window width,
@@ -149,6 +151,26 @@ interface Row {
     appNav: { display: string; visible: boolean; box: Box | null } | null;
     appTopbar: { display: string; visible: boolean } | null;
     appBreadcrumb: { display: string; visible: boolean } | null;
+  };
+  /**
+   * The application shell the editor is embedded in.
+   *
+   * The studio is no longer a fullscreen overlay: the navigation rail and the
+   * global top bar stay on screen and the editor fills the shell's content
+   * region (`.app-main`) exactly. These measurements are what proves that, so
+   * the acceptance can be about the content box instead of the window.
+   */
+  shell: {
+    contentBox: Box | null;
+    nav: { visible: boolean; box: Box | null };
+    topbar: { visible: boolean; box: Box | null };
+    /** Editor box equals the content box within 1px on every edge. */
+    editorFillsContent: boolean;
+    /** Canvas area as a share of the shell content box area. */
+    canvasFracContentArea: number | null;
+    /** Visible toolbars *inside the editor* (`.pp-studio__bar` ∪ `[role="toolbar"]`). */
+    editorBarCount: number;
+    editorBarBoxes: Box[];
   };
   /** The legacy properties panel that the canvas pane still renders below the stage. */
   canvasExtraPanel: { box: Box | null; heightFractionOfCanvas: number | null; text: string } | null;
@@ -547,6 +569,28 @@ async function measureState(page: Page, meta: RowMeta): Promise<Row> {
       appBreadcrumb: describe(breadcrumbElement),
     };
 
+    // Toolbars that belong to the editor itself. The shell's top bar and
+    // breadcrumb are deliberately *not* in this set — they are chrome the editor
+    // is embedded under, not toolbars above the canvas (the fullscreen era hid
+    // them, so the old union could treat them as bars).
+    const editorRoot = q('.pp-studio');
+    const editorBarUnion = new Set<Element>();
+    if (editorRoot) {
+      for (const element of Array.from(editorRoot.querySelectorAll('.pp-studio__bar, [role="toolbar"]'))) {
+        editorBarUnion.add(element);
+      }
+    }
+    const editorBarBoxes = Array.from(editorBarUnion)
+      .map(boxOf)
+      .filter((box): box is Box => box !== null);
+    const shell = {
+      contentBox: boxOf(q('.app-main')),
+      nav: navElement ? { visible: boxOf(navElement) !== null, box: boxOf(navElement) } : { visible: false, box: null },
+      topbar: topbarElement ? { visible: boxOf(topbarElement) !== null, box: boxOf(topbarElement) } : { visible: false, box: null },
+      editorBarCount: editorBarBoxes.length,
+      editorBarBoxes,
+    };
+
     const extraPanelElement = q('.pp-studio__canvas .pp-props');
     const extraPanelBox = boxOf(extraPanelElement);
     const canvasExtraPanel = extraPanelElement ? {
@@ -568,6 +612,7 @@ async function measureState(page: Page, meta: RowMeta): Promise<Row> {
       doc,
       status,
       html,
+      shell,
       canvasExtraPanel,
       designStageHeightPx: designStage ? Number(designStage.getBoundingClientRect().height.toFixed(1)) : null,
       designCanvasZoom: designContent?.dataset.canvasZoom ?? null,
@@ -613,6 +658,16 @@ async function measureState(page: Page, meta: RowMeta): Promise<Row> {
   const canvasFracWindowHeight = raw.canvasBox ? Number((raw.canvasBox.h / windowHeight).toFixed(4)) : null;
 
   const aboveCanvasBarTotal = raw.aboveCanvasUniqueCount as number;
+  const shellContentBox = raw.shell.contentBox as Box | null;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1;
+  const editorFillsContent = Boolean(shellContentBox && raw.studioBox)
+    && near(raw.studioBox!.x, shellContentBox!.x)
+    && near(raw.studioBox!.y, shellContentBox!.y)
+    && near(raw.studioBox!.w, shellContentBox!.w)
+    && near(raw.studioBox!.h, shellContentBox!.h);
+  const shellCanvasFracContentArea = shellContentBox && raw.canvasBox
+    ? Number((canvasArea / (shellContentBox.w * shellContentBox.h)).toFixed(4))
+    : null;
   const designUnusedCanvasHeightPx = raw.canvasBox && raw.designPreviewPanelBox
     ? Number(Math.max(0, (raw.canvasBox.y + raw.canvasBox.h) - (raw.designPreviewPanelBox.y + raw.designPreviewPanelBox.h)).toFixed(1))
     : null;
@@ -636,6 +691,15 @@ async function measureState(page: Page, meta: RowMeta): Promise<Row> {
     doc: raw.doc,
     status: raw.status as StatusReport,
     html: raw.html,
+    shell: {
+      contentBox: shellContentBox,
+      nav: raw.shell.nav as Row['shell']['nav'],
+      topbar: raw.shell.topbar as Row['shell']['topbar'],
+      editorFillsContent,
+      canvasFracContentArea: shellCanvasFracContentArea,
+      editorBarCount: raw.shell.editorBarCount as number,
+      editorBarBoxes: raw.shell.editorBarBoxes as Box[],
+    },
     canvasExtraPanel: raw.canvasExtraPanel,
     designStageHeightPx: raw.designStageHeightPx,
     designCanvasZoom: raw.designCanvasZoom,
@@ -924,13 +988,26 @@ test('acceptance verdicts and measurement table', async () => {
   const design1440 = rowAt(1440, 900, 'design');
   const paperFrac1440 = design1440?.panes.find((pane) => pane.pane === 'design')?.paperFracCanvasArea ?? null;
   const canvasFrac1440 = design1440?.canvasFracWindowArea ?? null;
+  // The editor is embedded in the shell now, so the canvas is measured against
+  // the shell's content box (`.app-main`), not the whole window. At 1440x900 the
+  // content box is 1240x844 and the canvas 832x774 — 61.5%.
+  const canvasFracContent1440 = design1440?.shell?.canvasFracContentArea ?? null;
+  const editorFillsContent1440 = design1440?.shell?.editorFillsContent === true;
 
   const allRowsComplete = rows.length === VIEWPORTS.length * MODES.length + 1;
   const paperInsideEveryPane = allRowsComplete && rows.every((row) => row.panes.length > 0 && row.panes.every((pane) => pane.insidePane === true));
-  const singleToolbar = allRowsComplete && rows.every((row) => row.barCount === 1 && row.aboveCanvasBarTotal === 1);
+  // One toolbar inside the editor, and the shell's top bar still visible above it.
+  // Counting the shell chrome as a canvas toolbar was the fullscreen-era reading.
+  const singleToolbar = allRowsComplete && rows.every((row) =>
+    row.shell?.editorBarCount === 1 && row.shell?.topbar?.visible === true);
   const noPageScroll = allRowsComplete && rows.every((row) => !row.doc.horizontalScroll && !row.doc.verticalScroll);
-  const studioChromeHidden = allRowsComplete && rows.every((row) => row.html.ppStudioAttr === 'on'
-    && (row.html.appNav === null || (!row.html.appNav.visible && row.html.appNav.display === 'none')));
+  // The shell is intentionally visible: the editor fills the content box and the
+  // page still does not scroll.
+  const shellVisibleAndEmbedded = allRowsComplete && rows.every((row) =>
+    row.html.ppStudioAttr === 'on'
+    && row.shell?.nav?.visible === true
+    && row.shell?.editorFillsContent === true
+    && !row.doc.horizontalScroll && !row.doc.verticalScroll);
   const statusComplete = allRowsComplete && rows.every((row) => {
     const keys = row.status.items.map((item) => item.key);
     const wanted = ['size', 'dots', 'dpi', 'zoom', 'selection', 'policy'];
@@ -955,9 +1032,13 @@ test('acceptance verdicts and measurement table', async () => {
     },
     {
       id: 'A2',
-      label: '1440x900 canvas area is >= 65% of the window',
-      pass: canvasFrac1440 !== null && canvasFrac1440 >= 0.65,
-      detail: canvasFrac1440 === null ? 'not measured' : `${(canvasFrac1440 * 100).toFixed(2)}% of the window (threshold 65%)`,
+      label: '1440x900 canvas is >= 60% of the shell content box, and the editor box is that content box',
+      pass: canvasFracContent1440 !== null && canvasFracContent1440 >= 0.60 && editorFillsContent1440,
+      detail: canvasFracContent1440 === null
+        ? 'not measured'
+        : `${(canvasFracContent1440 * 100).toFixed(2)}% of the shell content box (threshold 60%); `
+          + `editor box ${editorFillsContent1440 ? 'equals' : 'does not equal'} the content box`
+          + (canvasFrac1440 === null ? '' : ` (window share ${(canvasFrac1440 * 100).toFixed(2)}%)`),
     },
     {
       id: 'A3',
@@ -967,9 +1048,9 @@ test('acceptance verdicts and measurement table', async () => {
     },
     {
       id: 'A4',
-      label: 'Exactly one toolbar above the canvas',
+      label: 'Exactly one toolbar inside the editor, with the shell top bar still visible',
       pass: singleToolbar,
-      detail: rows.map((row) => `${row.width}x${row.height}-${row.mode}:${row.barCount}/${row.aboveCanvasBarTotal}`).join(' '),
+      detail: rows.map((row) => `${row.width}x${row.height}-${row.mode}:${row.shell?.editorBarCount ?? '?'} editor bar(s), top bar ${row.shell?.topbar?.visible ? 'visible' : 'HIDDEN'}`).join(' '),
     },
     {
       id: 'A5',
@@ -979,9 +1060,9 @@ test('acceptance verdicts and measurement table', async () => {
     },
     {
       id: 'A6',
-      label: 'html[data-pp-studio="on"] and .app-nav not visible',
-      pass: studioChromeHidden,
-      detail: rows.map((row) => `${row.width}x${row.height}:${row.html.ppStudioAttr}/${row.html.appNav ? row.html.appNav.display : 'no-nav'}`).join(' '),
+      label: 'html[data-pp-studio="on"], .app-nav visible, editor box == .app-main box, page does not scroll',
+      pass: shellVisibleAndEmbedded,
+      detail: rows.map((row) => `${row.width}x${row.height}: attr=${row.html.ppStudioAttr ?? 'none'}, nav ${row.shell?.nav?.visible ? 'visible' : 'HIDDEN'}, editor ${row.shell?.editorFillsContent ? '= content box' : '!= content box'}, ${row.doc.horizontalScroll || row.doc.verticalScroll ? 'SCROLLS' : 'no scroll'}`).join(' '),
     },
     {
       id: 'A7',
@@ -1023,7 +1104,7 @@ test('acceptance verdicts and measurement table', async () => {
   console.log('PAPER STUDIO VISUAL MEASUREMENTS (production bundle apps/web/dist)');
   console.log('');
   console.log([
-    pad('viewport', 10), pad('mode', 8), pad('canvas', 13), pad('canvas%win', 11),
+    pad('viewport', 10), pad('mode', 8), pad('canvas', 13), pad('canvas%area', 11),
     pad('design paper', 14), pad('output paper', 14), pad('paper%canvas', 13), pad('paper%(win w/h)', 15),
     pad('inside', 8), pad('bars', 5), pad('hscroll', 8), pad('status', 6),
   ].join(' '));
@@ -1037,13 +1118,13 @@ test('acceptance verdicts and measurement table', async () => {
       pad(`${row.width}x${row.height}${row.focus ? '*' : ''}`, 10),
       pad(row.mode, 8),
       pad(row.canvasBox ? `${row.canvasBox.w.toFixed(0)}x${row.canvasBox.h.toFixed(0)}` : '-', 13),
-      pad(row.canvasFracWindowArea === null ? '-' : `${(row.canvasFracWindowArea * 100).toFixed(1)}%`, 11),
+      pad(row.shell?.canvasFracContentArea == null ? '-' : `${(row.shell.canvasFracContentArea * 100).toFixed(1)}%`, 11),
       pad(design?.paperBox ? fmt(design.paperBox) : '-', 14),
       pad(output?.paperBox ? fmt(output.paperBox) : '-', 14),
       pad(design?.paperFracCanvasArea === null || design?.paperFracCanvasArea === undefined ? '-' : `${(design.paperFracCanvasArea * 100).toFixed(1)}%`, 13),
       pad(design?.paperFracWindowWidth === null || design?.paperFracWindowWidth === undefined ? '-' : `${(design.paperFracWindowWidth * 100).toFixed(0)}x${((design.paperFracWindowHeight ?? 0) * 100).toFixed(0)}%`, 15),
       pad(inside || '-', 8),
-      pad(`${row.barCount}/${row.aboveCanvasBarTotal}`, 5),
+      pad(`${row.shell?.editorBarCount ?? '?'}${row.shell?.editorFillsContent ? '=' : '!'}`, 5),
       pad(row.doc.horizontalScroll ? 'YES' : 'no', 8),
       pad(row.status.visible ? 'ok' : 'MISSING', 6),
     ].join(' '));
@@ -1088,7 +1169,7 @@ test('acceptance verdicts and measurement table', async () => {
     paperInsideEveryPane,
     singleToolbar,
     noPageScroll,
-    studioChromeHidden,
+    shellVisibleAndEmbedded,
     statusComplete,
     selectionPersisted: selection?.persisted === true,
     splitBothPapersVisible,

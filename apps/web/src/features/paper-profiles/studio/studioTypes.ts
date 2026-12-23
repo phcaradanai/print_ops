@@ -4,8 +4,16 @@ export type StudioMode = 'design' | 'output' | 'split';
 
 export const STUDIO_MODES: readonly StudioMode[] = ['design', 'output', 'split'];
 
-/** Panel width clamps, in pixels: the canvas keeps the remainder. */
-export const RAIL_MIN_PX = 120;
+/**
+ * Panel width clamps, in pixels: the canvas keeps the remainder.
+ *
+ * The rail's minimum is set by the longest ordinary layer name a label carries:
+ * "Specimen QR" is 100 px of text, and a layer row spends 34 px on its glyph, gap
+ * and padding, so 136 px is the first width that shows it on one line (names up to
+ * two lines then wrap instead of ellipsizing). The canvas only gives up 16 px, and
+ * the fit fix hands it 79 px back.
+ */
+export const RAIL_MIN_PX = 136;
 export const RAIL_MAX_PX = 280;
 export const INSPECTOR_MIN_PX = 288;
 export const INSPECTOR_MAX_PX = 440;
