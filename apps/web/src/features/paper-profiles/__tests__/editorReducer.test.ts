@@ -40,13 +40,31 @@ describe('editorReducer', () => {
     expect(editorReducer(changed, { type: 'UNDO' }).form).toEqual(state.form);
   });
 
-  it('keeps the label-cell orientation when only multi-column media dimensions change', () => {
+  it('turns the label cell with the sheet when a multi-column roll resize flips the feed orientation', () => {
     const initial = createEditorState();
     const state = { ...initial, form: { ...initial.form, widthMm: 80, heightMm: 81, orientation: 'portrait' as const,
-      layout: { columns: 2, cellWidthMm: 30, cellHeightMm: 40, columnGapMm: 0, rowPitchMm: 40 } } };
-    const before = getDesignPaperGeometry(state.form);
+      layout: { columns: 2, cellWidthMm: 30, cellHeightMm: 40, columnGapMm: 0, rowPitchMm: 40 } },
+      ux: { ...initial.ux, dynamicFields: [{ ...field('a'), xMm: 10, yMm: 20 }] } };
+    const square = getDesignPaperGeometry(state.form);
+    expect([square.widthMm, square.heightMm]).toEqual([30, 40]);
+    expect(square.rotated).toBe(false);
+
     const changed = editorReducer(state, { type: 'PATCH_FORM', patch: { heightMm: 79 } });
-    expect(getDesignPaperGeometry(changed.form)).toEqual(before);
+    // The reducer keeps the declared feed orientation for a multi-column resize
+    // (the entered sides are authoritative).
+    expect(changed.form.orientation).toBe('portrait');
+    // 80 x 79 is landscape-natural, so a portrait feed now turns the sheet — and
+    // the cell page the canvas draws turns with it. This is the one frame rule
+    // (D1): the canvas, the status bar, the page and the printed document all
+    // use the cell the sheet actually shows, not the transposed sheet frame.
+    const turned = getDesignPaperGeometry(changed.form);
+    expect([turned.widthMm, turned.heightMm]).toEqual([40, 30]);
+    expect(turned.rotated).toBe(true);
+
+    // The field keeps its place on the canvas through that turn.
+    const before = mapPrintablePointToVisual(10, 20, square);
+    const moved = changed.ux.dynamicFields[0]!;
+    expect(mapPrintablePointToVisual(moved.xMm, moved.yMm, turned)).toEqual(before);
   });
 
   it('keeps visible anchors when resizing an imported profile with rotated stored dimensions', () => {

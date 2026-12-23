@@ -109,7 +109,12 @@ export function DimensionsSection({ editor, t, anchorRef, fieldErrors }: {
   const { form, ux } = editor;
   // One shared diagnostic, recomputed on every keystroke, so the card and the
   // save validator can never disagree about whether the layout fits.
-  const layoutDiagnostic = useMemo(() => paperLayoutDiagnostic(form), [form]);
+  // The fields are part of the layout check: with a tiling active, a field
+  // beyond cell 1 is clipped by the printed cell and must be reported.
+  const layoutDiagnostic = useMemo(
+    () => paperLayoutDiagnostic(form, ux.dynamicFields),
+    [form, ux.dynamicFields],
+  );
   // The switch decides what the controls show; the totals below are the tiling
   // the printer will actually lay out (see model/layout.ts).
   const layoutEnabled = isMultiColumnEnabled(form.layout);

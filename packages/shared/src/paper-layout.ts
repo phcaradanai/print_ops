@@ -23,6 +23,7 @@
  * reports "too wide" where the stored frame says "too tall".
  */
 
+import { fieldContentCornersMm } from './field-limits.js';
 import { millimetersToSafeRoundedDots } from './physical-units.js';
 import { getOrientedPaperGeometry, type PaperOrientation } from './rendering.js';
 
@@ -57,11 +58,15 @@ export type PaperLayoutSetting =
   | 'layout.columnGapMm'
   | 'layout.rowPitchMm'
   /** The persisted multi-column switch itself. */
-  | 'layout.enabled';
+  | 'layout.enabled'
+  /** The fields themselves: a fix that focuses one, never one that moves it. */
+  | 'fields';
 
 export type PaperLayoutCategory =
   /** The tiling is larger than the printable area but fits the sheet: margins or layout can fix it. */
   | 'layout-overflow'
+  /** A field's transformed footprint leaves cell 1, so the printed cell clips it. */
+  | 'field-outside-cell'
   /** The tiling is larger than the sheet itself: no margin change can make it fit. */
   | 'physical-limit'
   /** A stored value cannot describe a layout (columns, cell size, gap or pitch). */
@@ -126,6 +131,51 @@ export function resolvePaperLayoutMode(
   return isMultiColumnEnabled(layout) && finiteOr(layout?.columns, 1) > 1 ? 'tiling' : 'single';
 }
 
+/**
+ * One field's physical box, as the layout diagnostic sees it.
+ *
+ * Coordinates are the profile's stored printable millimetres - the same frame
+ * cell 1 starts at - so a field inside cell 1 has `0 <= xMm < cellWidthMm` and
+ * `0 <= yMm < cellHeightMm`. The caller (the editor, the API validator) owns
+ * measuring the box; this module only compares it against the cell.
+ */
+export interface PaperLayoutFieldBox {
+  id: string;
+  /** Operator-facing name, so the diagnostic can name the field it reports. */
+  name: string;
+  /** Anchor on the box's top edge, in stored printable millimetres. */
+  xMm: number;
+  yMm: number;
+  widthMm: number;
+  heightMm: number;
+  align?: 'left' | 'center' | 'right';
+  /** The field's own quarter turn about its anchor, in degrees. */
+  rotationDeg?: number;
+}
+
+export type PaperFieldOverflowSide = 'left' | 'right' | 'top' | 'bottom';
+
+/** How far one field's transformed footprint leaves cell 1, per side. */
+export interface PaperFieldCellOverflow {
+  fieldId: string;
+  fieldName: string;
+  /** Sides the footprint leaves cell 1 on, in left/right/top/bottom order. */
+  sides: PaperFieldOverflowSide[];
+  leftMm: number;
+  leftDots: number;
+  rightMm: number;
+  rightDots: number;
+  topMm: number;
+  topDots: number;
+  bottomMm: number;
+  bottomDots: number;
+  /** Worst per-side overflow, the number the card and the canvas name. */
+  maxMm: number;
+  maxDots: number;
+  /** Footprint bounds in the stored printable frame, for the canvas overlay. */
+  bounds: { minXMm: number; minYMm: number; maxXMm: number; maxYMm: number };
+}
+
 export interface PaperLayoutDiagnosticInput {
   widthMm: number;
   heightMm: number;
@@ -137,6 +187,14 @@ export interface PaperLayoutDiagnosticInput {
   dpi: number;
   /** Die-cut gap between labels; part of the default row pitch only. */
   gapMm?: number | undefined;
+  /**
+   * The profile's field boxes, in stored printable millimetres. When the
+   * tiling is active, any field whose transformed footprint leaves cell 1 is
+   * reported: the printed cell clips it, and nothing on the canvas said so.
+   * Omitted means "no field geometry to check" (a save validator that only
+   * needs the layout rule).
+   */
+  fields?: readonly PaperLayoutFieldBox[] | undefined;
   /**
    * The stored tiling descriptor. Omitted means "no layout": a single label,
    * which this module never reports. A partially filled legacy block is
@@ -205,7 +263,9 @@ export type PaperLayoutFixAction =
   | 'set-margins'
   | 'reset-cell'
   | 'enable-multi-column'
-  | 'remove-layout';
+  | 'remove-layout'
+  /** Select the field so the operator can move it; never moves it for them. */
+  | 'focus-field';
 
 /**
  * An offered fix with an explicit action: the label a button shows, the
@@ -225,6 +285,8 @@ export interface PaperLayoutFix {
   value2Dots?: number;
   /** Column count for `set-columns` / `enable multi-column`. */
   columns?: number;
+  /** The field a `focus-field` fix navigates to (never moves). */
+  fieldId?: string;
   labelKey: string;
   params: Record<string, string | number>;
 }
@@ -243,9 +305,22 @@ export interface PaperLayoutDiagnostic {
   /** What the layout asks for. */
   required: PaperLayoutRequired;
   overflow: PaperLayoutOverflow;
-  /** Largest cell the stored printable area allows, in the stored cell frame. */
+  /**
+   * Active tiling only: every field whose transformed footprint leaves cell 1.
+   * Empty when every field fits the cell (or when no field geometry was given).
+   */
+  fieldOverflows: PaperFieldCellOverflow[];
+  /** Widest single cell the stored printable area allows, in the stored cell frame. */
   maxCellWidthMm: number;
   maxCellWidthDots: number;
+  /**
+   * Largest cell the equal-width tiling equation allows, in the stored cell
+   * frame: `(printable − gaps) / columns`. This is the number the
+   * `set-cell-width` fix writes, so the diagnostics card quotes it and the two
+   * cannot disagree. For a single label it equals the printable width.
+   */
+  largestCellWidthMm: number;
+  largestCellWidthDots: number;
   maxCellHeightMm: number;
   maxCellHeightDots: number;
   /** The setting a fix should focus first. */
@@ -390,6 +465,10 @@ interface DiagnosticParts {
   messageKey: string;
   messageParams: Record<string, string | number>;
   fixes: PaperLayoutFix[];
+  /** Field-overflow rows for a tiling diagnostic; omitted means none. */
+  fieldOverflows?: PaperFieldCellOverflow[] | undefined;
+  /** Equal-width largest cell override for a tiling; omitted means the printable width. */
+  largestCell?: { widthMm: number } | undefined;
   required: {
     columns: number;
     cellWidthMm: number;
@@ -408,6 +487,7 @@ function buildDiagnostic(parts: DiagnosticParts): PaperLayoutDiagnostic {
   const overflowHeightMm = Math.max(0, clean(required.heightMm - printable.printableHeightMm));
   const maxCellWidthMm = Math.max(0, frame.storedPrintableWidthMm);
   const maxCellHeightMm = Math.max(0, frame.storedPrintableHeightMm);
+  const largestCellWidthMm = Math.max(0, parts.largestCell?.widthMm ?? frame.storedPrintableWidthMm);
   return {
     severity: parts.severity,
     category: parts.category,
@@ -450,8 +530,11 @@ function buildDiagnostic(parts: DiagnosticParts): PaperLayoutDiagnostic {
       bottomMm: overflowHeightMm,
       bottomDots: dotsOf(overflowHeightMm, dpi),
     },
+    fieldOverflows: parts.fieldOverflows ?? [],
     maxCellWidthMm: clean(maxCellWidthMm),
     maxCellWidthDots: dotsOf(maxCellWidthMm, dpi),
+    largestCellWidthMm: clean(largestCellWidthMm),
+    largestCellWidthDots: dotsOf(largestCellWidthMm, dpi),
     maxCellHeightMm: clean(maxCellHeightMm),
     maxCellHeightDots: dotsOf(maxCellHeightMm, dpi),
     responsibleSetting: parts.responsibleSetting,
@@ -461,6 +544,151 @@ function buildDiagnostic(parts: DiagnosticParts): PaperLayoutDiagnostic {
     messageParams: parts.messageParams,
     fixes: parts.fixes,
   };
+}
+
+/**
+ * How far each field's transformed footprint leaves cell 1 of the tiling.
+ *
+ * The canvas draws every field once on the sheet, so with a tiling active a
+ * field beyond cell 1's edge is visible inside cell 2 while the printed cell
+ * clips it. The comparison is made where the cells start - the stored
+ * printable frame - and uses the same corner maths as the renderer's field
+ * transform (`fieldContentCornersMm`), so a turned field reports its turned
+ * footprint, never its upright box.
+ */
+function fieldCellOverflows(
+  fields: readonly PaperLayoutFieldBox[] | undefined,
+  cellWidthMm: number,
+  cellHeightMm: number,
+  dpi: number,
+): PaperFieldCellOverflow[] {
+  if (!fields || fields.length === 0) return [];
+  if (!(cellWidthMm > 0) || !(cellHeightMm > 0)) return [];
+  const overflows: PaperFieldCellOverflow[] = [];
+  for (const field of fields) {
+    const xMm = finiteOr(field.xMm, 0);
+    const yMm = finiteOr(field.yMm, 0);
+    const corners = fieldContentCornersMm(
+      {
+        xMm,
+        yMm,
+        widthMm: Math.max(0, finiteOr(field.widthMm, 0)),
+        heightMm: Math.max(0, finiteOr(field.heightMm, 0)),
+        align: field.align === 'center' || field.align === 'right' ? field.align : 'left',
+        ...(field.rotationDeg !== undefined ? { rotationDeg: field.rotationDeg } : {}),
+      },
+      xMm,
+      yMm,
+    );
+    const minXMm = Math.min(...corners.map((corner) => corner.xMm));
+    const minYMm = Math.min(...corners.map((corner) => corner.yMm));
+    const maxXMm = Math.max(...corners.map((corner) => corner.xMm));
+    const maxYMm = Math.max(...corners.map((corner) => corner.yMm));
+    const leftMm = Math.max(0, -minXMm);
+    const rightMm = Math.max(0, maxXMm - cellWidthMm);
+    const topMm = Math.max(0, -minYMm);
+    const bottomMm = Math.max(0, maxYMm - cellHeightMm);
+    if (leftMm <= LAYOUT_EPSILON_MM && rightMm <= LAYOUT_EPSILON_MM
+      && topMm <= LAYOUT_EPSILON_MM && bottomMm <= LAYOUT_EPSILON_MM) continue;
+    const sides: PaperFieldOverflowSide[] = [];
+    if (leftMm > LAYOUT_EPSILON_MM) sides.push('left');
+    if (rightMm > LAYOUT_EPSILON_MM) sides.push('right');
+    if (topMm > LAYOUT_EPSILON_MM) sides.push('top');
+    if (bottomMm > LAYOUT_EPSILON_MM) sides.push('bottom');
+    const maxMm = Math.max(leftMm, rightMm, topMm, bottomMm);
+    overflows.push({
+      fieldId: field.id,
+      fieldName: field.name,
+      sides,
+      leftMm: clean(leftMm),
+      leftDots: dotsOf(leftMm, dpi),
+      rightMm: clean(rightMm),
+      rightDots: dotsOf(rightMm, dpi),
+      topMm: clean(topMm),
+      topDots: dotsOf(topMm, dpi),
+      bottomMm: clean(bottomMm),
+      bottomDots: dotsOf(bottomMm, dpi),
+      maxMm: clean(maxMm),
+      maxDots: dotsOf(maxMm, dpi),
+      bounds: { minXMm: clean(minXMm), minYMm: clean(minYMm), maxXMm: clean(maxXMm), maxYMm: clean(maxYMm) },
+    });
+  }
+  return overflows;
+}
+
+/**
+ * The diagnostic for "the tiling fits, but these fields do not fit the cell".
+ *
+ * It is a genuine print defect (the page is clipped to one cell), so it is an
+ * error; the offered fixes only navigate to the field - nothing may move a
+ * field on its own.
+ */
+function fieldOutsideCellDiagnostic(input: {
+  frame: PaperLayoutFrame;
+  dpi: number;
+  columns: number;
+  cellWidthMm: number;
+  cellHeightMm: number;
+  columnGapMm: number;
+  usedWidthMm: number;
+  largestCellWidthMm: number;
+  fieldOverflows: PaperFieldCellOverflow[];
+}): PaperLayoutDiagnostic {
+  const { frame, dpi, fieldOverflows } = input;
+  const worst = fieldOverflows.reduce((a, b) => (b.maxMm > a.maxMm ? b : a));
+  const sideSet = new Set<PaperFieldOverflowSide>();
+  for (const overflow of fieldOverflows) for (const side of overflow.sides) sideSet.add(side);
+  const horizontal = sideSet.has('left') || sideSet.has('right');
+  const vertical = sideSet.has('top') || sideSet.has('bottom');
+  const axis: PaperLayoutAxis = horizontal ? (vertical ? 'both' : 'width') : 'height';
+  const names = fieldOverflows.map((overflow) => overflow.fieldName).join(', ');
+  return buildDiagnostic({
+    severity: 'error',
+    category: 'field-outside-cell',
+    mode: 'tiling',
+    axis,
+    frame,
+    dpi,
+    responsibleSetting: 'fields',
+    calculation: `cell ${mmText(input.cellWidthMm)} × ${mmText(input.cellHeightMm)} mm · `
+      + `${fieldOverflows.length} outside · worst ${mmText(worst.maxMm)} mm (${dotsOf(worst.maxMm, dpi)} dots) `
+      + `${worst.sides.join(' + ')}`,
+    message: (fieldOverflows.length === 1
+      ? '1 field is outside cell 1'
+      : `${fieldOverflows.length} fields are outside cell 1`)
+      + ` of the ${input.columns}-column tiling (${mmText(input.cellWidthMm)} × ${mmText(input.cellHeightMm)} mm): `
+      + `${names}. The printed cell clips them; select a field to move it back into the cell.`,
+    messageKey: 'layout.diagnostic.fieldOutsideCell',
+    messageParams: {
+      count: fieldOverflows.length,
+      fields: names,
+      columns: input.columns,
+      cellWidthMm: mmText(input.cellWidthMm),
+      cellHeightMm: mmText(input.cellHeightMm),
+      fieldName: worst.fieldName,
+      maxMm: mmText(worst.maxMm),
+      maxDots: dotsOf(worst.maxMm, dpi),
+      maxSide: worst.sides.join(', '),
+    },
+    fixes: fieldOverflows.map((overflow) => ({
+      action: 'focus-field' as const,
+      setting: 'fields' as const,
+      fieldId: overflow.fieldId,
+      labelKey: 'layout.diagnostic.fix.focusField',
+      params: { field: overflow.fieldName },
+    })),
+    fieldOverflows,
+    largestCell: { widthMm: input.largestCellWidthMm },
+    required: {
+      columns: input.columns,
+      cellWidthMm: input.cellWidthMm,
+      cellHeightMm: input.cellHeightMm,
+      columnGapMm: input.columnGapMm,
+      usedWidthMm: input.usedWidthMm,
+      widthMm: frame.rotated ? input.cellHeightMm : input.usedWidthMm,
+      heightMm: frame.rotated ? input.usedWidthMm : input.cellHeightMm,
+    },
+  });
 }
 
 /** `75.00 mm (599 dots) > 75.00 − 1.00 − 1.00 = 73.00 mm (583 dots)` */
@@ -709,6 +937,14 @@ export function resolvePaperLayoutDiagnostic(
   const columnGapMm = Math.max(0, finiteOr(gapRaw, 0));
   const rowPitchMm = finiteOr(pitchRaw, cellHeightMm);
   const usedWidthMm = columns * cellWidthMm + Math.max(0, columns - 1) * columnGapMm;
+  // "Largest cell" and the "reduce cell width" fix must be the same equation:
+  // equal-width tiling, (printable − gaps) / columns. Quoting the printable area
+  // there contradicted a fix that named a per-column width.
+  const largestCellWidthMm = Math.max(
+    0,
+    Math.floor(((frame.storedPrintableWidthMm - Math.max(0, columns - 1) * columnGapMm) / columns) * 1e6) / 1e6,
+  );
+  const fieldOverflows = fieldCellOverflows(input.fields, cellWidthMm, cellHeightMm, dpi);
   const computed = [cellWidthMm, cellHeightMm, columnGapMm, rowPitchMm, usedWidthMm];
   if (!computed.every(Number.isFinite)) {
     return buildDiagnostic({
@@ -727,6 +963,8 @@ export function resolvePaperLayoutDiagnostic(
       fixes: [{
         action: 'remove-layout', setting: 'layout', labelKey: 'layout.diagnostic.fix.removeLayout', params: {},
       }],
+      fieldOverflows,
+      largestCell: { widthMm: largestCellWidthMm },
       required: {
         columns,
         cellWidthMm,
@@ -787,6 +1025,8 @@ export function resolvePaperLayoutDiagnostic(
           params: { mm: mmText(rowPitchMm) },
         }] : []),
       ],
+      fieldOverflows,
+      largestCell: { widthMm: largestCellWidthMm },
       required: {
         columns,
         cellWidthMm,
@@ -799,7 +1039,20 @@ export function resolvePaperLayoutDiagnostic(
     });
   }
 
-  if (widthOverflowMm <= LAYOUT_EPSILON_MM && heightOverflowMm <= LAYOUT_EPSILON_MM) return null;
+  if (widthOverflowMm <= LAYOUT_EPSILON_MM && heightOverflowMm <= LAYOUT_EPSILON_MM) {
+    if (fieldOverflows.length === 0) return null;
+    return fieldOutsideCellDiagnostic({
+      frame,
+      dpi,
+      columns,
+      cellWidthMm,
+      cellHeightMm,
+      columnGapMm,
+      usedWidthMm,
+      largestCellWidthMm,
+      fieldOverflows,
+    });
+  }
 
   const beyondSheet = usedWidthMm > frame.storedMediaWidthMm + LAYOUT_EPSILON_MM
     || cellHeightMm > frame.storedMediaHeightMm + LAYOUT_EPSILON_MM;
@@ -812,10 +1065,7 @@ export function resolvePaperLayoutDiagnostic(
     : (widthOverflows && heightOverflows ? 'both' : widthOverflows ? 'width' : heightOverflows ? 'height' : 'none');
 
   const fixes: PaperLayoutFix[] = [];
-  const maxCellWidthForColumns = Math.max(
-    0,
-    Math.floor(((frame.storedPrintableWidthMm - (columns - 1) * columnGapMm) / columns) * 1e6) / 1e6,
-  );
+  const maxCellWidthForColumns = largestCellWidthMm;
   if (widthOverflows) {
     const maxColumns = columnGapMm > 0 || cellWidthMm > 0
       ? Math.floor((frame.storedPrintableWidthMm + columnGapMm + LAYOUT_EPSILON_MM) / (cellWidthMm + columnGapMm))
@@ -959,6 +1209,8 @@ export function resolvePaperLayoutDiagnostic(
     messageKey: 'layout.diagnostic.overflow',
     messageParams,
     fixes,
+    fieldOverflows,
+    largestCell: { widthMm: maxCellWidthForColumns },
     required: {
       columns,
       cellWidthMm,

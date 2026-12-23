@@ -21,6 +21,7 @@ import type { PaperProfilePopups } from './hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from './hooks/useCanvasInteraction.js';
 import type { CanvasOptions } from './components/CanvasToolbar.js';
 import { PreviewPanel } from './components/PreviewPanel.js';
+import { statusSizeLabel } from './model/statusLabels.js';
 import { measureFieldBoxes } from './components/PaperCanvas.js';
 import { getDesignPaperGeometry } from './model/geometry.js';
 import { PrintPreview } from './components/PrintPreview.js';
@@ -134,7 +135,10 @@ export function PaperStudio({
   const geometry = useMemo(() => resolveFormGeometry(editor.form, { outputPolicy }), [editor.form, outputPolicy]);
   // One shared layout diagnostic drives the inspector card, the canvas boundary
   // highlight and the save validator, so the three cannot disagree.
-  const layoutDiagnostic = useMemo(() => paperLayoutDiagnostic(editor.form), [editor.form]);
+  const layoutDiagnostic = useMemo(
+    () => paperLayoutDiagnostic(editor.form, editor.ux.dynamicFields),
+    [editor.form, editor.ux.dynamicFields],
+  );
   const selectionCount = editor.selectedFieldIds.length;
   const contextLabel = selectionCount === 0
     ? t('studio.inspector.paperContext')
@@ -302,7 +306,7 @@ export function PaperStudio({
       )}
 
       <footer className="pp-studio__status" role="status">
-        <span data-status="size">{`${Number(geometry.output.widthMm.toFixed(1))} × ${Number(geometry.output.heightMm.toFixed(1))} mm`}</span>
+        <span data-status="size">{statusSizeLabel(geometry)}</span>
         <span data-status="dots">{`${geometry.output.widthDots} × ${geometry.output.heightDots} dots`}</span>
         <span data-status="dpi">{`${geometry.dpi} DPI`}</span>
         <span className="pp-studio__zoom" data-status="zoom">

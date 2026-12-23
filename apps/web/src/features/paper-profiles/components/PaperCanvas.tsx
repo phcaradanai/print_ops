@@ -855,6 +855,66 @@ export function PaperCanvas({
   };
   const singleSelectedId = selectedIds.size === 1 ? selectedFieldId ?? null : null;
 
+  // The cut-away part of every field whose footprint leaves cell 1. The canvas
+  // draws all fields once on the sheet, so without this mark a field sits
+  // visibly inside cell 2 while the printed cell (the page) clips it entirely.
+  // The region is computed in the stored printable frame and mapped through the
+  // same sheet quarter turn the fields are placed with.
+  const fieldOverflowMarks = useMemo(() => {
+    if (!layoutDiagnostic || layoutDiagnostic.fieldOverflows.length === 0) return [];
+    const cellWidthMm = layoutDiagnostic.required.cellWidthMm;
+    const cellHeightMm = layoutDiagnostic.required.cellHeightMm;
+    const visualRect = (x0: number, y0: number, x1: number, y1: number) => {
+      const first = mapPrintablePointToVisual(x0, y0, geometry);
+      const second = mapPrintablePointToVisual(x1, y1, geometry);
+      return {
+        leftMm: Math.min(first.xMm, second.xMm),
+        topMm: Math.min(first.yMm, second.yMm),
+        widthMm: Math.abs(second.xMm - first.xMm),
+        heightMm: Math.abs(second.yMm - first.yMm),
+      };
+    };
+    const marks: Array<{
+      key: string; fieldId: string; leftMm: number; topMm: number; widthMm: number; heightMm: number;
+    }> = [];
+    for (const overflow of layoutDiagnostic.fieldOverflows) {
+      const { bounds } = overflow;
+      const spanY0 = Math.max(bounds.minYMm, 0);
+      const spanY1 = Math.min(bounds.maxYMm, cellHeightMm);
+      if (spanY1 > spanY0) {
+        if (overflow.rightMm > 0 && bounds.maxXMm > cellWidthMm) {
+          marks.push({
+            key: `${overflow.fieldId}-right`, fieldId: overflow.fieldId,
+            ...visualRect(cellWidthMm, spanY0, bounds.maxXMm, spanY1),
+          });
+        }
+        if (overflow.leftMm > 0 && bounds.minXMm < 0) {
+          marks.push({
+            key: `${overflow.fieldId}-left`, fieldId: overflow.fieldId,
+            ...visualRect(bounds.minXMm, spanY0, 0, spanY1),
+          });
+        }
+      }
+      const spanX0 = Math.max(bounds.minXMm, 0);
+      const spanX1 = Math.min(bounds.maxXMm, cellWidthMm);
+      if (spanX1 > spanX0) {
+        if (overflow.bottomMm > 0 && bounds.maxYMm > cellHeightMm) {
+          marks.push({
+            key: `${overflow.fieldId}-bottom`, fieldId: overflow.fieldId,
+            ...visualRect(spanX0, cellHeightMm, spanX1, bounds.maxYMm),
+          });
+        }
+        if (overflow.topMm > 0 && bounds.minYMm < 0) {
+          marks.push({
+            key: `${overflow.fieldId}-top`, fieldId: overflow.fieldId,
+            ...visualRect(spanX0, bounds.minYMm, spanX1, 0),
+          });
+        }
+      }
+    }
+    return marks;
+  }, [layoutDiagnostic, geometry]);
+
   // Compute grid lines
   const gridLinesVertical: number[] = [];
   const gridLinesHorizontal: number[] = [];
@@ -1016,25 +1076,69 @@ export function PaperCanvas({
             rotateHandleLabel={t('page.paperProfiles.rotateFieldHint')}
           />
         ))}
+
+        {/* The overflow region of every field outside cell 1: a hatched band
+            attached to the cell edge it crosses, over the fields it clips. */}
+        {fieldOverflowMarks.map((mark) => (
+          <div
+            key={mark.key}
+            className="pp-canvas-field-overflow"
+            data-field-id={mark.fieldId}
+            aria-hidden="true"
+            style={{
+              left: mark.leftMm * scale,
+              top: mark.topMm * scale,
+              width: Math.max(2, mark.widthMm * scale),
+              height: Math.max(2, mark.heightMm * scale),
+            }}
+          />
+        ))}
       </div>
 
       {layoutDiagnostic?.severity === 'error' && (
         <>
-          {(layoutDiagnostic.axis === 'width' || layoutDiagnostic.axis === 'both') && (
+          {layoutDiagnostic.overflow.widthMm > 0 && (
             <div
               className="pp-canvas-layout-warning pp-canvas-layout-warning--width"
               data-overflow-mm={layoutDiagnostic.overflow.widthMm}
-              style={{ left: pvML + pvPrintW, top: pvMT, height: pvPrintH }}
+              style={{
+                left: pvML + pvPrintW,
+                top: pvMT,
+                height: pvPrintH,
+                // The overflow *region*, not a boundary line: as wide as the
+                // amount that leaves the printable area (clipped by the sheet,
+                // which is all the canvas can show), labelled with the full value.
+                width: Math.max(3, Math.min(
+                  layoutDiagnostic.overflow.widthMm * scale,
+                  Math.max(3, pvW - (pvML + pvPrintW)),
+                )),
+              }}
               aria-hidden="true"
-            />
+            >
+              <span className="pp-canvas-layout-warning__tag">
+                {Number(layoutDiagnostic.overflow.widthMm.toFixed(1))} mm
+              </span>
+            </div>
           )}
-          {(layoutDiagnostic.axis === 'height' || layoutDiagnostic.axis === 'both') && (
+          {layoutDiagnostic.overflow.heightMm > 0 && (
             <div
               className="pp-canvas-layout-warning pp-canvas-layout-warning--height"
               data-overflow-mm={layoutDiagnostic.overflow.heightMm}
-              style={{ top: pvMT + pvPrintH, left: pvML, width: pvPrintW }}
+              style={{
+                top: pvMT + pvPrintH,
+                left: pvML,
+                width: pvPrintW,
+                height: Math.max(3, Math.min(
+                  layoutDiagnostic.overflow.heightMm * scale,
+                  Math.max(3, pvH - (pvMT + pvPrintH)),
+                )),
+              }}
               aria-hidden="true"
-            />
+            >
+              <span className="pp-canvas-layout-warning__tag">
+                {Number(layoutDiagnostic.overflow.heightMm.toFixed(1))} mm
+              </span>
+            </div>
           )}
         </>
       )}

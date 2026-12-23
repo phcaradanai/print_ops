@@ -11,6 +11,7 @@ import {
   qrQuietZoneUpperBoundMm,
   resolvePaperLayoutDiagnostic,
   resolveRenderTransform,
+  type PaperLayoutFieldBox,
   resolveRenderTransformFrame,
   type FieldContentBounds,
   type FieldContentBox,
@@ -23,6 +24,7 @@ import { PAPER_OUTPUT_POLICIES } from '@printerops/domain';
 import type { DynamicField, PaperForm, ValidationIssue } from './types.js';
 import { DEFAULT_BARCODE_HEIGHT_MM, DEFAULT_BARCODE_WIDTH_MM, DEFAULT_QR_SIZE_MM } from './defaults.js';
 import { getDesignPaperGeometry } from './geometry.js';
+import { measureFieldBoxMm } from './outputGeometry.js';
 
 type PaperFormForValidation = Pick<
   PaperForm,
@@ -63,7 +65,35 @@ function formOrientation(form: PaperFormForValidation): 'portrait' | 'landscape'
  * save validator both read this one object, so what the operator is told and
  * what blocks a save cannot drift apart.
  */
-export function paperLayoutDiagnostic(form: PaperFormForValidation): PaperLayoutDiagnostic | null {
+/** One field's physical box in the stored printable frame, for the diagnostic. */
+function fieldLayoutBox(field: DynamicField): PaperLayoutFieldBox {
+  const box = measureFieldBoxMm(field);
+  return {
+    id: field.id,
+    name: field.label || field.key || field.id,
+    xMm: Number.isFinite(field.xMm) ? field.xMm : 0,
+    yMm: Number.isFinite(field.yMm) ? field.yMm : 0,
+    widthMm: box.widthMm,
+    heightMm: box.heightMm,
+    align: field.align,
+    ...(field.rotation !== undefined ? { rotationDeg: field.rotation } : {}),
+  };
+}
+
+/**
+ * The structured layout diagnostic for a form, or `null` when the layout is
+ * valid (or absent, or a single label). The editor's diagnostics card and the
+ * save validator both read this one object, so what the operator is told and
+ * what blocks a save cannot drift apart.
+ *
+ * Pass the fields when the caller can measure them: with a tiling active, a
+ * field whose footprint leaves cell 1 is clipped by the printed cell, and the
+ * diagnostic reports it (category `field-outside-cell`).
+ */
+export function paperLayoutDiagnostic(
+  form: PaperFormForValidation,
+  fields?: readonly DynamicField[],
+): PaperLayoutDiagnostic | null {
   if (!form.layout) return null;
   return resolvePaperLayoutDiagnostic({
     widthMm: form.widthMm,
@@ -75,6 +105,7 @@ export function paperLayoutDiagnostic(form: PaperFormForValidation): PaperLayout
     orientation: formOrientation(form),
     dpi: form.dpi,
     ...(form.gapMm !== undefined ? { gapMm: form.gapMm } : {}),
+    ...(fields && fields.length > 0 ? { fields: fields.map(fieldLayoutBox) } : {}),
     layout: form.layout,
   });
 }

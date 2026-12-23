@@ -1159,6 +1159,13 @@ html[data-pp-studio='on'] .app-content {
   flex-wrap: wrap;
 }
 
+/* At the 288 px inspector the four rotation presets shared the angle box's row
+ * and were squeezed to 26 px, clipping "180°"/"270°" by 4 px. The group owns a
+ * full row, so every chip fits its content. */
+.pp-studio .pp-rotation-presets {
+  grid-column: 1 / -1;
+}
+
 .pp-studio .pp-section-anchor .ui-switch {
   grid-column: 1 / -1;
 }

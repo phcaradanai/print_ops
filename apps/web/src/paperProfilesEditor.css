@@ -152,9 +152,12 @@
 }
 
 .paper-profiles-page .pp-rotation-preset {
-  min-width: 0;
+  /* Fit the label: "180°" needs ~30 px, and a zero min-width let the four chips
+   * shrink to 26 px and clip it at the inspector width. */
+  min-width: max-content;
   min-height: 32px;
   padding: 0.25rem 0.4rem;
+  white-space: nowrap;
   border: 1px solid var(--neutral-border-strong);
   border-radius: var(--rounded-sm);
   background: var(--neutral-surface);
@@ -570,6 +573,23 @@
  */
 .paper-profiles-page .pp-canvas-field {
   position: absolute;
+  /* The button is a positioning frame and a hit target, never a surface: the
+   * printed span it mirrors has no background, border or padding. Without this
+   * reset the browser painted its default button face (rgb(240,240,240)) plus
+   * 1 px border and 6 px side padding behind every text field, extending past
+   * the glyphs and cutting Thai marks at the top. Fixed px chrome would also be
+   * more millimetres the smaller the canvas is drawn. The ::before below is the
+   * layout-free grab target, and focus/selection use outlines. */
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  overflow: visible;
 }
 
 .paper-profiles-page .pp-canvas-field::before {
@@ -594,6 +614,29 @@
 .paper-profiles-page .pp-props { display: grid; gap: var(--spacing-sm); padding: var(--spacing-sm) var(--spacing-lg); border-top: 1px solid var(--neutral-border); background: var(--neutral-paper); }
 .paper-profiles-page .pp-props__header { display: flex; align-items: center; gap: var(--spacing-sm); min-width: 0; }
 .paper-profiles-page .pp-props__header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The field header carries five icon actions. Sharing one 288 px row left the
+ * name 33 px wide for a 138–148 px string ("S…", "Patie…"), so the name gets a
+ * full row and wraps to two lines; the actions share the row below. */
+.paper-profiles-page .pp-props__header--field { flex-wrap: wrap; row-gap: var(--spacing-xs); }
+.paper-profiles-page .pp-props__header--field strong {
+  order: -1;
+  flex: 1 1 100%;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  line-height: 1.3;
+}
+.paper-profiles-page .pp-props__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2xs);
+  margin-inline-start: auto;
+}
 .paper-profiles-page .pp-props__unit, .paper-profiles-page .pp-props__label, .paper-profiles-page .pp-props__hint { color: var(--neutral-text-muted); font-size: var(--font-label-size); margin: 0; }
 .paper-profiles-page .pp-props__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-sm); }
 .paper-profiles-page .pp-props__num { display: inline-flex; align-items: center; gap: 0.25rem; padding-left: 0.5rem; border: 1px solid var(--neutral-border); border-radius: 6px; background: var(--neutral-surface); cursor: text; }

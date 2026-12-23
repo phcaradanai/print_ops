@@ -1035,11 +1035,22 @@ async function installSelectionProbe(page: Page, surface: SelectionSurface = 'ca
     if (!field) throw new Error('selection target field is missing');
     const probe: Record<string, any> = { samples: [] as SelectionSample[], pending: null, running: true };
     state.selection = probe;
+    // The selection ring is painted on the field's printed content layer, not
+    // on the `.pp-canvas-field` wrapper: the wrapper is the unturned, aligned
+    // box every measurement and hit test reads, so its own outline is always
+    // `none` (PaperCanvas.tsx:667-669). The ring is an inline `outline` on
+    // `.pp-canvas-field__content` while the field is selected
+    // (PaperCanvas.tsx:686), and the focus ring follows the same layer
+    // (canvas.css:130-138). The paint signal is therefore `aria-pressed` plus a
+    // non-zero outline on that content layer, sampled once per frame: the first
+    // frame in which it is observable is the frame the ring is composited.
     const ringVisible = () => {
       const element = container.querySelector(selector);
       if (!element) return false;
       if (element.getAttribute('aria-pressed') !== 'true') return false;
-      const style = getComputedStyle(element);
+      const content = element.querySelector('.pp-canvas-field__content');
+      if (!content) return false;
+      const style = getComputedStyle(content);
       return style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0;
     };
     field.addEventListener('pointerdown', () => {
@@ -2311,7 +2322,7 @@ test('paper profile studio interaction performance matrix', async ({ page, brows
     zoom: `${WHEEL_EVENTS} ctrl+wheel events over the expanded canvas stage; the shared useCanvasViewport zooms about the cursor and publishes data-canvas-zoom / data-canvas-scale`,
     pan: `${WHEEL_EVENTS} plain-wheel events over the expanded canvas stage; the shared useCanvasViewport pans its transformed content, so the stage itself never scrolls (asserted)`,
     edit: `${EDIT_ROUNDS} rounds x ${KEYS_PER_ROUND} keystrokes into the inspector "X (mm)" numeric input`,
-    selection: `${SELECTION_SAMPLES} x (clear the current selection, then click the target) on each of the three surfaces that share the viewport model: ${SURFACE_TITLES.canvas}, ${SURFACE_TITLES.expanded}, ${SURFACE_TITLES.fullscreen}; commit = MutationObserver on aria-pressed/style, paint = first frame the ring is observable`,
+    selection: `${SELECTION_SAMPLES} x (clear the current selection, then click the target) on each of the three surfaces that share the viewport model: ${SURFACE_TITLES.canvas}, ${SURFACE_TITLES.expanded}, ${SURFACE_TITLES.fullscreen}; commit = MutationObserver on aria-pressed/style, paint = first frame the ring's outline is observable on the printed content layer (.pp-canvas-field__content)`,
     selectionSurfaces: 'canvas and fullscreen clear with Escape (stage keyboard contract); the expanded dialog moves the selection through its own field list, because the modal focus trap owns Escape',
     viewportParity: 'normal, expanded and fullscreen all mount useCanvasViewport: the probe reads data-canvas-scale / data-canvas-base-scale from each surface, checks ctrl+wheel zoom about the cursor and plain-wheel pan on the expanded stage, and re-checks zoom/pan/base-scale in fullscreen',
     idle: `${BASELINE_MS} ms with nothing happening: the environment floor`,

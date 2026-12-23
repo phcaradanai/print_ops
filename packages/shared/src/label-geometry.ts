@@ -93,6 +93,44 @@ export function normaliseFieldRotation(value: unknown): QuarterTurn {
   return toQuarterTurn(value);
 }
 
+/**
+ * The orientation a width x height rectangle describes on its own.
+ *
+ * Orientation is a property of the media, so a rectangle that becomes its own
+ * media (one cell of a multi-column tiling) has its own answer: a 47 x 71 mm
+ * cell is portrait even when it was cut from a landscape 100 x 75 mm sheet.
+ */
+export function naturalOrientation(widthMm: number, heightMm: number): PaperOrientation {
+  return widthMm > heightMm ? 'landscape' : 'portrait';
+}
+
+/**
+ * The orientation the *printed page* of one tiling cell has.
+ *
+ * A tiling job prints one cell as its own page, and the design canvas draws
+ * that page exactly as the cell appears on the oriented sheet: when the sheet
+ * is turned for the printer, the cell is turned with it. The stored profile
+ * orientation describes the sheet, not the cell, so it cannot be reused as-is;
+ * doing that printed a 47 x 71 mm portrait cell as a transposed 71 x 47 mm page
+ * (fields mapped through the wrong axis, content clipped at the right edge).
+ *
+ * `swapped` is chosen per cell by `resolveLabelGeometry` (natural orientation
+ * vs the orientation passed here), so the answer is the orientation that makes
+ * the cell's page swap iff the sheet swaps.
+ */
+export function pageOrientationForCell(input: {
+  widthMm: number;
+  heightMm: number;
+  orientation: PaperOrientation;
+  cellWidthMm: number;
+  cellHeightMm: number;
+}): PaperOrientation {
+  const sheetRotated = naturalOrientation(input.widthMm, input.heightMm) !== input.orientation;
+  const cellNatural = naturalOrientation(input.cellWidthMm, input.cellHeightMm);
+  if (!sheetRotated) return cellNatural;
+  return cellNatural === 'landscape' ? 'portrait' : 'landscape';
+}
+
 export interface LabelMarginsMm {
   topMm: number;
   rightMm: number;
@@ -281,7 +319,7 @@ export function resolveLabelGeometry(input: LabelGeometryInput): LabelGeometry {
   const widthMm = finiteOr(input.widthMm, 0);
   const heightMm = finiteOr(input.heightMm, 0);
   const orientation: PaperOrientation = input.orientation === 'portrait' ? 'portrait' : 'landscape';
-  const natural: PaperOrientation = widthMm > heightMm ? 'landscape' : 'portrait';
+  const natural = naturalOrientation(widthMm, heightMm);
   // Orientation is a media swap, not a content transform: it also carries the
   // margins round with it, so "top" stays the physical top of the fed sheet.
   const swapped = natural !== orientation;

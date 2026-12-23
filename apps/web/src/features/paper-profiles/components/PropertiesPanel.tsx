@@ -304,20 +304,25 @@ function FieldProperties({ field, editor, t, measureSelection, snapping }: {
 
   return (
     <>
-      <header className="pp-props__header">
+      {/* The name owns a full row and may wrap to two lines; the five icon
+          actions share the row below. In one 288 px row they left the name 33 px
+          ("S…", "Patie…") for a 138–148 px string. */}
+      <header className="pp-props__header pp-props__header--field">
         <span className="pp-field-type-badge">{field.type === 'qrcode' ? 'QR' : field.type}</span>
         <strong>{field.label || field.key || t('page.paperProfiles.untitledField')}</strong>
-        <IconButton icon={<span aria-hidden="true">{field.locked ? '🔒' : '🔓'}</span>}
-          label={t(field.locked ? 'page.paperProfiles.unlockField' : 'page.paperProfiles.lockField')}
-          active={Boolean(field.locked)} onClick={() => editor.toggleLock(field.id)} />
-        <IconButton icon={<span aria-hidden="true">⤒</span>} label={t('page.paperProfiles.bringToFront')}
-          onClick={() => editor.reorderFields(field.id, 'front')} />
-        <IconButton icon={<span aria-hidden="true">⤓</span>} label={t('page.paperProfiles.sendToBack')}
-          onClick={() => editor.reorderFields(field.id, 'back')} />
-        <IconButton icon={<PaperProfileIcon name="copy" />} label={t('page.paperProfiles.duplicateField')}
-          onClick={() => editor.duplicateField(field.id)} />
-        <IconButton icon={<PaperProfileIcon name="trash" />} label={t('page.paperProfiles.remove')}
-          onClick={() => editor.deleteField(field.id)} />
+        <span className="pp-props__actions">
+          <IconButton icon={<span aria-hidden="true">{field.locked ? '🔒' : '🔓'}</span>}
+            label={t(field.locked ? 'page.paperProfiles.unlockField' : 'page.paperProfiles.lockField')}
+            active={Boolean(field.locked)} onClick={() => editor.toggleLock(field.id)} />
+          <IconButton icon={<span aria-hidden="true">⤒</span>} label={t('page.paperProfiles.bringToFront')}
+            onClick={() => editor.reorderFields(field.id, 'front')} />
+          <IconButton icon={<span aria-hidden="true">⤓</span>} label={t('page.paperProfiles.sendToBack')}
+            onClick={() => editor.reorderFields(field.id, 'back')} />
+          <IconButton icon={<PaperProfileIcon name="copy" />} label={t('page.paperProfiles.duplicateField')}
+            onClick={() => editor.duplicateField(field.id)} />
+          <IconButton icon={<PaperProfileIcon name="trash" />} label={t('page.paperProfiles.remove')}
+            onClick={() => editor.deleteField(field.id)} />
+        </span>
       </header>
 
       <PanelSection title={t('page.paperProfiles.positionAndSize')}>

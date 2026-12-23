@@ -9,6 +9,7 @@
 
 import {
   isTilingLayout,
+  pageOrientationForCell,
   renderLabelDocumentHtml,
   resolveLabelGeometry,
   summarizeLabelOutput,
@@ -64,11 +65,24 @@ export function resolveFormGeometry(
   // One cell per job only while the switch is ON; a switched-off profile prints
   // the whole printable area (the shared model applies the same rule).
   const cellOnly = isTilingLayout(form.layout);
+  const cellWidthMm = form.layout?.cellWidthMm ?? form.widthMm;
+  const cellHeightMm = form.layout?.cellHeightMm ?? form.heightMm;
   return resolveLabelGeometry({
-    widthMm: cellOnly ? form.layout?.cellWidthMm ?? form.widthMm : form.widthMm,
-    heightMm: cellOnly ? form.layout?.cellHeightMm ?? form.heightMm : form.heightMm,
+    widthMm: cellOnly ? cellWidthMm : form.widthMm,
+    heightMm: cellOnly ? cellHeightMm : form.heightMm,
     dpi: form.dpi,
-    orientation: form.orientation,
+    // A cell is its own media: the page must be the cell the canvas draws, not
+    // the transposed page the sheet's stored orientation implies. Reusing the
+    // sheet orientation printed a 47 x 71 mm cell as 71 x 47 mm.
+    orientation: cellOnly
+      ? pageOrientationForCell({
+          widthMm: form.widthMm,
+          heightMm: form.heightMm,
+          orientation: form.orientation,
+          cellWidthMm,
+          cellHeightMm,
+        })
+      : form.orientation,
     marginTopMm: cellOnly ? 0 : form.marginTopMm,
     marginRightMm: cellOnly ? 0 : form.marginRightMm,
     marginBottomMm: cellOnly ? 0 : form.marginBottomMm,

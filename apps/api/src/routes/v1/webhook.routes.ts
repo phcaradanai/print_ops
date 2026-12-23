@@ -14,7 +14,7 @@ import type {
   CallbackTransport,
   JobPriority,
 } from '@printerops/domain';
-import { evaluatePrinterReadiness, snapshotPaperProfileGeometry } from '@printerops/domain';
+import { evaluatePrinterReadiness, paperProfileForCell, snapshotPaperProfileGeometry } from '@printerops/domain';
 import type { DynamicIntakeService } from '../../services/dynamic-intake.service.js';
 import type { CreatePrintJobService } from '../../services/create-print-job.service.js';
 import type { ExecuteJobService } from '../../services/execute-job.service.js';
@@ -273,7 +273,12 @@ export async function webhookRoutes(
     }
 
     // Render the actual print payload
-    const rendered = await deps.renderer.renderPrintPayload(template, body.samplePayload ?? {}, paper);
+    // Sample renders must match what a print produces: one cell for a tiling profile.
+  const rendered = await deps.renderer.renderPrintPayload(
+    template,
+    body.samplePayload ?? {},
+    paper && Number.isFinite(paper.widthMm) && Number.isFinite(paper.heightMm) ? paperProfileForCell(paper) : paper,
+  );
 
     const actorId = actor(req);
 

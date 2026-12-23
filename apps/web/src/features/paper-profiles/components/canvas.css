@@ -118,6 +118,11 @@
 .paper-profiles-page .pp-canvas-field__content {
   position: relative;
   display: block;
+  /* The printed box is the content: the surface has no fixed height, so Thai
+     upper vowels and tone marks that reach past the Latin line box stay visible
+     instead of being cut by a box that stopped at the line height. */
+  height: auto;
+  overflow: visible;
   transform-origin: left top;
 }
 
@@ -125,6 +130,8 @@
  * pointer grips (which sit just outside it) are not clipped away. */
 .paper-profiles-page .pp-canvas-field__ink {
   display: block;
+  height: auto;
+  overflow: visible;
 }
 
 /* The focus ring follows the field, not the wrapper it is positioned in. */
@@ -137,11 +144,17 @@
   outline-offset: 2px;
 }
 
-/* Rotation grip: the pointer drags the field round its own anchor. */
+/* Rotation grip: the pointer drags the field round its own anchor.
+ *
+ * Centred on the box's top-right corner rather than offset beyond it: the grip
+ * lives inside the turned layer, so an offset is turned too and a 90° field left
+ * its grip ~57 px away from every corner. Centred, the grip rotates about the
+ * corner and stays on the turned layer's actual corner. */
 .paper-profiles-page .pp-rotate-handle {
   position: absolute;
-  top: -1.4rem;
-  right: -1.4rem;
+  top: 0;
+  right: 0;
+  transform: translate(50%, -50%);
   width: 0.7rem;
   height: 0.7rem;
   border: 1.5px solid var(--primary);
@@ -214,16 +227,69 @@
 }
 
 /*
- * The printable boundary a tiling crosses (shared layout diagnostic, error
- * severity). Two hairlines, not a tint: the operator must still see the fields
- * and the paper underneath.
+ * The overflow region a tiling crosses (shared layout diagnostic, error
+ * severity). A hatched band, not a hairline: a 2 px line at the printable edge
+ * read as the boundary itself, so a 26 mm overflow had no visual counterpart.
+ * The band is as wide as the overflow (inline style), clipped only by the
+ * sheet, and carries the full millimetre value in a tag.
  */
 .pp-canvas-layout-warning {
   position: absolute;
   z-index: 4;
+  box-sizing: border-box;
   pointer-events: none;
+  border-inline-start: 2px solid var(--state-danger-text);
+  background: repeating-linear-gradient(
+    45deg,
+    color-mix(in srgb, var(--state-danger-text) 45%, transparent) 0 3px,
+    color-mix(in srgb, var(--state-danger-text) 10%, transparent) 3px 7px
+  );
+}
+
+.pp-canvas-layout-warning--height {
+  border-inline-start: 0;
+  border-top: 2px solid var(--state-danger-text);
+}
+
+.pp-canvas-layout-warning__tag {
+  position: absolute;
+  padding: 1px 4px;
+  border-radius: 3px;
   background: var(--state-danger-text);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--state-danger-text) 35%, transparent);
+  color: var(--neutral-surface);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.pp-canvas-layout-warning--width .pp-canvas-layout-warning__tag {
+  top: 2px;
+  right: calc(100% + 4px);
+}
+
+.pp-canvas-layout-warning--height .pp-canvas-layout-warning__tag {
+  left: 2px;
+  bottom: calc(100% + 4px);
+}
+
+/*
+ * A field whose footprint leaves cell 1: the printed cell clips exactly this
+ * part. Hatched and dashed, attached to the cell edge it crosses, so it reads
+ * as a cut-away region rather than another outline.
+ */
+.pp-canvas-field-overflow {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 1px dashed var(--state-danger-text);
+  background: repeating-linear-gradient(
+    45deg,
+    color-mix(in srgb, var(--state-danger-text) 40%, transparent) 0 3px,
+    transparent 3px 7px
+  );
 }
 .pp-canvas-layout-cell {
   position: absolute;
@@ -253,8 +319,9 @@
   z-index: 0;
 }
 
-.pp-canvas-layout-warning--width { width: 2px; }
-.pp-canvas-layout-warning--height { height: 2px; }
+/* Inline width/height carry the real overflow; these are the floor. */
+.pp-canvas-layout-warning--width { min-width: 2px; }
+.pp-canvas-layout-warning--height { min-height: 2px; }
 
 /*
  * Alignment controls in the contextual inspector (the studio column is 288 px).

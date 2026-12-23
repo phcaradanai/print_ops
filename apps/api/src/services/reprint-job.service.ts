@@ -7,6 +7,7 @@ import type {
   TemplateRendererPort,
 } from '@printerops/domain';
 import { generateId, NotFoundError, ValidationError, readRenderTransformOverrides } from '@printerops/shared';
+import { paperProfileForCell } from '@printerops/domain';
 import type { CreatePrintJobService } from './create-print-job.service.js';
 
 export interface ReprintJobInput {
@@ -151,7 +152,12 @@ export class ReprintJobService {
       throw new ValidationError(`Original print template '${templateCode}' is unavailable`);
     }
     const paperProfileId = original.paperProfileId ?? template.paperProfileId;
-    const paper = paperProfileId ? await this.papers.findById(paperProfileId) : undefined;
+    const storedPaper = paperProfileId ? await this.papers.findById(paperProfileId) : undefined;
+    // A multi-column profile prints a single label cell: reduce it exactly like the
+    // original job did, otherwise the reprint composes the whole sheet.
+    const paper = storedPaper && Number.isFinite(storedPaper.widthMm) && Number.isFinite(storedPaper.heightMm)
+      ? paperProfileForCell(storedPaper)
+      : storedPaper;
     if (!paper) {
       throw new ValidationError('Original paper profile is unavailable');
     }

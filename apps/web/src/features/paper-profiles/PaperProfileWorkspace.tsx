@@ -26,6 +26,7 @@ import { EditorViewModes, OutputPolicyControl } from './components/EditorViewMod
 import { StudioLayersPanel } from './components/StudioLayersPanel.js';
 import { StudioShell, type StudioMode } from './components/StudioShell.js';
 import { resolveFormGeometry } from './model/labelGeometry.js';
+import { statusDotsLabel, statusSizeLabel } from './model/statusLabels.js';
 import { countAffectedElements, effectiveScalePercent } from './model/outputPolicy.js';
 import { PageLayout } from '../../components/PageLayout.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
@@ -332,8 +333,8 @@ function statusFor(
   const geometry = resolveFormGeometry(editor.form, { outputPolicy });
   const selected = editor.state.selectedFieldId;
   return {
-    sizeLabel: `${Number(geometry.output.widthMm.toFixed(1))} × ${Number(geometry.output.heightMm.toFixed(1))} mm`,
-    dpiLabel: `${geometry.dpi} DPI · ${geometry.output.widthDots} × ${geometry.output.heightDots}`,
+    sizeLabel: statusSizeLabel(geometry),
+    dpiLabel: statusDotsLabel(geometry),
     zoomLabel: `${zoomPercent}%`,
     selectionLabel: selected
       ? t('studio.status.selectionOne' as never)

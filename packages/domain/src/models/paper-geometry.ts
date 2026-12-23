@@ -1,4 +1,4 @@
-import type { PaperOutputPolicy, PaperProfile, PaperProfileLayout } from './template.js';
+import type { Orientation, PaperOutputPolicy, PaperProfile, PaperProfileLayout } from './template.js';
 import {
   isMultiColumnEnabled,
   isTilingPaperLayout,
@@ -201,6 +201,27 @@ export function snapshotPaperProfileGeometry(profile: GeometryInput): ResolvedPa
  * its root box and barcode coordinates cannot spill into the neighbouring
  * columns.
  */
+/** The orientation a width x height rectangle describes on its own. */
+function naturalOrientation(widthMm: number, heightMm: number): Orientation {
+  return widthMm > heightMm ? 'landscape' : 'portrait';
+}
+
+/**
+ * The printed page orientation of one tiling cell.
+ *
+ * A cell is its own media, so its orientation is a property of the cell, not
+ * of the sheet it was cut from. It must also follow the sheet's turn, because
+ * the design canvas draws the cell as it appears on the oriented sheet: the
+ * same rule as `pageOrientationForCell` in @printerops/shared, which the
+ * renderer and the editor use.
+ */
+function pageOrientationForCell(profile: PaperProfile, cellWidthMm: number, cellHeightMm: number): Orientation {
+  const sheetRotated = naturalOrientation(profile.widthMm, profile.heightMm) !== profile.orientation;
+  const cellNatural = naturalOrientation(cellWidthMm, cellHeightMm);
+  if (!sheetRotated) return cellNatural;
+  return cellNatural === 'landscape' ? 'portrait' : 'landscape';
+}
+
 export function paperProfileForCell(profile: PaperProfile): PaperProfile {
   const geometry = resolvePaperProfileGeometry(profile);
   // The resolved mode, not the stored column count: a profile switched off keeps
@@ -210,6 +231,11 @@ export function paperProfileForCell(profile: PaperProfile): PaperProfile {
     ...profile,
     widthMm: geometry.layout.cellWidthMm,
     heightMm: geometry.layout.cellHeightMm,
+    // The cell page must be the cell the canvas draws: the stored sheet
+    // orientation describes the sheet, and reusing it transposed a portrait
+    // cell (47 x 71) into a landscape page (71 x 47) — the printed label came
+    // out with every field mapped through the wrong axis and clipped.
+    orientation: pageOrientationForCell(profile, geometry.layout.cellWidthMm, geometry.layout.cellHeightMm),
     marginTopMm: 0,
     marginRightMm: 0,
     marginBottomMm: 0,

@@ -109,7 +109,8 @@
  * the mm/dots values and the Thai copy wrap instead of overflowing at the
  * inspector 288 px minimum width.
  */
-.paper-profiles-page .pp-layout-diagnostics {
+.paper-profiles-page .pp-layout-diagnostics,
+.paper-profiles-page .pp-field-overflow {
   display: grid;
   gap: var(--spacing-xs);
   min-width: 0;
@@ -122,7 +123,8 @@
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.paper-profiles-page .pp-layout-diagnostics[data-severity="error"] {
+.paper-profiles-page .pp-layout-diagnostics[data-severity="error"],
+.paper-profiles-page .pp-field-overflow[data-severity="error"] {
   border-color: color-mix(in srgb, var(--state-danger-text) 40%, var(--neutral-border));
   background: var(--state-danger-surface);
 }
@@ -235,6 +237,47 @@
 }
 .paper-profiles-page .pp-layout-diagnostics__hint {
   margin: 0;
+}
+
+/* One field that the printed cell clips, with a navigation-only action: the
+ * card may select the field, never move it. */
+.paper-profiles-page .pp-layout-diagnostics__fields {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+.paper-profiles-page .pp-layout-diagnostics__field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.1rem var(--spacing-xs);
+  min-width: 0;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--state-danger-text) 30%, var(--neutral-border));
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.paper-profiles-page .pp-layout-diagnostics__field:hover {
+  border-color: var(--state-danger-text);
+}
+.paper-profiles-page .pp-layout-diagnostics__field:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+.paper-profiles-page .pp-layout-diagnostics__field-name {
+  grid-column: 1 / -1;
+  min-width: 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.paper-profiles-page .pp-layout-diagnostics__field-overflow {
+  min-width: 0;
+  color: var(--state-danger-text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 /* The control the "go to setting" link moved to, briefly ringed. */
 .paper-profiles-page .is-layout-diagnostic-target {

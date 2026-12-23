@@ -20,6 +20,7 @@ import {
 } from './field-format.js';
 import {
   normaliseFieldRotation,
+  pageOrientationForCell,
   printableToDesignPoint,
   resolveLabelGeometry,
   wrapInLabelPage,
@@ -334,12 +335,25 @@ export function resolveLabelPageGeometry(
   // exists so a preview can show what another policy would do. Omitting both
   // means `actual`: 100%, with an over-sized output reported, never shrunk.
   const outputPolicy = options.outputPolicy ?? profile.outputPolicy;
+  // The page of a tiling job is one cell, and that cell is its own media: it
+  // has its own orientation, derived from the sheet's turn and the cell's
+  // proportions. Reusing the sheet's stored orientation here transposed a
+  // portrait cell (47 x 71) into a landscape page (71 x 47), which mapped every
+  // field through the wrong axis and clipped the printed label.
+  const cellWidthMm = profile.layout?.cellWidthMm ?? profile.widthMm;
+  const cellHeightMm = profile.layout?.cellHeightMm ?? profile.heightMm;
   const base: LabelGeometryInput = multiColumn
     ? {
-        widthMm: profile.layout?.cellWidthMm ?? profile.widthMm,
-        heightMm: profile.layout?.cellHeightMm ?? profile.heightMm,
+        widthMm: cellWidthMm,
+        heightMm: cellHeightMm,
         dpi: profile.dpi,
-        orientation: profile.orientation,
+        orientation: pageOrientationForCell({
+          widthMm: profile.widthMm,
+          heightMm: profile.heightMm,
+          orientation: profile.orientation,
+          cellWidthMm,
+          cellHeightMm,
+        }),
         marginTopMm: 0,
         marginRightMm: 0,
         marginBottomMm: 0,

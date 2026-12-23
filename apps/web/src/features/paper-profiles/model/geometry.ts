@@ -1,6 +1,7 @@
 import {
   getOrientedPaperGeometry,
   isTilingLayout,
+  pageOrientationForCell,
   mapPrintablePointToVisual as mapPrintablePointToVisualShared,
   mapVisualPointToPrintable as mapVisualPointToPrintableShared,
   type PaperGeometry,
@@ -42,7 +43,15 @@ export function getDesignPaperGeometry(
     marginRightMm: 0,
     marginBottomMm: 0,
     marginLeftMm: 0,
-    orientation: form.orientation,
+    // The cell is its own media, so the design surface turns with the sheet
+    // instead of being transposed by the sheet's stored orientation.
+    orientation: pageOrientationForCell({
+      widthMm: form.widthMm,
+      heightMm: form.heightMm,
+      orientation: form.orientation,
+      cellWidthMm: layout.cellWidthMm,
+      cellHeightMm: layout.cellHeightMm,
+    }),
   });
 }
 

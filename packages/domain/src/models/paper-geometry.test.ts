@@ -243,3 +243,27 @@ describe('domain paper geometry — multi-column switch migration', () => {
     expect(geometry.layout.sizing).toBe('auto');
   });
 });
+
+describe('domain paper geometry — a tiling cell is its own media', () => {
+  it('reduces a portrait cell to a portrait page on a landscape sheet', () => {
+    const cell = paperProfileForCell(profileWith({
+      columns: 2, cellWidthMm: 47, cellHeightMm: 71, columnGapMm: 2, rowPitchMm: 73, enabled: true,
+    }));
+    expect(cell.widthMm).toBe(47);
+    expect(cell.heightMm).toBe(71);
+    // 47 x 71 is portrait; reusing the sheet's landscape orientation transposed
+    // the printed page to 71 x 47 and clipped every field.
+    expect(cell.orientation).toBe('portrait');
+  });
+
+  it('turns the cell page with the sheet the printer is fed', () => {
+    const portraitSheet = { ...profileWith({
+      columns: 2, cellWidthMm: 47, cellHeightMm: 71, columnGapMm: 2, rowPitchMm: 73, enabled: true,
+    }), orientation: 'portrait' as const };
+    const cell = paperProfileForCell(portraitSheet);
+    // The design canvas draws this cell as 71 x 47 mm on the turned sheet.
+    expect(cell.widthMm).toBe(47);
+    expect(cell.heightMm).toBe(71);
+    expect(cell.orientation).toBe('landscape');
+  });
+});
