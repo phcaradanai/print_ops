@@ -330,7 +330,7 @@ describe('viewport navigation', () => {
     });
     await flush();
     await act(async () => {
-      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 190, clientY: 170 }));
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, buttons: 4, clientX: 190, clientY: 170 }));
     });
     await flush();
     await act(async () => {
@@ -533,6 +533,7 @@ describe('canvas field dragging under the viewport', () => {
       await act(async () => {
         document.dispatchEvent(new MouseEvent('pointermove', {
           bubbles: true,
+          buttons: 1,
           clientX: startX + 10 * effective,
           clientY: startY,
         }));
@@ -572,7 +573,7 @@ describe('canvas field dragging under the viewport', () => {
     });
     await flush();
     await act(async () => {
-      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 340, clientY: 230 }));
+      window.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, buttons: 1, clientX: 340, clientY: 230 }));
     });
     await flush();
     await act(async () => {
@@ -697,6 +698,7 @@ describe('PreviewPanel viewport wiring', () => {
     await act(async () => {
       document.dispatchEvent(new MouseEvent('pointermove', {
         bubbles: true,
+        buttons: 1,
         clientX: startX + 10 * effective,
         clientY: startY,
       }));

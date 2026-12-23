@@ -259,8 +259,78 @@ export function captureFieldAnchor(
   };
 }
 
-/** The anchor's position on the upright canvas that preserves `anchor` on `form`. */
-export function anchoredVisualPointMm(
+const clampFraction = (value: number) => Math.max(0, Math.min(1, value));
+
+/**
+ * The preset whose point a rectangle currently sits nearest to inside `target`.
+ *
+ * Dragging a field that carries an anchor cannot preserve that anchor by
+ * translation: the offset describes a fixed corner relationship, so a field
+ * dragged to the centre would jump back to its pinned corner on the next paper
+ * or cell resize. Re-capturing means choosing the relationship the field is
+ * actually in now — centre, say — and measuring its offset against that, which
+ * is what this decides.
+ */
+export function nearestPositionPreset(
+  rect: PlacementRectMm,
+  target: PlacementRectMm,
+): FieldPositionPreset {
+  const fraction = (start: number, size: number, targetStart: number, targetSize: number): number => {
+    const span = targetSize - size;
+    if (span > 1e-6) return clampFraction((start - targetStart) / span);
+    // A rectangle wider than its target has no room to slide: its nearer edge wins.
+    return start + size / 2 < targetStart + targetSize / 2 ? 0 : 1;
+  };
+  const nearest = (value: number): 0 | 0.5 | 1 => (value < 0.25 ? 0 : value < 0.75 ? 0.5 : 1);
+  const x = nearest(fraction(rect.xMm, rect.widthMm, target.xMm, target.widthMm));
+  const y = nearest(fraction(rect.yMm, rect.heightMm, target.yMm, target.heightMm));
+  return POSITION_PRESETS.find((preset) => {
+    const fractions = POSITION_PRESET_FRACTIONS[preset];
+    return fractions.xMm === x && fractions.yMm === y;
+  }) ?? 'top-left';
+}
+
+export interface AnchorRebaseInput {
+  anchor: FieldAnchor;
+  /** The field's footprint when the manual move began, in design-canvas millimetres. */
+  footprintMm: PlacementRectMm;
+  /** The field's own anchor point when the move began. */
+  anchorVisualBefore: { xMm: number; yMm: number };
+  /** The field's own anchor point after the move. */
+  anchorVisualAfter: { xMm: number; yMm: number };
+  form: PaperForm;
+}
+
+/**
+ * An anchor re-captured after the operator moved its field by hand.
+ *
+ * A drag translates the field and its footprint by the same delta, so the
+ * stored offset is invariant under a move — which is exactly why a manual move
+ * used to be thrown away by the next resize. Re-capturing therefore re-picks the
+ * preset the footprint now sits at (see `nearestPositionPreset`) and stores the
+ * offset against it, so the next paper or cell resize keeps the field where the
+ * operator put it instead of pulling it back to the old corner.
+ */
+export function rebaseAnchorAfterMove(input: AnchorRebaseInput): FieldAnchor {
+  const { anchor, footprintMm, anchorVisualBefore, anchorVisualAfter, form } = input;
+  const moved: PlacementRectMm = {
+    xMm: footprintMm.xMm + (anchorVisualAfter.xMm - anchorVisualBefore.xMm),
+    yMm: footprintMm.yMm + (anchorVisualAfter.yMm - anchorVisualBefore.yMm),
+    widthMm: footprintMm.widthMm,
+    heightMm: footprintMm.heightMm,
+  };
+  const target = positionTargetRectMm(form, anchor.target) ?? printableRectMm(form);
+  const preset = nearestPositionPreset(moved, target);
+  const pinned = presetPointMm(moved, preset);
+  return {
+    preset,
+    target: anchor.target,
+    offsetXMm: Number((pinned.xMm - anchorVisualAfter.xMm).toFixed(6)),
+    offsetYMm: Number((pinned.yMm - anchorVisualAfter.yMm).toFixed(6)),
+  };
+}
+
+/** The anchor's position on the upright canvas that preserves `anchor` on `form`. */export function anchoredVisualPointMm(
   anchor: FieldAnchor,
   form: PaperForm,
 ): { xMm: number; yMm: number } {

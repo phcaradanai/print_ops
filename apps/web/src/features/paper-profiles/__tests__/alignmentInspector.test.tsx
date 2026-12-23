@@ -195,6 +195,30 @@ describe('snapping switches', () => {
   });
 });
 
+describe('four visually separate groups', () => {
+  it('titles field alignment, text alignment and anchoring separately in the field context', () => {
+    const html = staticMarkup();
+    for (const key of ['fieldAlignmentSection', 'anchorSection', 'textSection', 'textAlignmentSection']) {
+      expect(html, `missing group ${key}`).toContain(`<h4 class="pp-props__section-title">page.paperProfiles.${key}</h4>`);
+    }
+    // Snapping is canvas-wide: the field context keeps it behind one summary row.
+    expect(html).toContain('<summary class="pp-props__summary">page.paperProfiles.snappingTitle</summary>');
+  });
+
+  it('shows the snapping switches open in the paper context, where they belong', () => {
+    const paper = staticMarkup({ field: null });
+    expect(paper).toContain('<h4 class="pp-props__section-title">page.paperProfiles.snappingTitle</h4>');
+    expect(paper).not.toContain('<details class="pp-props__details">');
+    const field = staticMarkup();
+    expect(field).toContain('<details class="pp-props__details">');
+    // Either way the six switches stay reachable.
+    for (const key of ['snapSmartGuides', 'snapToPaper', 'snapToPrintable', 'snapToFields', 'snapToGrid', 'snapRotation']) {
+      expect(paper).toContain(`aria-label="page.paperProfiles.${key}"`);
+      expect(field).toContain(`aria-label="page.paperProfiles.${key}"`);
+    }
+  });
+});
+
 describe('the pad calls the reducer path', () => {
   let container: HTMLDivElement | undefined;
   let root: Root | undefined;

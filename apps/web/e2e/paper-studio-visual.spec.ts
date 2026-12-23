@@ -265,7 +265,17 @@ function assertStatusBar(row: Row, where: string): void {
   expect(row.statusZoom.clusterVisible, `${where}: status zoom cluster present`).toBe(true);
   expect(row.statusZoom.matches, `${where}: status zoom read-out matches canvas data-canvas-zoom`).toBe(true);
   // Anything else in the bar must be a real toggle, not an unreadable read-out.
+  // The exception is the zoom cluster's own value node: it is a labelled read-out
+  // nested inside the labelled "zoom" group (`data-status="zoom-value"`), and it
+  // is asserted to state the canvas percentage rather than to be a control.
   for (const extra of row.status.items.filter((item) => !(REQUIRED_STATUS_KEYS as readonly string[]).includes(item.key))) {
+    if (extra.key === 'zoom-value') {
+      expect(extra.tag, `${where}: the zoom cluster's value node is a read-out`).toBe('span');
+      expect(extra.pressed, `${where}: the zoom cluster's value node is not a toggle`).toBeNull();
+      expect(Number(/(\d+)\s*%/.exec(extra.text)?.[1]), `${where}: the zoom cluster's value node states the canvas percentage (got "${extra.text}")`)
+        .toBe(row.statusZoom.canvasPercent);
+      continue;
+    }
     expect(extra.tag, `${where}: extra status item "${extra.key}" is a control`).toBe('button');
     expect(['true', 'false'], `${where}: extra status item "${extra.key}" has aria-pressed`).toContain(extra.pressed);
   }

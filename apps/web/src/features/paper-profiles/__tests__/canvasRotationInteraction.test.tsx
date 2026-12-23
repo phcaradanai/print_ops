@@ -129,7 +129,9 @@ function printedTransform(): string | undefined {
 }
 
 async function dragTo(point: { clientX: number; clientY: number }): Promise<void> {
-  await act(async () => { document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, ...point })); });
+  // `buttons: 1` is the live pointer's button state; a move with no button down
+  // now ends the gesture (C3), which is the behaviour under test elsewhere.
+  await act(async () => { document.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, buttons: 1, ...point })); });
   await nextFrame();
 }
 

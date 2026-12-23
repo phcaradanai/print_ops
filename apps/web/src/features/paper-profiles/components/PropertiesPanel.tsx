@@ -34,11 +34,21 @@ import { perfBegin, perfEnd } from '../model/perfTrace.js';
  * field's properties, or the paper's when nothing is selected.
  *
  * The panel is organised in the order an operator fixes a label: where the field
- * is (Position & Size), how it is turned (Rotation), how it relates to the paper
- * or cell (Alignment), what it says (Text), how it looks (Appearance), and the
- * canvas-wide switches (Advanced, closed until needed). The three alignment
- * systems are deliberately separate sections: field placement, text alignment
- * inside a field, and the snapping toggles.
+ * is (Position & Size), how it is turned (Rotation), how it is placed on the
+ * paper or cell (Field alignment), the explicit relationship that survives a
+ * resize (Persistent anchor), what it says and how the text lines up inside its
+ * own box (Text, Text alignment), how it looks (Appearance), and the canvas-wide
+ * snapping switches.
+ *
+ * The four alignment systems are deliberately separate, titled groups: field
+ * placement, text alignment, persistent anchoring and snapping. They look
+ * similar (3 × 3 pads, segmented toggles) but do different things, so the panel
+ * never mixes them into one block. Snapping is a paper-wide preference that
+ * lives in the paper context; the field context keeps a single collapsed row so
+ * it stays reachable without pushing the field's own controls down the column.
+ * Explanations live in tooltips/`title` attributes, not in permanently visible
+ * paragraphs, because the inspector column is only 288 px wide in both
+ * languages.
  */
 export function PropertiesPanel({ editor, t, measureSelection, snapOptions, onSnapOptionsChange }: {
   editor: PaperProfileEditor;
@@ -53,14 +63,18 @@ export function PropertiesPanel({ editor, t, measureSelection, snapOptions, onSn
   const field = editor.selectedField;
   const multi = editor.selectedFieldIds.length > 1;
   const snapping = (
-    <SnappingControls options={snapOptions} onChange={onSnapOptionsChange} t={t} />
+    <SnappingControls variant="field" options={snapOptions} onChange={onSnapOptionsChange} t={t} />
+  );
+  // The paper context is the snapping switches' home: open, not hidden behind a
+  // row that competes with a selected field's own controls.
+  const paperSnapping = (
+    <SnappingControls variant="paper" options={snapOptions} onChange={onSnapOptionsChange} t={t} />
   );
   const __ppTree = (
     <section className="pp-props" aria-label={t('page.paperProfiles.propertiesTitle')} aria-live="polite">
       {multi ? <SelectionProperties editor={editor} t={t} measureSelection={measureSelection} snapping={snapping} />
         : field ? <FieldProperties field={field} editor={editor} t={t} measureSelection={measureSelection} snapping={snapping} />
-          : <PaperProperties editor={editor} t={t} snapping={snapping} />}
-      <p className="pp-props__hint">{t('page.paperProfiles.canvasShortcutsHint')}</p>
+          : <PaperProperties editor={editor} t={t} snapping={paperSnapping} />}
     </section>
   );
   perfEnd('PropertiesPanel', __ppRenderStart);
@@ -128,7 +142,7 @@ function SelectionProperties({ editor, t, measureSelection, snapping }: {
         <IconButton icon={<PaperProfileIcon name="trash" />} label={t('page.paperProfiles.remove')}
           onClick={() => editor.deleteFields(editor.selectedFieldIds)} />
       </header>
-      <PanelSection title={t('page.paperProfiles.alignmentSection')}>
+      <PanelSection title={t('page.paperProfiles.fieldAlignmentSection')}>
         <PropRow>
           <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.alignSelection')}>
             {ALIGN_ACTIONS.map((action) => (
@@ -148,9 +162,9 @@ function SelectionProperties({ editor, t, measureSelection, snapping }: {
           </div>
         </PropRow>
         <PositionTargetControl form={editor.form} target={positionTarget.target} onChange={positionTarget.setTarget} t={t} />
-        <PresetPad presetsLabel="page.paperProfiles.alignmentSection"
+        <PresetPad presetsLabel="page.paperProfiles.fieldAlignmentSection"
+          hint={t('page.paperProfiles.positionPresetHint')}
           disabled={!measureSelection} onPreset={applyPreset} t={t} />
-        <p className="pp-props__label">{t('page.paperProfiles.positionPresetHint')}</p>
       </PanelSection>
       {snapping}
     </>
@@ -214,15 +228,17 @@ function PositionTargetControl({ form, target, onChange, t }: {
 }
 
 /** The 3 × 3 pad: a one-time move of the selection into the chosen position. */
-function PresetPad({ presetsLabel, disabled, onPreset, t, activePreset }: {
+function PresetPad({ presetsLabel, hint, disabled, onPreset, t, activePreset }: {
   presetsLabel: string;
+  /** Tooltip explaining that the pad moves once; never a permanently visible paragraph. */
+  hint?: string;
   disabled: boolean;
   onPreset: (preset: FieldPositionPreset) => void;
   t: Translate;
   activePreset?: FieldPositionPreset | undefined;
 }) {
   return (
-    <div className="pp-props__preset-grid" role="group" aria-label={t(presetsLabel)}>
+    <div className="pp-props__preset-grid" role="group" aria-label={t(presetsLabel)} title={hint}>
       {POSITION_PRESETS.map((preset) => {
         const label = t(PRESET_LABELS[preset]);
         return (
@@ -362,12 +378,19 @@ function FieldProperties({ field, editor, t, measureSelection, snapping }: {
         <RotationRow field={field} update={update} t={t} />
       </PanelSection>
 
-      <PanelSection title={t('page.paperProfiles.alignmentSection')}>
+      <PanelSection title={t('page.paperProfiles.fieldAlignmentSection')}>
         <PositionTargetControl form={editor.form} target={positionTarget.target}
           onChange={changeTarget} t={t} />
-        <PresetPad presetsLabel="page.paperProfiles.alignmentSection"
+        <PresetPad presetsLabel="page.paperProfiles.fieldAlignmentSection"
+          hint={t('page.paperProfiles.positionPresetHint')}
           disabled={!measureSelection || Boolean(field.locked)}
           onPreset={applyPreset} t={t} activePreset={activePreset} />
+      </PanelSection>
+
+      {/* Anchoring is an explicit, per-field relationship — off by default and
+          never implied by a preset press — so it owns a titled group of its own
+          instead of sharing the placement pad's block. */}
+      <PanelSection title={t('page.paperProfiles.anchorSection')}>
         <AnchorControl field={field} t={t} onToggle={toggleAnchor}
           disabled={!measureSelection || Boolean(field.locked)} />
       </PanelSection>
@@ -377,25 +400,6 @@ function FieldProperties({ field, editor, t, measureSelection, snapping }: {
           <PropRow>
             <Num prefix="pt" label={t('page.paperProfiles.fieldFontSizePt')} value={field.fontSize}
               normalize={clampFontSize} onChange={(fontSize) => update({ fontSize })} />
-            <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.align')}>
-              {(['left', 'center', 'right'] as const).map((align) => (
-                <button key={align} type="button" aria-pressed={field.align === align}
-                  aria-label={t(`page.paperProfiles.align${align[0].toUpperCase()}${align.slice(1)}`)}
-                  title={t(`page.paperProfiles.align${align[0].toUpperCase()}${align.slice(1)}`)}
-                  onClick={() => update({ align })}>
-                  <AlignGlyph align={align} />
-                </button>
-              ))}
-            </div>
-            <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.textVerticalAlign')}>
-              {VERTICAL_ACTION.map((action) => (
-                <button key={action.align} type="button" aria-pressed={(field.verticalAlign ?? 'top') === action.align}
-                  aria-label={t(action.label)} title={t(action.label)}
-                  onClick={() => update({ verticalAlign: action.align })}>
-                  <Glyph path={action.path} />
-                </button>
-              ))}
-            </div>
             <button type="button" className="pp-props__toggle" aria-pressed={field.bold}
               aria-label={t('page.paperProfiles.bold')} title={t('page.paperProfiles.bold')}
               onClick={() => update({ bold: !field.bold })}><strong>B</strong></button>
@@ -415,7 +419,35 @@ function FieldProperties({ field, editor, t, measureSelection, snapping }: {
               </svg>
             </button>
           </PropRow>
-          <p className="pp-props__label">{t('page.paperProfiles.textVerticalAlignHint')}</p>
+        </PanelSection>
+      )}
+
+      {/* Text alignment is a different system from field alignment: it moves the
+          lines *inside* the field's own box, never the box on the paper. */}
+      {isText && (
+        <PanelSection title={t('page.paperProfiles.textAlignmentSection')}>
+          <PropRow>
+            <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.align')}>
+              {(['left', 'center', 'right'] as const).map((align) => (
+                <button key={align} type="button" aria-pressed={field.align === align}
+                  aria-label={t(`page.paperProfiles.align${align[0].toUpperCase()}${align.slice(1)}`)}
+                  title={t(`page.paperProfiles.align${align[0].toUpperCase()}${align.slice(1)}`)}
+                  onClick={() => update({ align })}>
+                  <AlignGlyph align={align} />
+                </button>
+              ))}
+            </div>
+            <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.textVerticalAlign')}
+              title={t('page.paperProfiles.textVerticalAlignHint')}>
+              {VERTICAL_ACTION.map((action) => (
+                <button key={action.align} type="button" aria-pressed={(field.verticalAlign ?? 'top') === action.align}
+                  aria-label={t(action.label)} title={t(action.label)}
+                  onClick={() => update({ verticalAlign: action.align })}>
+                  <Glyph path={action.path} />
+                </button>
+              ))}
+            </div>
+          </PropRow>
         </PanelSection>
       )}
 
@@ -438,7 +470,6 @@ function FieldProperties({ field, editor, t, measureSelection, snapping }: {
         </PropRow>
       </PanelSection>
 
-      {field.locked && <p className="pp-props__label">{t('page.paperProfiles.fieldLockedHint')}</p>}
       {snapping}
     </>
   );
@@ -473,15 +504,13 @@ function AnchorControl({ field, t, onToggle, disabled }: {
         </button>
         <span className="pp-props__label">{label}</span>
       </div>
-      <p className="pp-props__label" data-field-anchor={field.anchor ? 'on' : 'off'}>
+      <p className="pp-props__label" data-field-anchor={field.anchor ? 'on' : 'off'}
+        title={t(field.anchor ? 'page.paperProfiles.anchorOnHint' : 'page.paperProfiles.anchorFreeHint')}>
         {field.anchor
           ? t('page.paperProfiles.anchorOn')
             .replace('{preset}', t(PRESET_LABELS[field.anchor.preset]))
             .replace('{target}', target)
           : t('page.paperProfiles.anchorFree')}
-      </p>
-      <p className="pp-props__label">
-        {t(field.anchor ? 'page.paperProfiles.anchorOnHint' : 'page.paperProfiles.anchorFreeHint')}
       </p>
     </>
   );
@@ -490,15 +519,19 @@ function AnchorControl({ field, t, onToggle, disabled }: {
 /**
  * The six snap switches, persisted in the canvas options.
  *
- * Closed by default: they are canvas-wide behaviour, not part of the selected
- * field, so they never push the field's own controls down the column. Each switch
- * is an icon button with its name as the tooltip, and a disabled switch (no canvas
- * wired up) stays neutral instead of disappearing.
+ * Snapping is canvas-wide behaviour, so the paper context — where nothing else
+ * competes for the column — shows the switches as a titled group. The field and
+ * multi-selection contexts keep a single collapsed row, so the switches stay
+ * reachable without pushing the field's own controls down a 288 px column.
+ * Each switch is an icon button with its name as the tooltip, and a disabled
+ * switch (no canvas wired up) stays neutral instead of disappearing.
  */
-export function SnappingControls({ options, onChange, t }: {
+export function SnappingControls({ options, onChange, t, variant = 'field' }: {
   options: Partial<SnapOptions> | undefined;
   onChange: ((patch: Partial<SnapOptions>) => void) | undefined;
   t: Translate;
+  /** `paper` renders the group expanded; `field` keeps it behind one summary row. */
+  variant?: 'paper' | 'field';
 }) {
   const current = snapOptionsOf(options);
   const items: { key: keyof SnapOptions; label: string; hint: string; path: string }[] = [
@@ -509,27 +542,37 @@ export function SnappingControls({ options, onChange, t }: {
     { key: 'snapToGrid', label: 'page.paperProfiles.snapToGrid', hint: 'page.paperProfiles.snapToGridHint', path: 'M2 6h12M2 10h12M6 2v12M10 2v12' },
     { key: 'rotationSnapping', label: 'page.paperProfiles.snapRotation', hint: 'page.paperProfiles.snapRotationHint', path: 'M3 8a5 5 0 1 0 2-4M3 2v4h4' },
   ];
+  const switches = (
+    <div className="pp-props__toggle-grid" role="group" aria-label={t('page.paperProfiles.snappingTitle')}
+      title={t('page.paperProfiles.snappingHint')}>
+      {items.map((item) => {
+        const label = t(item.label);
+        const hint = t(item.hint);
+        return (
+          <button key={item.key} type="button"
+            aria-pressed={current[item.key]}
+            aria-label={label}
+            title={`${label}: ${hint}`}
+            disabled={!onChange}
+            onClick={() => onChange?.({ [item.key]: !current[item.key] } as Partial<SnapOptions>)}>
+            <Glyph path={item.path} />
+            <span>{label}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+  if (variant === 'paper') {
+    return (
+      <PanelSection title={t('page.paperProfiles.snappingTitle')}>
+        {switches}
+      </PanelSection>
+    );
+  }
   return (
     <details className="pp-props__details">
       <summary className="pp-props__summary">{t('page.paperProfiles.snappingTitle')}</summary>
-      <p className="pp-props__label">{t('page.paperProfiles.snappingHint')}</p>
-      <div className="pp-props__toggle-grid" role="group" aria-label={t('page.paperProfiles.snappingTitle')}>
-        {items.map((item) => {
-          const label = t(item.label);
-          const hint = t(item.hint);
-          return (
-            <button key={item.key} type="button"
-              aria-pressed={current[item.key]}
-              aria-label={label}
-              title={`${label}: ${hint}`}
-              disabled={!onChange}
-              onClick={() => onChange?.({ [item.key]: !current[item.key] } as Partial<SnapOptions>)}>
-              <Glyph path={item.path} />
-              <span>{label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {switches}
     </details>
   );
 }
@@ -550,39 +593,36 @@ function RotationRow({ field, update, t }: {
   t: Translate;
 }) {
   const rotation = normaliseFieldRotation(field.rotation);
+  const pivotHint = `${t('page.paperProfiles.fieldRotationPivot')} ${t('page.paperProfiles.fieldRotationQuarterTurnOnly')}`;
   return (
-    <>
-      <PropRow>
-        <label className="pp-props__num" title={t('page.paperProfiles.fieldRotationAngle')}>
-          <span aria-hidden="true">⟳</span>
-          <DraftNumberInput
-            controlSize="sm"
-            step="90"
-            aria-label={t('page.paperProfiles.fieldRotationAngle')}
-            value={rotation}
-            // Any angle is accepted; every edit and the commit snap it through the
-            // shared normaliser, so the document only ever holds a quarter turn and
-            // one typing burst is one undo step.
-            normalize={normaliseFieldRotation}
-            onValueChange={(value) => update({ rotation: normaliseFieldRotation(value) })}
-          />
-        </label>
-        <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.fieldRotationPresets')}>
-          {FIELD_ROTATIONS.map((angle) => (
-            <button key={angle} type="button" aria-pressed={rotation === angle}
-              aria-label={`${angle}°`} title={`${angle}°`}
-              onClick={() => update({ rotation: angle })}>
-              {angle}°
-            </button>
-          ))}
-        </div>
-        <IconButton icon={<span aria-hidden="true">↺</span>} label={t('common.reset')}
-          disabled={rotation === 0} onClick={() => update({ rotation: 0 })} />
-      </PropRow>
-      <p className="pp-props__label">
-        {t('page.paperProfiles.fieldRotationPivot')} {t('page.paperProfiles.fieldRotationQuarterTurnOnly')}
-      </p>
-    </>
+    <PropRow>
+      <label className="pp-props__num" title={`${t('page.paperProfiles.fieldRotationAngle')} · ${pivotHint}`}>
+        <span aria-hidden="true">⟳</span>
+        <DraftNumberInput
+          controlSize="sm"
+          step="90"
+          aria-label={t('page.paperProfiles.fieldRotationAngle')}
+          value={rotation}
+          // Any angle is accepted; every edit and the commit snap it through the
+          // shared normaliser, so the document only ever holds a quarter turn and
+          // one typing burst is one undo step.
+          normalize={normaliseFieldRotation}
+          onValueChange={(value) => update({ rotation: normaliseFieldRotation(value) })}
+        />
+      </label>
+      <div className="pp-props__segmented" role="group" aria-label={t('page.paperProfiles.fieldRotationPresets')}
+        title={pivotHint}>
+        {FIELD_ROTATIONS.map((angle) => (
+          <button key={angle} type="button" aria-pressed={rotation === angle}
+            aria-label={`${angle}°`} title={`${angle}°`}
+            onClick={() => update({ rotation: angle })}>
+            {angle}°
+          </button>
+        ))}
+      </div>
+      <IconButton icon={<span aria-hidden="true">↺</span>} label={t('common.reset')}
+        disabled={rotation === 0} onClick={() => update({ rotation: 0 })} />
+    </PropRow>
   );
 }
 

@@ -1,4 +1,5 @@
 const f = require('fs');
+const { execFileSync } = require('child_process');
 const path = require('path');
 const root = path.resolve(__dirname, '../../../..');
 const { assertNoLocalOtaSigningSecret, resolveOtaPublicKey } = require(
@@ -37,6 +38,13 @@ if (f.existsSync(apiStatic)) {
 } else {
   console.warn('[bundle] WARNING: api/dist/static not found');
 }
+
+// The copies above are unstamped. Refresh BOTH packaged static dirs from the
+// current apps/web/dist through the shared script, which also writes
+// static/build-info.json and verifies each copy against web/dist/index.html.
+execFileSync(process.execPath, [path.join(root, 'scripts', 'build-resources.mjs')], {
+  stdio: 'inherit',
+});
 
 // ── Copy SQLite WASM binary (needed by pkg-bundled server.exe) ─────────
 const wasmPath = path.join(root, 'apps', 'api', 'dist', 'sql-wasm.wasm');

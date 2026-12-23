@@ -146,30 +146,70 @@
 
 /* Rotation grip: the pointer drags the field round its own anchor.
  *
- * Centred on the box's top-right corner rather than offset beyond it: the grip
- * lives inside the turned layer, so an offset is turned too and a 90° field left
- * its grip ~57 px away from every corner. Centred, the grip rotates about the
- * corner and stays on the turned layer's actual corner. */
+ * Its *geometry* — size and the outward offset that keeps it clear of the
+ * printed box — is inline, from `model/gesture.ts` (`gripStyle`), so the handle
+ * can never sit over the field again: a press inside the field is always a
+ * move. This rule owns the paint only. */
 .paper-profiles-page .pp-rotate-handle {
-  position: absolute;
-  top: 0;
-  right: 0;
-  transform: translate(50%, -50%);
-  width: 0.7rem;
-  height: 0.7rem;
   border: 1.5px solid var(--primary);
   border-radius: 50%;
   background: var(--neutral-surface);
   cursor: grab;
+  /* Below the resize grips: on a field shorter than ~12 mm the rotation grip's
+     box and the `e` grip's box can meet, and the resize must win that sliver —
+     the operator aiming at an edge midpoint is resizing, not turning. */
+  z-index: 5;
+}
+
+/* Pressed: the grip is holding the field while the pointer orbits the anchor. */
+.paper-profiles-page .pp-rotate-handle:active {
+  cursor: grabbing;
+}
+
+/*
+ * Resize grips: eight per selected field — four corners (`nw`, `ne`, `se`, `sw`)
+ * and four edge midpoints (`n`, `e`, `s`, `w`).
+ *
+ * Like the rotation grip, their geometry is inline and comes from
+ * `model/gesture.ts`: each is a 12 px box positioned relative to the printed
+ * box's unrotated edges, wholly outside it with 6 px of air, and each is carried
+ * by the field's own turn because the whole grip layer is inside the turned
+ * content. The inline style also carries the rotation-aware `cursor`, because a
+ * CSS transform does not turn the pointer cursor the browser resolves. This rule
+ * owns the paint only, so a grip can never sit over the content again.
+ */
+.paper-profiles-page .pp-resize-grip {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px solid var(--primary);
+  border-radius: 2px;
+  background: var(--neutral-surface);
   touch-action: none;
   z-index: 6;
 }
 
-/* A comfortable grab target that does not resize the grip itself. */
-.paper-profiles-page .pp-rotate-handle::before {
-  content: '';
+.paper-profiles-page .pp-resize-grip:hover {
+  border-color: var(--primary-strong);
+  background: var(--state-info-surface);
+}
+
+/* A locked field states the reason with a badge and a `not-allowed` cursor; the
+ * badge sits just inside the field's own top-left corner so it stays visible even
+ * when the field touches the sheet edge, and is inert so it can never intercept
+ * the press that selects the field. */
+.paper-profiles-page .pp-canvas-field__lock {
   position: absolute;
-  inset: -0.4rem;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border-radius: var(--rounded-sm);
+  background: var(--state-warning-surface);
+  color: var(--state-warning-text);
+  pointer-events: none;
+  z-index: 7;
 }
 
 /* Field context menu: fixed so it is not clipped by the viewport scroller. */

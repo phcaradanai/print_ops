@@ -2,6 +2,10 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './apps/web/e2e',
+  // The pointer-interaction verification matrix needs its own static server, one
+  // video per workflow and a single worker, so it ships its own config
+  // (`playwright.interaction-verify.config.ts`) and is not part of this gate.
+  testIgnore: ['**/interaction-verify.spec.ts'],
   // The screenshot/visual specs (webhooks, paper profiles, dimensions) saturate
   // a 16-core host at the default worker count and intermittently exceed the
   // 30s test timeout. Four workers keeps the full run deterministic; every spec

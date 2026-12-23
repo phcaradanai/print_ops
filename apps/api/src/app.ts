@@ -62,6 +62,7 @@ import { InMemoryExportAdapter } from './infra/export/in-memory-export.adapter.j
 import { RbacPermissionPolicy } from './infra/permission/rbac-permission.policy.js';
 import { buildApiKeyAuth, hashApiKey, apiKeyPrefix } from './infra/middleware/api-key.js';
 import { registerApiErrorHandler } from './infra/http/error-handler.js';
+import { createSpaStaticServer } from './infra/http/static-assets.js';
 import { SimpleTemplateRenderer } from './infra/template/simple-template-renderer.js';
 
 import { AdapterRegistry, FakePrinterAdapter, WindowsSpoolerAdapter, CupsPrinterAdapter, RawTcp9100Adapter } from '@printerops/adapters';
@@ -144,7 +145,6 @@ import {
 } from './infra/nats/control-plane-transport.js';
 import { v1PrintFlowRoutes } from './routes/v1/print-flow.routes.js';
 import { join, dirname } from 'node:path';
-import { readFileSync } from 'node:fs';
 import { initDatabase, getDb, probeDatabase } from './infra/db/sqlite.js';
 import { pruneOldRecords, retentionArchiveDirFromEnv, retentionDaysFromEnv, retentionMaxRowsFromEnv } from './infra/db/retention.js';
 import { ReprintJobService } from './services/reprint-job.service.js';
@@ -288,20 +288,18 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
   if (typeof __dirname === 'string') {
     staticRoots.unshift(join(__dirname, 'static'));    // pkg snapshot
   }
-  const readSpaIndex = (): Buffer | undefined => {
-    for (const root of staticRoots) {
-      try { return readFileSync(join(root, 'index.html')); } catch {}
-    }
-    return undefined;
-  };
+  // Header policy, ETag/304 revalidation, range support and the build stamp all
+  // live in one module so the SPA document is never served bare (see
+  // infra/http/static-assets.ts for why: an uncached index.html pins the browser
+  // to the previous release's hashed chunks).
+  const spaStatic = createSpaStaticServer(staticRoots);
 
   app.addHook('onRequest', async (req, reply) => {
     const path = new URL(req.url, 'http://localhost').pathname;
     const isDashboardDeepLink = /^\/(jobs|printers|runners|audit-logs)(\/|$)/.test(path);
     const acceptsHtml = req.headers.accept?.split(',').some((value) => value.trim().startsWith('text/html')) ?? false;
     if ((req.method === 'GET' || req.method === 'HEAD') && isDashboardDeepLink && acceptsHtml) {
-      const index = readSpaIndex();
-      if (index) return reply.type('text/html').send(index);
+      if (spaStatic.sendIndex(req, reply)) return reply;
     }
   });
 
@@ -1484,10 +1482,31 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
         uptime: process.uptime(),
         version: process.env['PRINTOPS_APP_VERSION'] ?? 'development',
         database: useSqlite ? database : { ok: true, state: 'ready', mode: 'memory' },
+        // What operator UI this process actually serves, so a deployed revision
+        // can be matched against the repo without opening a browser.
+        web: spaStatic.buildInfo() ?? null,
       });
   };
   app.get('/health/ready', readiness);
   app.get('/api/health/ready', readiness);
+  // Deployment provenance for the SPA bundle. Read-only and cache-bypassing: it
+  // is how a "the fix is deployed but the UI still drags wrong" report is
+  // settled — compare `web.entry` here with apps/web/dist/index.html.
+  const appBuild = async (_req: FastifyRequest, reply: FastifyReply) => {
+    const web = spaStatic.buildInfo();
+    if (!web) {
+      return reply.status(503).header('Cache-Control', 'no-store').send({
+        error: 'No built SPA is being served by this process',
+        version: process.env['PRINTOPS_APP_VERSION'] ?? 'development',
+        staticRoots,
+      });
+    }
+    return reply.header('Cache-Control', 'no-store').send({
+      version: process.env['PRINTOPS_APP_VERSION'] ?? 'development',
+      web,
+    });
+  };
+  app.get('/api/v1/app-build', appBuild);
 
   // Routes — internal dashboard API. Keep the root registration temporarily
   // for existing runners/integrations, while the dashboard exclusively uses
@@ -1760,44 +1779,22 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
   app.addHook('onClose', async () => { otaPolicyWorker.stop(); });
 
   // Landing page — serve Vite index.html if available, otherwise inline UI
-  app.get('/', async (_req, reply) => {
-    const index = readSpaIndex();
-    if (index) return reply.type('text/html').send(index);
+  app.get('/', async (req, reply) => {
+    if (spaStatic.sendIndex(req, reply)) return reply;
     // Fallback inline UI
     return reply.type('text/html').send(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PrintOps</title><style>body{font-family:system-ui;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#1e1e2e;color:#cdd6f4}a{color:#89b4fa}</style></head><body><div style="text-align:center;max-width:400px"><h1 style="font-size:2rem;margin-bottom:.5rem">🖨️ PrintOps</h1><p style="color:#9ca3af">Print Gateway — API + Dashboard</p><div style="margin:2rem 0"><p>✅ API running on port ${process.env['PORT'] ?? 3001}</p><p>📋 <a href="/api/v1/templates">Templates</a> · <a href="/api/v1/sandbox/run">Sandbox</a></p><p>🔌 <a href="/api/v1/connectivity/report">Connectivity Report</a></p></div></div></body></html>`);
   });
 
-  // Serve static files (JS, CSS, assets) for unmatched GET/HEAD
-  const mimeTypes: Record<string, string> = {
-    '.js': 'text/javascript',
-    '.mjs': 'text/javascript',
-    '.css': 'text/css',
-    '.html': 'text/html',
-    '.json': 'application/json',
-    '.png': 'image/png',
-    '.svg': 'image/svg+xml',
-    '.ico': 'image/x-icon',
-    '.woff': 'font/woff',
-    '.woff2': 'font/woff2',
-  };
+  // Serve static files (JS, CSS, assets) for unmatched GET/HEAD. Hashed files
+  // are immutable; index.html and other unhashed files revalidate (304).
   app.setNotFoundHandler(async (req, reply) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return reply.status(404).send({ error: 'Not found' });
     }
     const urlPath = new URL(req.url, 'http://x').pathname;
-    const tryPath = urlPath.startsWith('/') ? urlPath.slice(1) : urlPath;
-    const ext = tryPath.includes('.') ? '.' + tryPath.split('.').pop()!.toLowerCase() : '';
-
-    for (const root of staticRoots) {
-      try {
-        const buf = readFileSync(join(root, tryPath));
-        if (mimeTypes[ext]) reply.type(mimeTypes[ext]);
-        return reply.send(buf);
-      } catch {}
-    }
+    if (spaStatic.sendFile(req, reply, urlPath)) return reply;
     // SPA fallback
-    const index = readSpaIndex();
-    if (index) return reply.type('text/html').send(index);
+    if (spaStatic.sendIndex(req, reply)) return reply;
     return reply.status(404).send({ error: 'Not found' });
   });
 

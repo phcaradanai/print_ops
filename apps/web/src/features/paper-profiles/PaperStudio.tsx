@@ -22,8 +22,8 @@ import type { useCanvasInteraction } from './hooks/useCanvasInteraction.js';
 import type { CanvasOptions } from './components/CanvasToolbar.js';
 import { PreviewPanel } from './components/PreviewPanel.js';
 import { statusSizeLabel } from './model/statusLabels.js';
-import { measureFieldBoxes } from './components/PaperCanvas.js';
-import { getDesignPaperGeometry } from './model/geometry.js';
+import { measureFieldBoxesOnSheet } from './model/canvasFieldDom.js';
+import { getVisualPaperGeometry } from './model/geometry.js';
 import { PrintPreview } from './components/PrintPreview.js';
 import { PropertiesPanel, SnappingControls } from './components/PropertiesPanel.js';
 import { DimensionsSection } from './components/DimensionsSection.js';
@@ -34,7 +34,7 @@ import { StudioInspector } from './studio/StudioInspector.js';
 import { StudioRail } from './studio/StudioRail.js';
 import { StudioToolbar } from './studio/StudioToolbar.js';
 import { PresetMenu } from './components/PresetMenu.js';
-import { getStudioZoomCommands, useStudioZoomReadout } from './hooks/useCanvasViewport.js';
+import { getStudioZoomCommands, canvasZoomLimits, useStudioZoomReadout } from './hooks/useCanvasViewport.js';
 import {
   INSPECTOR_MIN_PX, RAIL_MIN_PX, clampSplit, type StudioMode,
 } from './studio/studioTypes.js';
@@ -97,6 +97,7 @@ export function PaperStudio({
   const [split, setSplit] = useState(0.5);
   const [focusMode, setFocusMode] = useState(false);
   const zoom = useStudioZoomReadout();
+  const zoomLimits = canvasZoomLimits(zoom / 100);
   // Split View compares the design with the printed page, so both panes share one
   // display scale by default; an operator can still let the output pane fit itself.
   const [linkedScale, setLinkedScale] = useState<boolean>(() => {
@@ -283,9 +284,13 @@ export function PaperStudio({
                   // ref and the canvas's own px-per-mm.
                   const sheet = sheetRef.current;
                   if (!sheet) return [];
-                  const geometry = getDesignPaperGeometry(editor.form);
-                  const scale = sheet.getBoundingClientRect().width / Math.max(1, geometry.widthMm);
-                  return measureFieldBoxes(sheet, scale, geometry, editor.selectedFieldIds);
+                  // The sheet is the media — margins and the viewport scale included —
+                  // so both the scale and the box conversion come from the visual
+                  // geometry. Using the cell's zero margins put every align in a tiled
+                  // profile millimetres off.
+                  const visual = getVisualPaperGeometry(editor.form);
+                  const scale = sheet.getBoundingClientRect().width / Math.max(1, visual.widthMm);
+                  return measureFieldBoxesOnSheet(sheet, scale, editor.form, editor.selectedFieldIds);
                 }}
               />
             )}
@@ -309,20 +314,36 @@ export function PaperStudio({
         <span data-status="size">{statusSizeLabel(geometry)}</span>
         <span data-status="dots">{`${geometry.output.widthDots} × ${geometry.output.heightDots} dots`}</span>
         <span data-status="dpi">{`${geometry.dpi} DPI`}</span>
-        <span className="pp-studio__zoom" data-status="zoom">
+        <span
+          className="pp-studio__zoom"
+          data-status="zoom"
+          role="group"
+          aria-label={t('page.paperProfiles.zoomControls')}
+        >
+          {/* The studio's one zoom cluster. Every control is live: the read-out is
+              the canvas's own percentage, and a direction that cannot move (at the
+              25% / 800% clamp) is disabled with its reason instead of silently
+              doing nothing. The canvas header's duplicate cluster is not rendered
+              here — PreviewPanel gets `showZoomControls={false}`. */}
           <button
             type="button"
             aria-label={t('page.paperProfiles.zoomOut')}
+            aria-keyshortcuts="-"
+            disabled={!zoomLimits.canZoomOut}
+            title={zoomLimits.canZoomOut ? t('page.paperProfiles.zoomOut') : t('studio.status.zoomOutLimit')}
             onClick={() => getStudioZoomCommands()?.zoomOut()}
           >
             <PaperProfileIcon name="minus" />
           </button>
-          <span className="pp-studio__zoom-value">
+          <span className="pp-studio__zoom-value" data-status="zoom-value">
             {t('studio.status.zoom').replace('{percent}', String(zoom))}
           </span>
           <button
             type="button"
             aria-label={t('page.paperProfiles.zoomIn')}
+            aria-keyshortcuts="+"
+            disabled={!zoomLimits.canZoomIn}
+            title={zoomLimits.canZoomIn ? t('page.paperProfiles.zoomIn') : t('studio.status.zoomInLimit')}
             onClick={() => getStudioZoomCommands()?.zoomIn()}
           >
             <PaperProfileIcon name="plus" />
@@ -330,13 +351,17 @@ export function PaperStudio({
           <button
             type="button"
             aria-label={t('page.paperProfiles.fitPage')}
+            aria-keyshortcuts="Shift+1"
+            title={t('page.paperProfiles.fitPage')}
             onClick={() => getStudioZoomCommands()?.fitPage()}
           >
             <PaperProfileIcon name="expand" />
           </button>
           <button
             type="button"
-            aria-label={t('page.paperProfiles.actualSize')}
+            aria-label={t('studio.status.actualSize')}
+            aria-keyshortcuts="0"
+            title={t('studio.status.actualSizeHint')}
             onClick={() => getStudioZoomCommands()?.actualSize()}
           >
             <PaperProfileIcon name="ruler" />
@@ -453,8 +478,9 @@ function PaperSettings({
         </label>
       </section>
       {/* Canvas-wide behaviour, disclosed rather than stacked: it is not part of
-          the paper's identity, but it must be reachable with nothing selected. */}
-      <SnappingControls options={options} onChange={setOptions} t={t} />
+          the paper's identity, but it must be reachable with nothing selected.
+          This is its home context, so the switches are open here. */}
+      <SnappingControls variant="paper" options={options} onChange={setOptions} t={t} />
     </div>
   );
 }

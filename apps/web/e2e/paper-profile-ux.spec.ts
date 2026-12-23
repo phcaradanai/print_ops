@@ -207,18 +207,24 @@ async function disableCoordinateSnapping(page: Page): Promise<void> {
     if (viewport) await page.mouse.click(viewport.x + 4, viewport.y + 4);
     await expect(props).toHaveCount(0);
   }
+  // The six switches live in one grid that the studio renders either open (paper
+  // context) or inside a disclosure (field context). Target the grid, not the
+  // wrapper, so either layout reaches the same controls and the same assertions.
   const details = page.locator('.pp-studio__inspector details.pp-props__details');
-  await expect(details, 'the paper context must expose the canvas snap switches').toHaveCount(1);
-  if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
-    await details.locator('summary').click();
+  if ((await details.count()) > 0) {
+    if (!(await details.evaluate((element) => (element as HTMLDetailsElement).open))) {
+      await details.locator('summary').click();
+    }
   }
+  const switches = page.locator('.pp-studio__inspector .pp-props__toggle-grid');
+  await expect(switches, 'the paper context must expose the canvas snap switches').toHaveCount(1);
   for (const label of ['Sheet edges', 'Printable edges', 'Other fields']) {
-    const button = details.getByRole('button', { name: label, exact: true });
+    const button = switches.getByRole('button', { name: label, exact: true });
     await expect(button, `${label} snapping must be on by default`).toHaveAttribute('aria-pressed', 'true');
     await button.click();
     await expect(button, `${label} snapping must switch off`).toHaveAttribute('aria-pressed', 'false');
   }
-  await expect(details.getByRole('button', { name: 'Grid', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await expect(switches.getByRole('button', { name: 'Grid', exact: true })).toHaveAttribute('aria-pressed', 'false');
 }
 
 /** Bounding boxes, with a helper for "is a inside b". */

@@ -6,6 +6,7 @@ import {
   centerFieldAnchorVertical,
 } from '../model/fieldGeometry.js';
 import { clampGroupDelta, getDesignPaperGeometry, mapPrintablePointToVisual, nudgePrintablePoint } from '../model/geometry.js';
+import { isUsableFieldAnchor, rebaseAnchorAfterMove } from '../model/fieldPlacement.js';
 import { snapFootprintForBoxes, snapPoint, type SnapOptions } from '../model/snapping.js';
 import type { PlacementRectMm } from '../model/fieldPlacement.js';
 import type { FieldMove } from '../model/align.js';
@@ -58,6 +59,34 @@ export function usePaperProfileEditor() {
     snapRuntimeRef.current = runtime;
   }, []);
 
+  /**
+   * A manual move re-captures an anchored field's anchor.
+   *
+   * The stored anchor describes a fixed relationship to a corner of the paper
+   * or cell, so dragging, nudging, aligning or typing a new X/Y and leaving the
+   * anchor untouched lets the next resize pull the field back to the old corner.
+   * Every move path therefore folds the re-captured anchor into its own patch —
+   * one edit, one undo step — and uses the box the canvas measured when it is
+   * mounted.
+   */
+  const anchorPatchForMove = useCallback((field: DynamicField, nextXMm: number, nextYMm: number): Partial<DynamicField> => {
+    if (!isUsableFieldAnchor(field.anchor)) return {};
+    const geometry = getDesignPaperGeometry(state.form);
+    const before = mapPrintablePointToVisual(field.xMm, field.yMm, geometry);
+    const measured = snapRuntimeRef.current?.measure?.() ?? [];
+    const footprintMm = measured.find((entry) => entry.id === field.id)?.rect
+      ?? { xMm: before.xMm, yMm: before.yMm, widthMm: 0, heightMm: 0 };
+    return {
+      anchor: rebaseAnchorAfterMove({
+        anchor: field.anchor,
+        footprintMm,
+        anchorVisualBefore: before,
+        anchorVisualAfter: mapPrintablePointToVisual(nextXMm, nextYMm, geometry),
+        form: state.form,
+      }),
+    };
+  }, [state.form, state.ux.dynamicFields]);
+
   const patchForm = useCallback(<K extends keyof PaperForm>(key: K, value: PaperForm[K]) => {
     dispatch({ type: 'PATCH_FORM', patch: { [key]: value } });
   }, []);
@@ -87,8 +116,14 @@ export function usePaperProfileEditor() {
     return field;
   }, [state.ux.fontColor, state.ux.fontSize, state.ux.fontWeight]);
   const updateField = useCallback((id: string, patch: Partial<DynamicField>) => {
-    dispatch({ type: 'UPDATE_FIELD', id, patch });
-  }, []);
+    // A typed X/Y (or any explicit move) wins over the anchor: keep the
+    // relationship the field ends up in, so a later resize cannot undo the edit.
+    const field = state.ux.dynamicFields.find((candidate) => candidate.id === id);
+    const anchoredPatch = field && patch.anchor === undefined && ('xMm' in patch || 'yMm' in patch)
+      ? anchorPatchForMove(field, patch.xMm ?? field.xMm, patch.yMm ?? field.yMm)
+      : {};
+    dispatch({ type: 'UPDATE_FIELD', id, patch: { ...patch, ...anchoredPatch } });
+  }, [anchorPatchForMove, state.ux.dynamicFields]);
   const deleteField = useCallback((id: string) => dispatch({ type: 'DELETE_FIELD', id }), []);
   /** The field plus the rest of the selection when it is part of one. */
   const groupOf = useCallback((id: string) => (
@@ -118,12 +153,16 @@ export function usePaperProfileEditor() {
     const patches = moves.flatMap((move) => {
       const field = state.ux.dynamicFields.find((candidate) => candidate.id === move.id);
       if (!field || field.locked || (Math.abs(move.dxMm) < 0.05 && Math.abs(move.dyMm) < 0.05)) return [];
-      return [{ id: move.id, patch: nudgePrintablePoint(field.xMm, field.yMm, move.dxMm, move.dyMm, geometry) }];
+      const next = nudgePrintablePoint(field.xMm, field.yMm, move.dxMm, move.dyMm, geometry);
+      return [{
+        id: move.id,
+        patch: { ...next, ...anchorPatchForMove(field, next.xMm, next.yMm) },
+      }];
     });
     if (patches.length === 0) return;
     dispatch({ type: 'UPDATE_FIELDS', patches });
     dispatch({ type: 'BREAK_HISTORY' });
-  }, [state.form, state.ux.dynamicFields]);
+  }, [anchorPatchForMove, state.form, state.ux.dynamicFields]);
   /** Locks or unlocks the field (or its selection): locked fields can't be moved or resized. */
   const toggleLock = useCallback((id: string) => {
     const ids = groupOf(id);
@@ -223,12 +262,15 @@ export function usePaperProfileEditor() {
     }
     dispatch({
       type: 'UPDATE_FIELDS',
-      patches: fields.map((field) => ({
-        id: field.id,
-        patch: nudgePrintablePoint(field.xMm, field.yMm, dxMm, dyMm, geometry),
-      })),
+      patches: fields.map((field) => {
+        const next = nudgePrintablePoint(field.xMm, field.yMm, dxMm, dyMm, geometry);
+        return {
+          id: field.id,
+          patch: { ...next, ...anchorPatchForMove(field, next.xMm, next.yMm) },
+        };
+      }),
     });
-  }, [groupOf, state.form, state.ux.dynamicFields]);
+  }, [anchorPatchForMove, groupOf, state.form, state.ux.dynamicFields]);
 
   /** Turn persistent anchoring on, or change the preset it keeps. */
   const setFieldAnchors = useCallback((placements: { id: string; anchor: FieldAnchor; xMm: number; yMm: number }[]) => {
@@ -282,7 +324,7 @@ export function usePaperProfileEditor() {
     saveFailed: (error: string) => dispatch({ type: 'SAVE_FAILED', error }),
     dismissSaveError: () => dispatch({ type: 'DISMISS_SAVE_ERROR' }),
   }), [
-    addField, applyPreset, breakHistory, centerField, clearFieldAnchors, copySelection, deleteField, deleteFields, duplicateField, moveFields, pasteFields, reorderFields, setFieldAnchors, setSnapRuntime, toggleLock, nudgeField, redo, setSelection, toggleFieldSelection, undo, updateFields, patchForm, patchUx,
+    addField, anchorPatchForMove, applyPreset, breakHistory, centerField, clearFieldAnchors, copySelection, deleteField, deleteFields, duplicateField, moveFields, pasteFields, reorderFields, setFieldAnchors, setSnapRuntime, toggleLock, nudgeField, redo, setSelection, toggleFieldSelection, undo, updateFields, patchForm, patchUx,
     resetEditor, selectField, setAllSections, setSection, setMultiColumn, startEditing, state, updateField,
   ]);
 }

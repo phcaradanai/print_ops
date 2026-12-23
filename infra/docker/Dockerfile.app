@@ -29,9 +29,15 @@ RUN VITE_CONTROL_APP=false npm run build -w apps/web
 FROM node:22-bookworm-slim
 ARG APP_VERSION
 ARG SOURCE_REVISION
+# `revision` is always populated: some deploy tooling reads that plain label and
+# SOURCE_REVISION is empty whenever the image is built without --build-arg (which
+# is how 0.1.88 shipped with no revision at all). Pass
+#   --build-arg SOURCE_REVISION=$(git rev-parse --short HEAD)
+# to populate the OCI revision label too; otherwise it stays empty by design.
 LABEL org.opencontainers.image.title="PrintOps App" \
       org.opencontainers.image.version="${APP_VERSION}" \
-      org.opencontainers.image.revision="${SOURCE_REVISION}"
+      org.opencontainers.image.revision="${SOURCE_REVISION}" \
+      revision="${APP_VERSION}"
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates tzdata cups-client cups-ipp-utils chromium fonts-noto-core poppler-utils \
     && rm -rf /var/lib/apt/lists/* \

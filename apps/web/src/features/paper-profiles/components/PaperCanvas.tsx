@@ -6,6 +6,7 @@ import { DEFAULT_STATIC_BOX_MM, fieldTransformCss, fieldTransformOrigin, fitFont
 import { useLocale } from '../../../i18n/index.js';
 import { alignAnchorOffsetPercent } from '../model/fieldGeometry.js';
 import { PRINTED_FIELD_LAYER_CLASS, measureFieldBoxes } from '../model/canvasFieldDom.js';
+import { gripStyle, legacyResizeGrip, pressIsFieldInterior, RESIZE_GRIPS, resizeGripCursor, resizeGripStyle, ROTATE_GRIP_CORNER } from '../model/gesture.js';
 import type { SnapGuideMm } from '../model/snapping.js';
 import { fontPointSizeToPreviewPixels, getVisualPaperGeometry, mapPrintablePointToVisual } from '../model/geometry.js';
 import { layoutCellRectsMm, layoutGapRectsMm } from '../model/layout.js';
@@ -536,6 +537,8 @@ export interface CanvasFieldProps {
   onRotateStart?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
   /** Tooltip of the rotation grip, translated by the canvas. */
   rotateHandleLabel?: string;
+  /** Tooltip of the lock badge, translated by the canvas. */
+  lockLabel?: string;
 }
 
 /**
@@ -585,6 +588,7 @@ export const CanvasField = memo(function CanvasField({
   rotationPreview,
   onRotateStart,
   rotateHandleLabel,
+  lockLabel,
 }: CanvasFieldProps) {
   perfBump('CanvasField');
   if (canvasFieldRenderCounts) {
@@ -620,12 +624,35 @@ export const CanvasField = memo(function CanvasField({
   // Symbols print their own box, not lines: vertical alignment is a text-only
   // rule in the renderer, so the canvas does not apply it to a barcode's ink.
   const verticalAlign = symbol ? 'top' : field.verticalAlign ?? 'top';
+  // The grips are drawn wholly outside the printed box. Their own press handler
+  // still checks the point against the content box, so even a stylesheet (or a
+  // turned box's bounding rect) that put a handle back over the field could not
+  // steal a press from it: the interior always means move.
+  //
+  // The corner the single-grip canvas drew keeps the original `pp-resize-handle`
+  // class (the other seven are `pp-resize-grip--<name>`), so the shipped selectors
+  // that locate "the" resize corner still resolve to exactly one element.
+  const legacyGrip = legacyResizeGrip(field.align);
+  const legacyCornerClass = field.align === 'right' ? 'pp-resize-handle--left' : 'pp-resize-handle--right';
+  const pressStartedOnField = (event: ReactPointerEvent<HTMLElement>): boolean => {
+    const layer = event.currentTarget.parentElement;
+    if (!layer) return false;
+    return pressIsFieldInterior(
+      { clientX: event.clientX, clientY: event.clientY },
+      layer.getBoundingClientRect(),
+    );
+  };
   return (
     <button
       type="button"
       aria-label={`${field.key || field.label || 'field'} at ${field.xMm}, ${field.yMm} mm`}
       data-field-id={field.id}
+      data-locked={locked ? 'true' : undefined}
       aria-pressed={selected}
+      // A locked field stays focusable and selectable — it just cannot move. The
+      // disabled *attribute* would remove it from the keyboard and from the
+      // selection entirely, so the lock is an aria state plus a badge instead.
+      aria-disabled={locked ? true : undefined}
       aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
       disabled={!interactive}
       onPointerDown={interactive ? (event) => onPointerDown(event, field.id) : undefined}
@@ -655,7 +682,14 @@ export const CanvasField = memo(function CanvasField({
         maxWidth: 'none',
         ...(field.displayWidthMm ? { width: field.displayWidthMm * scale, textAlign: field.align } : {}),
         fontFamily: PRINT_FONT_FAMILY, pointerEvents: interactive ? 'auto' : 'none',
-        cursor: interactive ? 'grab' : 'default',
+        // A locked field says so with the cursor and the badge; it is still a
+        // selectable object, so the promise is "not allowed to move", not
+        // "disabled".
+        cursor: locked ? 'not-allowed' : interactive ? 'grab' : 'default',
+        // `touch-action: none` belongs on the field itself: the old rule matched
+        // the inline `cursor: grab` string, which a locked field no longer
+        // carries, and browser touch gestures would otherwise steal a drag.
+        touchAction: interactive ? 'none' : undefined,
         // No padding and no border: this wrapper positions the printed field
         // and its boxes must not move the content off `left`/`top` — the exact
         // anchor the printer uses. Both are layout-affecting, and fixed px
@@ -708,18 +742,47 @@ export const CanvasField = memo(function CanvasField({
         >
           <FieldPreviewContent field={field} scale={scale} />
         </span>
-        {/* Pointer-only resize grip; keyboard users resize from the Properties panel.
-            It lives inside the turned layer so it sits on the field's real corner. */}
-        {canResize && singleSelected && !locked && onResizeStart && (
-          <span aria-hidden="true" className={`pp-resize-handle pp-resize-handle--${resizeHandleSide(field)}`}
-            onPointerDown={(event) => onResizeStart(event, field.id)}
-            onClick={(event) => event.stopPropagation()} />
+        {/* Locked fields say why they will not move: a badge on the field itself,
+            outside the printed corner and inert, so it cannot intercept a press. */}
+        {locked && (
+          <span className="pp-canvas-field__lock" aria-hidden="true" title={lockLabel} data-field-lock-badge="true">
+            <svg viewBox="0 0 16 16" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+              <rect x="3.5" y="7" width="9" height="6.5" rx="1" />
+              <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+            </svg>
+          </span>
         )}
+        {/* Pointer-only resize grips: the four corners and the four edge midpoints,
+            each drawn wholly outside the printed box with 6 px of air (see
+            `resizeGripStyle`) and inside this turned layer, so the field's own
+            rotation carries them: on a 90°-turned field the `n` grip is drawn on the
+            right and still edits the field's height. Only the *cursor* is resolved
+            per rotation, because a CSS transform does not turn the pointer cursor
+            the browser picks for an element. Keyboard users resize from the
+            Properties panel. */}
+        {canResize && singleSelected && !locked && onResizeStart && RESIZE_GRIPS.map((grip) => (
+          <span key={grip} aria-hidden="true"
+            className={`pp-resize-grip pp-resize-grip--${grip}${grip === legacyGrip ? ` pp-resize-handle ${legacyCornerClass}` : ''}`}
+            style={{ ...resizeGripStyle(grip), cursor: resizeGripCursor(grip, rotation) }}
+            data-grip={grip}
+            onPointerDown={(event) => {
+              // A press that lands on the field itself is always a move; let it
+              // bubble to the field's own handler instead of stopping it here.
+              if (pressStartedOnField(event)) return;
+              onResizeStart(event, field.id);
+            }}
+            onClick={(event) => event.stopPropagation()} />
+        ))}
         {/* Pointer-only rotation grip: drag it round the anchor. Only quarter turns
             are storable, so the preview snaps to them while the pointer moves. */}
         {singleSelected && !locked && interactive && onRotateStart && (
           <span aria-hidden="true" className="pp-rotate-handle" title={rotateHandleLabel}
-            onPointerDown={(event) => onRotateStart(event, field.id)}
+            style={gripStyle(ROTATE_GRIP_CORNER)}
+            data-grip="rotate"
+            onPointerDown={(event) => {
+              if (pressStartedOnField(event)) return;
+              onRotateStart(event, field.id);
+            }}
             onClick={(event) => event.stopPropagation()} />
         )}
       </span>
@@ -1074,6 +1137,7 @@ export function PaperCanvas({
             onResizeStart={canResize ? handleFieldResizeStart : undefined}
             onRotateStart={onFieldRotatePointerDown ? handleFieldRotateStart : undefined}
             rotateHandleLabel={t('page.paperProfiles.rotateFieldHint')}
+            lockLabel={t('page.paperProfiles.fieldLockedHint')}
           />
         ))}
 
@@ -1239,12 +1303,6 @@ export function measureSelectionBoundsMm(
 /** Fixed-size boxes that print with font-size:0 (no text strut). */
 function isSymbol(field: DynamicField): boolean {
   return field.type === 'barcode' || field.type === 'qrcode' || isStaticFieldType(field.type);
-}
-
-function resizeHandleSide(field: DynamicField): 'left' | 'right' {
-  const isText = !isSymbol(field);
-  if (isText) return field.align === 'right' ? 'right' : 'left';
-  return field.align === 'right' ? 'left' : 'right';
 }
 
 // ── Main Page ──────────────────────────────────────────────────────

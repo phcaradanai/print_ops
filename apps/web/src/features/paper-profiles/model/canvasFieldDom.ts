@@ -11,6 +11,7 @@
  * quarter turn is axis-aligned, so the rect is exact).
  */
 import type { FieldBox } from './align.js';
+import { getVisualPaperGeometry } from './geometry.js';
 
 export const PRINTED_FIELD_LAYER_CLASS = 'pp-canvas-field__content';
 
@@ -49,4 +50,26 @@ export function measureFieldBoxes(
       height: rect.height / scale,
     }];
   });
+}
+
+/**
+ * The measured boxes of `ids`, in the design-canvas millimetres a field's
+ * anchor is stored in.
+ *
+ * Rendered rectangles are measured against the *sheet* (the media), so the
+ * conversion has to subtract the sheet's own margins. In a tiled profile the
+ * design surface is one label cell whose geometry has zero margins: passing
+ * that geometry's margins left the media margin in every box, which offset
+ * every snap target and every align/distribute by the margin. Callers therefore
+ * never pass a geometry; they pass the form and this reads the one visual
+ * geometry the canvas draws with.
+ */
+export function measureFieldBoxesOnSheet(
+  sheet: HTMLElement | null,
+  scale: number,
+  form: Parameters<typeof getVisualPaperGeometry>[0],
+  ids: string[],
+): FieldBox[] {
+  const visual = getVisualPaperGeometry(form);
+  return measureFieldBoxes(sheet, scale, { marginLeftMm: visual.marginLeftMm, marginTopMm: visual.marginTopMm }, ids);
 }

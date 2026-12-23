@@ -53,13 +53,15 @@ describe('properties panel rotation section', () => {
     expect(html).toMatch(/aria-pressed="false"[^>]*aria-label="0°"/);
   });
 
-  it('says which point the field turns about, and that only quarter turns store', () => {
+  it('states the pivot and the quarter-turn rule in a tooltip, not a permanent paragraph', () => {
     const html = render(FIELD);
     expect(html).toContain('page.paperProfiles.fieldRotationPivot');
     expect(html).toContain('page.paperProfiles.fieldRotationQuarterTurnOnly');
-    // A hint paragraph, never a nowrap line: it has to wrap, not clip.
-    expect(html).toContain('<p class="pp-props__label">');
-    expect(html).not.toContain('white-space:nowrap');
+    // The explanation lives in a `title`, so it does not permanently occupy the
+    // 288 px inspector column; the visible controls are the angle box and presets.
+    expect(html).toMatch(/title="[^"]*page\.paperProfiles\.fieldRotationPivot/);
+    expect(html).toMatch(/title="[^"]*page\.paperProfiles\.fieldRotationQuarterTurnOnly/);
+    expect(html).not.toMatch(/<p class="pp-props__label">[^<]*fieldRotationPivot/);
   });
 
   it('is contextual: no rotation UI without a selected field', () => {

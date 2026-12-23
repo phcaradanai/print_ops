@@ -1407,11 +1407,15 @@ const en: TranslationDict = {
   'page.paperProfiles.centerDisabledNoField': 'Select a field to center',
   'page.paperProfiles.newFieldDefaults': 'New field defaults',
   'page.paperProfiles.toggleAlignmentGuides': 'Toggle alignment guides',
-  // Alignment: field placement (one-time presets + persistent anchoring),
-  // text alignment inside a field, and the canvas snapping switches.
+  // Alignment: field alignment on the paper, text alignment inside a field,
+  // persistent anchoring, and the canvas snapping switches — four separate
+  // titled groups in the 288 px inspector.
   'page.paperProfiles.positionAndSize': 'Position & size',
   'page.paperProfiles.alignmentSection': 'Alignment',
+  'page.paperProfiles.fieldAlignmentSection': 'On the paper',
+  'page.paperProfiles.anchorSection': 'Keep on resize',
   'page.paperProfiles.textSection': 'Text',
+  'page.paperProfiles.textAlignmentSection': 'Inside the box',
   'page.paperProfiles.appearanceSection': 'Appearance',
   'page.paperProfiles.positionPresetTarget': 'Align to',
   'page.paperProfiles.positionTargetPrintable': 'Printable area',
@@ -2285,6 +2289,12 @@ const en: TranslationDict = {
   'studio.status.size': 'Paper size',
   'studio.status.dpi': 'Resolution',
   'studio.status.zoom': 'Zoom {percent}%',
+  // The studio's zoom cluster states the percentage and gives the three
+  // view commands their own names, so none of them is a duplicate of another.
+  'studio.status.actualSize': 'Actual size',
+  'studio.status.actualSizeHint': 'Show the sheet at 100% (Actual size, shortcut 0)',
+  'studio.status.zoomInLimit': 'Largest zoom reached (800%)',
+  'studio.status.zoomOutLimit': 'Smallest zoom reached (25%)',
   'studio.status.selection': 'Selection',
   'studio.status.selectionOne': '1 selected',
   'studio.status.selectionNone': 'Nothing selected',
@@ -3758,11 +3768,14 @@ const th: TranslationDict = {
   'page.paperProfiles.centerDisabledNoField': 'เลือกฟิลด์เพื่อจัดกึ่งกลาง',
   'page.paperProfiles.newFieldDefaults': 'ค่าเริ่มต้นของฟิลด์ใหม่',
   'page.paperProfiles.toggleAlignmentGuides': 'เปิด/ปิดเส้นนำแนว',
-  // การจัดแนว: ตำแหน่งฟิลด์ ( preset ครั้งเดียว + การยึดตำแหน่ง ) การจัดข้อความในกล่อง
-  // และสวิตช์การดูดติดของผืนงาน
+  // การจัดแนว: ตำแหน่งฟิลด์บนกระดาษ การจัดข้อความในกล่อง จุดยึดถาวร
+  // และสวิตช์การดูดติดของผืนงาน — สี่กลุ่มแยกกันในแผงกว้าง 288 px
   'page.paperProfiles.positionAndSize': 'ตำแหน่งและขนาด',
   'page.paperProfiles.alignmentSection': 'การจัดแนว',
+  'page.paperProfiles.fieldAlignmentSection': 'บนกระดาษ',
+  'page.paperProfiles.anchorSection': 'คงที่เมื่อขนาดเปลี่ยน',
   'page.paperProfiles.textSection': 'ข้อความ',
+  'page.paperProfiles.textAlignmentSection': 'ในกล่องข้อความ',
   'page.paperProfiles.appearanceSection': 'รูปลักษณ์',
   'page.paperProfiles.positionPresetTarget': 'จัดวางเทียบกับ',
   'page.paperProfiles.positionTargetPrintable': 'พื้นที่พิมพ์',
@@ -4635,6 +4648,12 @@ const th: TranslationDict = {
   'studio.status.size': 'ขนาดกระดาษ',
   'studio.status.dpi': 'ความละเอียด',
   'studio.status.zoom': 'ซูม {percent}%',
+  // กลุ่มซูมของสตูดิโอ: แสดงเปอร์เซ็นต์และเรียกคำสั่งมุมมองทั้งสามด้วยชื่อของตัวเอง
+  // เพื่อไม่ให้ปุ่มใดเป็นปุ่มซ้ำของอีกปุ่ม
+  'studio.status.actualSize': 'ขนาดจริง',
+  'studio.status.actualSizeHint': 'แสดงแผ่นงานที่ 100% (ขนาดจริง, คีย์ลัด 0)',
+  'studio.status.zoomInLimit': 'ซูมใหญ่สุดแล้ว (800%)',
+  'studio.status.zoomOutLimit': 'ซูมเล็กสุดแล้ว (25%)',
   'studio.status.selection': 'สิ่งที่เลือก',
   'studio.status.selectionOne': 'เลือก 1 รายการ',
   'studio.status.selectionNone': 'ยังไม่ได้เลือก',

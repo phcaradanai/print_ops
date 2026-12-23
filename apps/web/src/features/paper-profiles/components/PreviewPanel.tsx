@@ -10,6 +10,7 @@ import { displayValue, toPixels } from '../model/units.js';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection.js';
 import { CanvasToolbar, type CanvasOptions } from './CanvasToolbar.js';
 import { RULER_THICKNESS_PX, measureFieldBoxes, measureSelectionBoundsMm, PaperCanvas, RulerSheet } from './PaperCanvas.js';
+import { measureFieldBoxesOnSheet } from '../model/canvasFieldDom.js';
 import { PropertiesPanel } from './PropertiesPanel.js';
 import { IconButton } from './editorPrimitives.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
@@ -99,7 +100,10 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
         const ids = Array.from(sheet.querySelectorAll<HTMLElement>('[data-field-id]'))
           .map((element) => element.dataset['fieldId'])
           .filter((id): id is string => Boolean(id));
-        return measureFieldBoxes(sheet, effectiveScaleRef.current, getDesignPaperGeometry(form), ids)
+        // The sheet is the media, so the rendered boxes are converted through its
+        // own (visual) margins; a tiled profile's cell has zero margins and using
+        // those shifted every measured box, snap and align by the sheet margin.
+        return measureFieldBoxesOnSheet(sheet, effectiveScaleRef.current, form, ids)
           .map((box) => ({ id: box.id, rect: { xMm: box.left, yMm: box.top, widthMm: box.width, heightMm: box.height } }));
       },
     });
@@ -127,7 +131,10 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
               {displayValue(geometry.widthMm, ux.displayUnit, form.dpi)} × {displayValue(geometry.heightMm, ux.displayUnit, form.dpi)} {ux.displayUnit}
             </span>
             {/* Zoom % plus Fit page / Fit selection. Zoom is a multiplier on the
-                fit scale, so 100% is the same view the canvas has always shown. */}
+                fit scale, so 100% is the same view the canvas has always shown.
+                The Studio hides this cluster (`display: none`) and drives the
+                same viewport from its status bar, which is the one zoom control
+                reachable there — the canvas owns zoom, the chrome only asks. */}
             <div className="pp-canvas-zoom" role="group" aria-label={t('page.paperProfiles.zoomControls')}>
               <IconButton icon={<PaperProfileIcon name="minus" />} label={t('page.paperProfiles.zoomOut')}
                 onClick={() => viewport.zoomBy(1 / CANVAS_ZOOM_STEP)} />
@@ -177,7 +184,14 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
             <span>{form.orientation === 'portrait' ? t('page.paperProfiles.portrait') : t('page.paperProfiles.landscape')}</span>
           </div>
           {ux.dynamicFields.length === 0 && <p className="pp-canvas-empty">{t('page.paperProfiles.canvasEmptyHint')}</p>}
+          {/* `touch-action: none` on the viewport itself is the guarantee that a
+              touch inside the canvas can never scroll or page-zoom instead of
+              dragging: touch-action is not inherited, so a child element that
+              reports `auto` (the printed span the finger actually lands on)
+              would otherwise be enough for the browser to claim the gesture.
+              Panning stays ours — wheel, Space/middle drag, and two fingers. */}
           <div ref={viewportRef}
+            style={{ touchAction: 'none' }}
             className={`pp-canvas-viewport${viewport.spaceDown ? ' is-pan-ready' : ''}${viewport.isPanning ? ' is-panning' : ''}`}>
             {/* The viewport transform is the only thing zoom/pan change:
                 document geometry, left/top and the mm→px scale stay put. */}
@@ -290,4 +304,3 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   perfEnd('PreviewPanel', __ppRenderStart);
   return __ppTree;
 }
-

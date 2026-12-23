@@ -35,6 +35,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react';
+import { cancelCanvasPointerGesture } from './useCanvasInteraction.js';
 
 /** Zoom multiplier limits, on top of the editor's own fit scale. */
 export const CANVAS_ZOOM_MIN = 0.25;
@@ -123,6 +124,15 @@ export interface CanvasViewport {
   spaceDown: boolean;
   /** A pan gesture is in progress. */
   isPanning: boolean;
+  /**
+   * Forget a held pan modifier.
+   *
+   * Space is a *latched* modifier here, so anything that can make the keyup
+   * unreachable (focus loss, a hidden tab, an OS dialog) has to be able to drop
+   * it; a latched modifier would otherwise turn every later field press into a
+   * pan and make the whole canvas look undraggable.
+   */
+  releasePanModifier: () => void;
   setZoom: (zoom: number) => void;
   zoomBy: (factor: number) => void;
   /** Zoom by `factor`, keeping the document point under the cursor fixed. */
@@ -147,6 +157,53 @@ export function clampCanvasZoom(value: number): number {
 
 export function canvasZoomPercent(zoom: number): number {
   return Math.round(clampCanvasZoom(zoom) * 100);
+}
+
+/** The zoom limits as the percentages the status bar states (25 – 800). */
+export const CANVAS_ZOOM_MIN_PERCENT = canvasZoomPercent(CANVAS_ZOOM_MIN);
+export const CANVAS_ZOOM_MAX_PERCENT = canvasZoomPercent(CANVAS_ZOOM_MAX);
+
+/**
+ * What one Zoom in / Zoom out press does to the multiplier.
+ *
+ * `zoomBy` takes a *factor*, not a direction: passing the direction (`-1`) made
+ * "Zoom out" a negative multiplier, which `clampCanvasZoom` pinned to 1.0 — a
+ * 256.6% canvas jumped to 100% and at 100% both buttons were dead. The step is
+ * converted here, in one place, and a press at a clamp returns the clamp
+ * itself: a limit must never teleport the canvas to another zoom.
+ *
+ * Exactly one step per call, at any starting zoom, and never a value outside
+ * the supported range.
+ */
+export function zoomAfterStep(current: number, direction: 1 | -1, step = CANVAS_ZOOM_STEP): number {
+  const from = clampCanvasZoom(current);
+  const safeStep = Number.isFinite(step) && step > 1 ? step : CANVAS_ZOOM_STEP;
+  const next = direction > 0 ? from * safeStep : from / safeStep;
+  if (next >= CANVAS_ZOOM_MAX) return CANVAS_ZOOM_MAX;
+  if (next <= CANVAS_ZOOM_MIN) return CANVAS_ZOOM_MIN;
+  return clampCanvasZoom(next);
+}
+
+/** Whether each zoom direction can still move the canvas, for a disabled state. */
+export function canvasZoomLimits(zoom: number): { canZoomIn: boolean; canZoomOut: boolean } {
+  const current = clampCanvasZoom(zoom);
+  return {
+    canZoomIn: current < CANVAS_ZOOM_MAX,
+    canZoomOut: current > CANVAS_ZOOM_MIN,
+  };
+}
+
+/**
+ * The target multiplier of one status-bar zoom command.
+ *
+ * Pure, so the command contract is testable without a DOM: `actualSize` is
+ * exactly 100%, and a step command is exactly one `CANVAS_ZOOM_STEP` from the
+ * current zoom, clamped. `fitPage`/`fitSelection` need the viewport rectangle,
+ * so they stay on the viewport object; they are not part of this table.
+ */
+export function studioZoomTarget(command: 'zoomIn' | 'zoomOut' | 'actualSize', current: number): number {
+  if (command === 'actualSize') return 1;
+  return zoomAfterStep(current, command === 'zoomIn' ? 1 : -1);
 }
 
 /**
@@ -350,6 +407,10 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
   }, [commitView, viewportRect]);
 
   const zoomBy = useCallback((factor: number): void => {
+    // A factor, never a direction: a zero or negative multiplier would be
+    // clamped to 1.0 by `clampCanvasZoom`, which reads as "zoom jumped to
+    // 100%". Callers that think in steps use `zoomAfterStep`.
+    if (!Number.isFinite(factor) || factor <= 0) return;
     setZoom(zoomRef.current * factor);
   }, [setZoom]);
 
@@ -418,12 +479,25 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     return true;
   }, []);
 
+  const releasePanModifier = useCallback((): void => {
+    if (!spaceRef.current) return;
+    spaceRef.current = false;
+    setSpaceDown(false);
+  }, []);
+
   // Pan movement: listeners live for the duration of the gesture.
   useEffect(() => {
     if (!isPanning) return;
     const onMove = (event: PointerEvent) => {
       const gesture = gestureRef.current;
       if (!gesture) return;
+      // The button went up where the document could not hear it: end the pan
+      // instead of sliding the sheet under a pointer with nothing pressed.
+      if (event.buttons === 0) {
+        gestureRef.current = null;
+        setIsPanning(false);
+        return;
+      }
       event.preventDefault();
       commitView(zoomRef.current, {
         x: gesture.startPan.x + (event.clientX - gesture.startX),
@@ -434,15 +508,110 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
       gestureRef.current = null;
       setIsPanning(false);
     };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') onEnd();
+    };
     window.addEventListener('pointermove', onMove, true);
     window.addEventListener('pointerup', onEnd, true);
     window.addEventListener('pointercancel', onEnd, true);
+    window.addEventListener('blur', onEnd);
+    window.addEventListener('pagehide', onEnd);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onEnd, true);
       window.removeEventListener('pointercancel', onEnd, true);
+      window.removeEventListener('blur', onEnd);
+      window.removeEventListener('pagehide', onEnd);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [isPanning, commitView]);
+
+  /**
+   * Two fingers pan the canvas; they never move a field.
+   *
+   * A design canvas is not a scrollable page. Without this, a second touch
+   * pointer either grabbed a field of its own (both fingers fought over the
+   * gesture) or the browser claimed the pinch and scrolled/zoomed the page under
+   * the sheet. The tracker listens on `window` in the capture phase — ahead of
+   * every field handler and of React's listener — so it can abort the single
+   * pointer field gesture and pan with the two-finger centroid instead. One
+   * finger keeps its usual meaning: drag a field, or marquee the empty canvas.
+   */
+  useEffect(() => {
+    if (!enabled) return;
+    const element = viewportRef.current;
+    if (!element) return;
+    const pointers = new Map<number, CanvasViewportPoint>();
+    let panStart: { pan: CanvasViewportPoint; centroid: CanvasViewportPoint } | null = null;
+    const centroid = (): CanvasViewportPoint => {
+      let x = 0;
+      let y = 0;
+      for (const point of pointers.values()) {
+        x += point.x;
+        y += point.y;
+      }
+      const count = Math.max(1, pointers.size);
+      return { x: x / count, y: y / count };
+    };
+    const insideViewport = (target: EventTarget | null): boolean =>
+      target instanceof Node && element.contains(target);
+    const beginTouchPan = (): void => {
+      // A second finger ends whatever the first one was editing: a pinch pans.
+      cancelCanvasPointerGesture();
+      panStart = { pan: { ...panRef.current }, centroid: centroid() };
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch' || !insideViewport(event.target)) return;
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pointers.size >= 2 && !panStart) beginTouchPan();
+      // A single finger keeps its normal meaning (drag a field, marquee the
+      // empty canvas); every further finger belongs to the pan, never to a
+      // field or the marquee, so its press must not reach them at all.
+      if (!panStart) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch' || !pointers.has(event.pointerId)) return;
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (!panStart) return;
+      // The pan is ours: keep the browser from scrolling or page-zooming under it.
+      event.preventDefault();
+      event.stopPropagation();
+      const centre = centroid();
+      commitView(zoomRef.current, {
+        x: panStart.pan.x + (centre.x - panStart.centroid.x),
+        y: panStart.pan.y + (centre.y - panStart.centroid.y),
+      });
+    };
+    const onPointerEnd = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch' || !pointers.delete(event.pointerId)) return;
+      // A third finger lifting must not make the sheet jump: re-anchor the
+      // pan on the centroid that is left.
+      panStart = pointers.size >= 2 ? { pan: { ...panRef.current }, centroid: centroid() } : null;
+    };
+    // A finger whose release the page never hears (focus loss, a hidden tab, an
+    // OS dialog) must not count as "down" for the next gesture.
+    const forgetPointers = () => {
+      pointers.clear();
+      panStart = null;
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('pointerup', onPointerEnd, true);
+    window.addEventListener('pointercancel', onPointerEnd, true);
+    window.addEventListener('blur', forgetPointers);
+    window.addEventListener('pagehide', forgetPointers);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerEnd, true);
+      window.removeEventListener('pointercancel', onPointerEnd, true);
+      window.removeEventListener('blur', forgetPointers);
+      window.removeEventListener('pagehide', forgetPointers);
+    };
+  }, [enabled, commitView, viewportRef]);
 
   // Claim pan gestures in the capture phase, before the field's own
   // pointerdown: space/middle drag must pan, never move a field.
@@ -451,6 +620,12 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     const element = viewportRef.current;
     if (!element) return;
     const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      const onField = target instanceof Element && target.closest('.pp-canvas-field') !== null;
+      // Without the pan modifier a left press belongs to the field under it —
+      // and a *latched* Space that no longer matches a held key must not be
+      // able to swallow every field press on the canvas.
+      if (event.button === 0 && onField && !spaceRef.current) return;
       if (!spaceRef.current && event.button !== 1) return;
       if (!beginPan(event)) return;
       event.preventDefault();
@@ -489,6 +664,12 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
       && target.closest('input, textarea, select, [contenteditable="true"]') !== null;
     const onKeyDown = (event: KeyboardEvent) => {
       if (isTypingTarget(event.target)) return;
+      if (event.key === 'Escape') {
+        // Escape is the universal "drop the modifier" key: a latched pan must not
+        // outlive it, even when the keyup for Space never arrives.
+        releasePanModifier();
+        return;
+      }
       if (event.key === ' ' || event.code === 'Space') {
         if (!spaceRef.current) {
           spaceRef.current = true;
@@ -518,23 +699,28 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
         zoomToSelection();
       }
     };
-    const releaseSpace = () => {
-      if (!spaceRef.current) return;
-      spaceRef.current = false;
-      setSpaceDown(false);
-    };
     const onKeyUp = (event: KeyboardEvent) => {
-      if (event.key === ' ' || event.code === 'Space') releaseSpace();
+      if (event.key === ' ' || event.code === 'Space') releasePanModifier();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') releasePanModifier();
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', releaseSpace);
+    // A modifier whose keyup never arrives (focus moved to another app, a hidden
+    // tab, an OS-level key grab) must not survive: every later field press would
+    // pan instead of moving, which reads as "dragging is broken".
+    window.addEventListener('blur', releasePanModifier);
+    window.addEventListener('pagehide', releasePanModifier);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', releaseSpace);
+      window.removeEventListener('blur', releasePanModifier);
+      window.removeEventListener('pagehide', releasePanModifier);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [enabled, reset, zoomBy, zoomToFit, zoomToSelection]);
+  }, [enabled, releasePanModifier, reset, zoomBy, zoomToFit, zoomToSelection]);
 
   const centerInViewport = useCallback((): boolean => {
     const rect = viewportRect();
@@ -633,15 +819,17 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
   }, [enabled, centerInViewport, commitView, viewportRef]);
 
   // Status-bar controls: the canvas owns zoom, the chrome only asks for it.
+  // The command layer converts a *direction* into exactly one step (see
+  // `zoomAfterStep`); the status bar never has to know the multiplier.
   useEffect(() => {
     registerStudioZoomCommands({
-      zoomIn: () => zoomBy(1),
-      zoomOut: () => zoomBy(-1),
+      zoomIn: () => setZoom(studioZoomTarget('zoomIn', zoomRef.current)),
+      zoomOut: () => setZoom(studioZoomTarget('zoomOut', zoomRef.current)),
       fitPage: () => zoomToFit(),
       actualSize: () => reset(),
     });
     return () => registerStudioZoomCommands(null);
-  }, [zoomBy, zoomToFit, reset]);
+  }, [reset, setZoom, zoomToFit]);
 
   // Status-bar readout: the canvas owns the number while it is mounted.
   useEffect(() => {
@@ -687,6 +875,7 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     effectiveScale: options.baseScale * zoom,
     spaceDown,
     isPanning,
+    releasePanModifier,
     setZoom,
     zoomBy,
     zoomToPoint,
@@ -698,7 +887,7 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     screenToDocument,
     documentToScreen,
   }), [
-    zoom, pan, spaceDown, isPanning, options.baseScale,
+    zoom, pan, spaceDown, isPanning, options.baseScale, releasePanModifier,
     setZoom, zoomBy, zoomToPoint, zoomToFit, zoomToSelection, panBy, reset, beginPan,
     screenToDocument, documentToScreen,
   ]);

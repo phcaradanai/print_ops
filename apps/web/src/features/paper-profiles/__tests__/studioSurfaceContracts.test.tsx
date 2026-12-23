@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { PropertiesPanel } from '../components/PropertiesPanel.js';
+import { PaperCanvas } from '../components/PaperCanvas.js';
+import { LocaleProvider } from '../../../i18n/index.js';
 import { DEFAULT_FORM, DEFAULT_UX } from '../model/defaults.js';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import type { DynamicField } from '../model/types.js';
@@ -112,12 +114,35 @@ describe('D3 — the field name gets room beside five actions', () => {
   });
 });
 
-describe('D4 — the rotation grip follows the turned layer', () => {
-  it('centres the grip on the corner so rotation keeps it there', () => {
+describe('D4 — the rotation grip follows the turned layer, clear of the printed box', () => {
+  it('draws the grip through a 12 px handle wholly outside the field', () => {
+    const markup = renderToStaticMarkup(
+      <LocaleProvider>
+        <PaperCanvas
+          form={DEFAULT_FORM}
+          ux={{ ...DEFAULT_UX, dynamicFields: [FIELD] }}
+          scale={1}
+          sheetRef={{ current: null }}
+          selectedFieldId={FIELD.id}
+          selectedFieldIds={[FIELD.id]}
+          onFieldPointerDown={() => undefined}
+          onFieldSelect={() => undefined}
+          onFieldResizePointerDown={() => undefined}
+          onFieldRotatePointerDown={() => undefined}
+        />
+      </LocaleProvider>,
+    );
+    const grip = /<span[^>]*class="pp-rotate-handle"[^>]*style="([^"]*)"/.exec(markup);
+    expect(grip, 'rotation grip').not.toBeNull();
+    // The geometry is inline (model/gesture.ts), so a stylesheet cannot silently
+    // move it back over the field: 12 px handle, 6 px of air, translated outward.
+    expect(grip![1]).toContain('width:12px');
+    expect(grip![1]).toContain('height:12px');
+    expect(grip![1]).toContain('transform:translate(calc(100% + 6px), -50%)');
+    // The stylesheet keeps the paint (the old 22 px hit box is gone).
     const rule = block(canvasCss, '.paper-profiles-page .pp-rotate-handle {');
-    expect(rule).toContain('top: 0');
-    expect(rule).toContain('right: 0');
-    expect(rule).toContain('transform: translate(50%, -50%)');
+    expect(rule).toContain('border: 1.5px solid var(--primary)');
+    expect(canvasCss).not.toContain('.pp-rotate-handle::before');
   });
 });
 

@@ -648,11 +648,14 @@
 .paper-profiles-page .pp-props__toggle { border: 1px solid var(--neutral-border); border-radius: 6px; }
 .paper-profiles-page .pp-props__segmented button[aria-pressed="true"], .paper-profiles-page .pp-props__toggle[aria-pressed="true"] { background: var(--state-info-surface); color: var(--primary); }
 .paper-profiles-page .pp-props__segmented button:focus-visible, .paper-profiles-page .pp-props__toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-/* Corner resize grip on the selected canvas field (outside layout, like the hit area). */
-.paper-profiles-page .pp-resize-handle { position: absolute; bottom: -6px; width: 10px; height: 10px; border: 1.5px solid var(--primary); border-radius: 2px; background: var(--neutral-surface); z-index: 5; touch-action: none; }
-.paper-profiles-page .pp-resize-handle--right { right: -6px; cursor: nwse-resize; }
-.paper-profiles-page .pp-resize-handle--left { left: -6px; cursor: nesw-resize; }
-.paper-profiles-page .pp-resize-handle::before { content: ''; position: absolute; inset: -6px; }
+/* Corner resize grip on the selected canvas field: paint only.
+ * Its size and its outward offset are inline, from `model/gesture.ts`
+ * (`gripStyle`), so the handle is fully outside the printed box — a press on the
+ * field's leading edge or lower-left corner is a move, not a resize. The old
+ * 10 px handle plus a 6 px `::before` inset covered 22 × 22 px of the field. */
+.paper-profiles-page .pp-resize-handle { border: 1.5px solid var(--primary); border-radius: 2px; background: var(--neutral-surface); z-index: 5; }
+.paper-profiles-page .pp-resize-handle--right { cursor: nwse-resize; }
+.paper-profiles-page .pp-resize-handle--left { cursor: nesw-resize; }
 
 /* Figma-style marquee: drag on empty canvas space to select fields. */
 .paper-profiles-page .pp-marquee { border: 1px solid var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); pointer-events: none; z-index: 20; }

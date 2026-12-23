@@ -115,15 +115,18 @@ step('Copying resources into src-tauri/resources/', () => {
   const { publicKeyPath, previousPublicKey } = resetOtaResourceDirectory(d);
 
   const webDist = path.join(ROOT, 'apps', 'web', 'dist');
-  const apiStatic = path.join(ROOT, 'apps', 'api', 'dist', 'static');
 
-  // Copy web → api/static
-  if (f.existsSync(webDist)) {
-    f.cpSync(webDist, apiStatic, { recursive: true });
-    console.log('[BUILD] Copied web/dist → api/dist/static');
-  } else {
+  // Copy the CURRENT web build into every packaged static directory and stamp
+  // it with build-info.json. One implementation (scripts/build-resources.mjs)
+  // keeps api/dist/static, resources/static and apps/web/dist in lockstep; the
+  // old hand-copied flow shipped a stale studio bundle while web/dist already
+  // had the fix.
+  if (!f.existsSync(webDist)) {
     throw new Error('[BUILD] ERROR: web/dist not found');
   }
+  execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'build-resources.mjs')], {
+    stdio: 'inherit',
+  });
 
   // Copy server.exe
   const serverExe = path.join(ROOT, 'apps', 'api', 'dist', 'server.exe');
@@ -145,12 +148,10 @@ step('Copying resources into src-tauri/resources/', () => {
     process.exit(1);
   }
 
-  // Copy static files
-  if (f.existsSync(apiStatic)) {
-    f.cpSync(apiStatic, path.join(d, 'static'), { recursive: true });
-    console.log('[BUILD] Copied static files');
-  } else {
-    throw new Error('[BUILD] ERROR: api/dist/static not found');
+  // api/dist/static and resources/static were written (and verified) by
+  // scripts/build-resources.mjs above; only assert they survived the reset.
+  if (!f.existsSync(path.join(d, 'static', 'index.html'))) {
+    throw new Error('[BUILD] ERROR: resources/static/index.html missing after build-resources');
   }
 
   // Copy sql-wasm.wasm
