@@ -23,7 +23,7 @@
  * stale document equal-by-reference to the previous one.
  */
 
-import { useDeferredValue, useMemo } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import type { PaperOutputPolicy } from '@printerops/domain';
 import { getErrorAdvice } from '../../../lib/jobErrorAdvice.js';
 import { useLocale } from '../../../i18n/index.js';
@@ -47,10 +47,48 @@ export interface PrintPreviewProps {
   outputPolicy?: PaperOutputPolicy;
   /** Side-by-side with the design canvas. */
   className?: string;
+  /** `fit` shrinks the sheet to its box (Split View); `actual` is 1:1. */
+  layout?: 'actual' | 'fit';
+  /** `bare` renders the sheet only: the studio shows diagnostics in its status bar. */
+  chrome?: 'full' | 'bare';
 }
 
 function mm(value: number): string {
   return `${Number(value.toFixed(2))} mm`;
+}
+
+/**
+ * Zoom that fits the sheet into its stage without changing anything physical.
+ * Applied as CSS `zoom` on the paper element (it participates in layout, so the
+ * sheet stays centred); the document, its dots and the iframe keep their real size.
+ */
+function useFitZoom(enabled: boolean, widthMm: number, heightMm: number) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  useEffect(() => {
+    if (!enabled) { setZoom(1); return; }
+    const element = stageRef.current;
+    if (!element) return;
+    const measure = () => {
+      const box = element.getBoundingClientRect();
+      const paperWidth = widthMm * (96 / 25.4);
+      const paperHeight = heightMm * (96 / 25.4);
+      if (!(box.width > 0) || !(box.height > 0) || !(paperWidth > 0) || !(paperHeight > 0)) return;
+      const next = Math.min(1, (box.width - 40) / paperWidth, (box.height - 40) / paperHeight);
+      setZoom(Number.isFinite(next) && next > 0 ? Number(next.toFixed(4)) : 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    // A hidden pane has no box; measure again as soon as it is painted so entering
+    // Split View never leaves the sheet at the wrong zoom.
+    const frame = requestAnimationFrame(measure);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [enabled, widthMm, heightMm]);
+  return { stageRef, zoom };
 }
 
 export function PrintPreview({
@@ -60,6 +98,8 @@ export function PrintPreview({
   values,
   outputPolicy,
   className,
+  layout = 'actual',
+  chrome = 'full',
 }: PrintPreviewProps) {
   const { t } = useLocale();
   // Serialized inputs, not object identity — see the header comment. The
@@ -77,6 +117,7 @@ export function PrintPreview({
     [deferredForm, deferredFields, calibration, values, outputPolicy],
   );
   const { geometry, summary, issues } = preview;
+  const fit = useFitZoom(layout === 'fit', geometry.output.widthMm, geometry.output.heightMm);
   const transform = geometry.transform;
   const transformLabel = [
     `${transform.rotation}°`,
@@ -92,8 +133,8 @@ export function PrintPreview({
       data-printops-print-preview="true"
       data-output-policy={geometry.outputPolicy}
     >
-      <div className="print-preview__stage">
-        <div className="print-preview__paper" style={{
+      <div className="print-preview__stage" ref={fit.stageRef}>
+        <div className="print-preview__paper" style={{ zoom: fit.zoom,
           // The iframe is sized in real CSS millimetres: 100% zoom is 1:1 with the
           // sheet, so a printer that prints 1 mm at the wrong place is visible here.
           // Under `rotate-media` the page is the turned box, which is the document
@@ -111,6 +152,7 @@ export function PrintPreview({
         </div>
       </div>
 
+      {chrome === 'full' && (
       <Panel tone="subtle" padding="md" className="print-preview__diagnostics">
         <Stack gap="sm">
           <Inline gap="sm" align="center" className="print-preview__heading">
@@ -173,6 +215,7 @@ export function PrintPreview({
           )}
         </Stack>
       </Panel>
+      )}
     </div>
   );
 }

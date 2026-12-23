@@ -19,7 +19,8 @@ import { usePaperProfilePopups } from './hooks/usePaperProfilePopups.js';
 import { PaperProfileIcon } from './components/PaperProfileIcon.js';
 import { UnsavedChangesDialog } from './components/UnsavedChangesDialog.js';
 import type { PaperOutputPolicy, PaperProfile } from './model/types.js';
-import { PrintPreview } from './components/PrintPreview.js';
+import { PaperStudio } from './PaperStudio.js';
+import { CalibrationSection } from './components/CalibrationSection.js';
 import { EditorViewModes, OutputPolicyControl } from './components/EditorViewModes.js';
 import { StudioLayersPanel } from './components/StudioLayersPanel.js';
 import { StudioShell, type StudioMode } from './components/StudioShell.js';
@@ -67,6 +68,8 @@ export default function PaperProfileWorkspace() {
   const [railCollapsed, setRailCollapsed] = useState(drawerStart);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(drawerStart);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // Calibration and physical acceptance are destinations, not inspector sections.
+  const [secondaryPanel, setSecondaryPanel] = useState<'calibration' | 'acceptance' | null>(null);
   const [discardPromptOpen, setDiscardPromptOpen] = useState(false);
   const popups = usePaperProfilePopups(editor.state.editingProfileId);
   const interaction = useCanvasInteraction(editor);
@@ -239,82 +242,43 @@ export default function PaperProfileWorkspace() {
       }
     >
       {notice && <div className="pp-sticky-note" role="status"><PaperProfileIcon name="info" />{notice}</div>}
-      {stage === 'library' ? (
+      {stage === 'library' && (
         <SavedProfilesTable onEdit={openProfile} onCreate={openCreate} persistence={persistence} t={t} />
-      ) : (
-        // Two panes, one task: the form and the canvas edit the same profile
-        // and both are primary work, so this stays in `children` rather than
-        // moving the canvas into PageLayout's `detail` slot.
-        // See docs/frontend/LAYOUT_COMPONENT_STANDARD.md.
-        <StudioShell
-          mode={mode}
-          onModeChange={setMode}
-          railCollapsed={railCollapsed}
-          inspectorCollapsed={inspectorCollapsed}
-          onToggleRail={() => setRailCollapsed((value) => !value)}
-          onToggleInspector={() => setInspectorCollapsed((value) => !value)}
-          isFullscreen={isFullscreen}
-          onToggleFullscreen={() => setIsFullscreen((value) => !value)}
-          title={
-            <Inline gap="sm" align="center">
-              <span className="pp-studio-title">{editor.form.name || t('page.paperProfiles.newProfile')}</span>
-              <span className="pp-studio-subtitle">
-                {editor.form.widthMm} × {editor.form.heightMm} mm · {editor.form.dpi} DPI
-              </span>
-            </Inline>
-          }
-          layers={
-            <StudioLayersPanel
-              layers={editor.ux.dynamicFields.map((field) => ({
-                id: field.id,
-                name: field.label || field.key || field.id,
-                type: field.type,
-                // Every selected field, not only the last-toggled one: the rail has
-                // to agree with the canvas after a marquee or Shift-click.
-                selected: editor.selectedFieldIds.includes(field.id),
-                ...(field.locked ? { locked: true } : {}),
-              }))}
-              onSelect={(id) => editor.selectField(id)}
-              onToggleLocked={(id) => editor.toggleLock(id)}
-              emptyLabel={t('studio.layers.empty' as never)}
-            />
-          }
-          canvas={
-            <EditorViewModes
-              mode={mode}
-              design={
-                <PreviewPanel editor={editor} popups={popups} interaction={interaction}
-                  options={canvasOptions} setOptions={setCanvasOptions} sheetRef={mainSheetRef}
-                  artwork={importDesign.currentArtwork} t={t} />
-              }
-              output={
-                <PrintPreview form={editor.form} fields={editor.ux.dynamicFields}
-                  values={sampleValues(editor.ux.dynamicFields)}
-                  outputPolicy={outputPolicy} />
-              }
-            />
-          }
-          actions={
-            <OutputPolicyControl
-              value={outputPolicy}
-              onChange={setOutputPolicy}
-              scalePercent={effectiveScalePercent(outputGeometry)}
-              affectedCount={affectedCount}
-            />
-          }
-          inspector={
-            <div className="pp-studio-inspector">
-              <ProfileFormPanel editor={editor} persistence={persistence} popups={popups} t={t}
-              onNotice={showNotice} onSaved={finishSave} onCancel={returnToLibrary} profiles={persistence.profiles} />
-              <GeometryInspector
-                form={editor.form}
-                field={editor.selectedField}
-                policy={outputPolicy}
-              />
-            </div>
-          }
-          status={statusFor(editor, t, outputPolicy, zoomReadout)}
+      )}
+      {stage === 'editor' && (
+        <PaperStudio
+          editor={editor}
+          persistence={persistence}
+          popups={popups}
+          interaction={interaction}
+          options={canvasOptions}
+          setOptions={setCanvasOptions}
+          sheetRef={mainSheetRef}
+          artwork={importDesign.currentArtwork}
+          outputPolicy={outputPolicy}
+          onOutputPolicyChange={setOutputPolicy}
+          onBack={returnToLibrary}
+          onSaved={finishSave}
+          onOpenCalibration={() => setSecondaryPanel('calibration')}
+          onOpenAcceptance={() => setSecondaryPanel('acceptance')}
+          onNotice={showNotice}
+          t={t}
         />
+      )}
+      {stage === 'editor' && secondaryPanel && (
+        <div className="pp-studio-dialog" role="dialog" aria-modal="true" aria-label={t('page.paperProfiles.calibrationTitle')}>
+          <div className="pp-studio-dialog__panel">
+            <div className="pp-studio-dialog__head">
+              <span>{t('page.paperProfiles.calibrationTitle')}</span>
+              <button type="button" onClick={() => setSecondaryPanel(null)} aria-label={t('common.close')}>
+                <PaperProfileIcon name="close" />
+              </button>
+            </div>
+            <div className="pp-studio-dialog__body">
+              <CalibrationSection profiles={persistence.profiles} defaultProfileId={editor.state.editingProfileId} anchorRef={mainSheetRef} t={t} />
+            </div>
+          </div>
+        </div>
       )}
       {popups.fullPreviewOpen && (
         <FullPreviewDialog editor={editor} popups={popups} interaction={interaction}

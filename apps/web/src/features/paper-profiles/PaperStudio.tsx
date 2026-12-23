@@ -1,0 +1,342 @@
+/**
+ * Paper Studio: a full-bleed, canvas-first editing workspace.
+ *
+ * It replaces the page-layout + profile-header + per-pane toolbars arrangement,
+ * which left the paper at roughly a third of the window and stacked four bars
+ * above it. The studio takes the whole viewport (the application chrome is hidden
+ * while it is mounted), keeps exactly one toolbar, one status line, two optional
+ * side panels, and gives the rest to the canvas.
+ *
+ * Nothing here computes geometry: the canvas, the output document, the inspector
+ * and the status line all read the same shared model.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocale } from '../../i18n/index.js';
+import { normalizeRotation } from '@printerops/shared';
+import { Badge, Button, IconButton, Input, Text } from '../../components/ui/index.js';
+import type { PaperProfileEditor } from './hooks/usePaperProfileEditor.js';
+import type { PaperProfilePersistence } from './hooks/usePaperProfilePersistence.js';
+import type { PaperProfilePopups } from './hooks/usePaperProfilePopups.js';
+import type { useCanvasInteraction } from './hooks/useCanvasInteraction.js';
+import type { CanvasOptions } from './components/CanvasToolbar.js';
+import { PreviewPanel } from './components/PreviewPanel.js';
+import { PrintPreview } from './components/PrintPreview.js';
+import { PropertiesPanel } from './components/PropertiesPanel.js';
+import { DimensionsSection } from './components/DimensionsSection.js';
+import { MarginsSection } from './components/MarginsSection.js';
+import { GeometryInspector } from './components/GeometryInspector.js';
+import { PaperProfileIcon } from './components/PaperProfileIcon.js';
+import { StudioInspector } from './studio/StudioInspector.js';
+import { StudioRail } from './studio/StudioRail.js';
+import { StudioToolbar } from './studio/StudioToolbar.js';
+import { useStudioZoomReadout } from './hooks/useCanvasViewport.js';
+import {
+  INSPECTOR_MIN_PX, RAIL_MIN_PX, clampSplit, type StudioMode,
+} from './studio/studioTypes.js';
+import { resolveFormGeometry } from './model/labelGeometry.js';
+import { outputPolicyLabel } from './model/outputPolicy.js';
+import { OUTPUT_POLICIES, isOutputPolicy } from './model/outputPolicy.js';
+import type { PaperOutputPolicy } from './model/types.js';
+import type { Translate } from './components/types.js';
+import './studio/studio-workspace.css';
+
+export interface PaperStudioProps {
+  editor: PaperProfileEditor;
+  persistence: PaperProfilePersistence;
+  popups: PaperProfilePopups;
+  interaction: ReturnType<typeof useCanvasInteraction>;
+  options: CanvasOptions;
+  setOptions: (patch: Partial<CanvasOptions>) => void;
+  sheetRef: React.RefObject<HTMLDivElement>;
+  artwork?: { objectUrl: string; fitMode: 'contain' | 'cover' | 'stretch' };
+  outputPolicy: PaperOutputPolicy;
+  onOutputPolicyChange: (policy: PaperOutputPolicy) => void;
+  onBack: () => void;
+  onSaved: () => void;
+  onOpenCalibration: () => void;
+  onOpenAcceptance: () => void;
+  onNotice: (message: string) => void;
+  t: Translate;
+}
+
+/** Sample values so the Live Output pane shows content instead of placeholders. */
+function sampleValues(fields: { key: string; defaultValue: string; label: string; id: string }[]) {
+  const values: Record<string, string> = {};
+  for (const field of fields) {
+    const key = field.key.trim();
+    if (key) values[key] = field.defaultValue || field.label || key;
+  }
+  return values;
+}
+
+export function PaperStudio({
+  editor, persistence, popups, interaction, options, setOptions, sheetRef, artwork,
+  outputPolicy, onOutputPolicyChange, onBack, onSaved, onOpenCalibration, onOpenAcceptance,
+  onNotice, t,
+}: PaperStudioProps) {
+  const { t: translate } = useLocale();
+  const [mode, setMode] = useState<StudioMode>('design');
+  const [railOpen, setRailOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [railWidth, setRailWidth] = useState(RAIL_MIN_PX + 8);
+  const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_MIN_PX + 8);
+  const [split, setSplit] = useState(0.5);
+  const [focusMode, setFocusMode] = useState(false);
+  const zoom = useStudioZoomReadout();
+  const canvasAreaRef = useRef<HTMLDivElement>(null);
+
+  // Full bleed also means the application's navigation leaves the screen; the
+  // studio's own Back control is the way out, and Escape restores the chrome.
+  useEffect(() => {
+    document.documentElement.dataset['ppStudio'] = 'on';
+    return () => { delete document.documentElement.dataset['ppStudio']; };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || editor.selectedFieldIds.length > 0) return;
+      if (focusMode) { setFocusMode(false); return; }
+      if (!railOpen && !inspectorOpen) { setRailOpen(true); setInspectorOpen(true); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [editor.selectedFieldIds.length, focusMode, inspectorOpen, railOpen]);
+
+  const geometry = useMemo(() => resolveFormGeometry(editor.form, { outputPolicy }), [editor.form, outputPolicy]);
+  const selectionCount = editor.selectedFieldIds.length;
+  const contextLabel = selectionCount === 0
+    ? t('studio.inspector.paperContext')
+    : selectionCount === 1 ? t('studio.inspector.elementContext') : t('studio.inspector.multiContext');
+
+  const layers = useMemo(() => editor.ux.dynamicFields.map((field) => ({
+    id: field.id,
+    name: field.label || field.key || field.id,
+    type: field.type,
+    selected: editor.selectedFieldIds.includes(field.id),
+    ...(field.locked ? { locked: true } : {}),
+  })), [editor.ux.dynamicFields, editor.selectedFieldIds]);
+
+  const startSplitDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const area = canvasAreaRef.current;
+    if (!area) return;
+    const rect = area.getBoundingClientRect();
+    const onMove = (move: PointerEvent) => setSplit(clampSplit((move.clientX - rect.left) / rect.width));
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, []);
+
+  // SaveStatus is idle | dirty | saving | saved | error; the toolbar treats idle as clean.
+  const saveStatus = editor.state.saveStatus === 'idle' ? 'clean' : editor.state.saveStatus;
+  const canSave = saveStatus === 'dirty' || saveStatus === 'error';
+
+  return (
+    <div className="pp-studio" data-mode={mode} data-focus={focusMode ? 'true' : undefined}>
+      <StudioToolbar
+        title={editor.form.name || t('page.paperProfiles.newProfile')}
+        meta={`${editor.form.widthMm} × ${editor.form.heightMm} mm · ${editor.form.dpi} DPI`}
+        mode={mode}
+        onModeChange={setMode}
+        saveStatus={saveStatus}
+        onBack={onBack}
+        onSave={() => void persistence.save().then((saved) => { if (saved) onSaved(); })}
+        canSave={canSave}
+        onUndo={editor.undo}
+        onRedo={editor.redo}
+        canUndo={editor.canUndo}
+        canRedo={editor.canRedo}
+        onOpenCalibration={onOpenCalibration}
+        onOpenAcceptance={onOpenAcceptance}
+        onExport={() => persistence.exportAll()}
+        focusMode={focusMode}
+        onToggleFocus={() => setFocusMode((value) => !value)}
+      />
+
+      <div className="pp-studio__body">
+        {railOpen && !focusMode && (
+          <StudioRail
+            layers={layers}
+            onSelect={(id) => editor.selectField(id)}
+            onAdd={() => editor.addField()}
+            width={railWidth}
+            onWidthChange={setRailWidth}
+            onClose={() => setRailOpen(false)}
+          />
+        )}
+
+        <div className="pp-studio__canvas" ref={canvasAreaRef} style={{ ['--pp-split' as string]: `${split * 100}%` }}>
+          <section className="pp-studio__pane pp-studio__pane--design" aria-label={t('studio.mode.design')}>
+            <PreviewPanel
+              editor={editor} popups={popups} interaction={interaction}
+              options={options} setOptions={setOptions} sheetRef={sheetRef}
+              artwork={artwork} t={t}
+            />
+          </section>
+          {mode === 'split' && (
+            <div
+              className="pp-studio__divider"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t('studio.split.divider')}
+              onPointerDown={startSplitDrag}
+            >
+              <span aria-hidden="true" />
+            </div>
+          )}
+          <section className="pp-studio__pane pp-studio__pane--output" aria-label={t('studio.mode.preview')}>
+            <PrintPreview
+              form={editor.form}
+              fields={editor.ux.dynamicFields}
+              values={sampleValues(editor.ux.dynamicFields)}
+              outputPolicy={outputPolicy}
+              layout="fit"
+              chrome="bare"
+            />
+          </section>
+          {!railOpen && !focusMode && (
+            <button type="button" className="pp-studio__reopen pp-studio__reopen--start"
+              onClick={() => setRailOpen(true)} aria-label={t('studio.rail.toggle')}>
+              <PaperProfileIcon name="chevron" />
+            </button>
+          )}
+          {!inspectorOpen && !focusMode && (
+            <button type="button" className="pp-studio__reopen pp-studio__reopen--end"
+              onClick={() => setInspectorOpen(true)} aria-label={t('studio.inspector.toggle')}>
+              <PaperProfileIcon name="chevron" />
+            </button>
+          )}
+        </div>
+
+        {inspectorOpen && !focusMode && (
+          <StudioInspector
+            width={inspectorWidth}
+            onWidthChange={setInspectorWidth}
+            onClose={() => setInspectorOpen(false)}
+            contextLabel={contextLabel}
+            onOpenCalibration={onOpenCalibration}
+            onOpenAcceptance={onOpenAcceptance}
+            advanced={selectionCount === 1
+              ? <GeometryInspector form={editor.form} field={editor.selectedField} policy={outputPolicy} />
+              : undefined}
+          >
+            {selectionCount === 0 ? (
+              <PaperSettings
+                editor={editor} t={t}
+                outputPolicy={outputPolicy}
+                onOutputPolicyChange={onOutputPolicyChange}
+              />
+            ) : (
+              <PropertiesPanel editor={editor} t={t} />
+            )}
+          </StudioInspector>
+        )}
+      </div>
+
+      <footer className="pp-studio__status" role="status">
+        <span data-status="size">{`${Number(geometry.output.widthMm.toFixed(1))} × ${Number(geometry.output.heightMm.toFixed(1))} mm`}</span>
+        <span data-status="dots">{`${geometry.output.widthDots} × ${geometry.output.heightDots} dots`}</span>
+        <span data-status="dpi">{`${geometry.dpi} DPI`}</span>
+        <span data-status="zoom">{`${zoom}%`}</span>
+        <span data-status="selection">
+          {selectionCount === 0 ? t('studio.status.selectionNone')
+            : selectionCount === 1 ? t('studio.status.selectionOne')
+              : t('studio.status.selectionMany').replace('{count}', String(selectionCount))}
+        </span>
+        <span data-status="policy">{outputPolicyLabel(translate, outputPolicy)}</span>
+        <span className="pp-studio__grow" />
+        {geometry.issues.length > 0 && (
+          <span className="pp-studio__status-warn" role="alert" title={translate(geometry.issues[0]!.messageKey as never)}>
+            {geometry.issues.length === 1
+              ? translate(geometry.issues[0]!.messageKey as never)
+              : t('studio.status.warnings').replace('{count}', String(geometry.issues.length))}
+          </span>
+        )}
+      </footer>
+    </div>
+  );
+}
+
+/**
+ * No selection: the paper itself is the document. Geometry first, then the
+ * transform and the output policy that act on it, then identity last (it is
+ * rarely the reason someone opened the panel).
+ */
+function PaperSettings({
+  editor, t, outputPolicy, onOutputPolicyChange,
+}: {
+  editor: PaperProfileEditor;
+  t: Translate;
+  outputPolicy: PaperOutputPolicy;
+  onOutputPolicyChange: (policy: PaperOutputPolicy) => void;
+}) {
+  const { t: translate } = useLocale();
+  const anchorRef = useRef<HTMLDivElement>(null);
+  const rotation = editor.form.rotation ?? 0;
+  const rotateBy = (degrees: number) => editor.patchForm('rotation', normalizeRotation(rotation + degrees));
+  return (
+    <div className="pp-studio__sections">
+      <DimensionsSection editor={editor} t={t} anchorRef={anchorRef} />
+      <MarginsSection editor={editor} t={t} anchorRef={anchorRef} />
+      <section className="pp-studio__group" aria-label={t('page.paperProfiles.rotation')}>
+        <h3 className="pp-studio__group-title">{t('studio.inspector.transform')}</h3>
+        <div className="pp-studio__row">
+          <Button variant="secondary" size="sm" onClick={() => rotateBy(90)} title={t('page.paperProfiles.rotateClockwise')}>
+            <PaperProfileIcon name="rotate-cw" />
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => rotateBy(-90)} title={t('page.paperProfiles.rotateCounterClockwise')}>
+            <PaperProfileIcon name="rotate-ccw" />
+          </Button>
+          <Button
+            variant="secondary" size="sm" aria-pressed={Boolean(editor.form.flipHorizontal)}
+            onClick={() => editor.patchForm('flipHorizontal', !editor.form.flipHorizontal)}
+            title={t('page.paperProfiles.flipHorizontal')}
+          >
+            <PaperProfileIcon name="flip-horizontal" />
+          </Button>
+          <Button
+            variant="secondary" size="sm" aria-pressed={Boolean(editor.form.flipVertical)}
+            onClick={() => editor.patchForm('flipVertical', !editor.form.flipVertical)}
+            title={t('page.paperProfiles.flipVertical')}
+          >
+            <PaperProfileIcon name="flip-vertical" />
+          </Button>
+          <Badge tone={rotation === 0 ? 'neutral' : 'info'}>{`${rotation}°`}</Badge>
+        </div>
+      </section>
+      <section className="pp-studio__group" aria-label={t('studio.inspector.output')}>
+        <h3 className="pp-studio__group-title">{t('studio.inspector.output')}</h3>
+        <label className="pp-studio__field">
+          <Text as="span" size="label" tone="muted">{t('page.paperProfiles.outputPolicy')}</Text>
+          <select
+            className="pp-studio__select"
+            value={outputPolicy}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (isOutputPolicy(next)) onOutputPolicyChange(next);
+            }}
+          >
+            {OUTPUT_POLICIES.map((policy) => (
+              <option key={policy} value={policy}>{outputPolicyLabel(translate, policy)}</option>
+            ))}
+          </select>
+        </label>
+      </section>
+      <section className="pp-studio__group" aria-label={t('studio.inspector.profile')}>
+        <h3 className="pp-studio__group-title">{t('studio.inspector.profile')}</h3>
+        <label className="pp-studio__field">
+          <Text as="span" size="label" tone="muted">{t('page.paperProfiles.profileName')}</Text>
+          <Input controlSize="sm" value={editor.form.name} onChange={(event) => editor.patchForm('name', event.target.value)} />
+        </label>
+        <label className="pp-studio__field">
+          <Text as="span" size="label" tone="muted">{t('page.paperProfiles.profileCode')}</Text>
+          <Input controlSize="sm" mono value={editor.form.code} onChange={(event) => editor.patchForm('code', event.target.value)} />
+        </label>
+      </section>
+    </div>
+  );
+}

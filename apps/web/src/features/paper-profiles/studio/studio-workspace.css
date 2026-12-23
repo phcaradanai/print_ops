@@ -1,0 +1,838 @@
+/*
+ * Paper Studio workspace.
+ *
+ * One stylesheet owns the studio's chrome: the full-bleed shell, its single
+ * toolbar, the two resizable panels, the canvas surface and the status line.
+ * Everything inside the panels keeps its own component stylesheet; this file only
+ * flattens the legacy card treatment those sections were originally built for.
+ *
+ * The layout is a three-region grid — toolbar / body / status — with the body
+ * split into rail · canvas · inspector. Only the rail, the inspector and the canvas
+ * viewports scroll; the page itself never does while the studio is mounted.
+ */
+
+.pp-studio {
+  --pp-bar-height: 44px;
+  --pp-status-height: 26px;
+  --pp-panel-head: 34px;
+  --pp-hairline: 1px solid var(--neutral-border);
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-rows: var(--pp-bar-height) minmax(0, 1fr) var(--pp-status-height);
+  overflow: hidden;
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+}
+
+/* Editing is a destination, not a page: the application navigation steps aside
+   and the studio's own Back control is the way out. */
+html[data-pp-studio='on'] .app-nav,
+html[data-pp-studio='on'] .app-topbar,
+html[data-pp-studio='on'] .app-breadcrumb {
+  display: none !important;
+}
+
+html[data-pp-studio='on'] .app-main,
+html[data-pp-studio='on'] .app-content {
+  min-height: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+
+/* ── Toolbar ─────────────────────────────────────────────────────────────── */
+
+.pp-studio__bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: 0 var(--spacing-sm);
+  border-bottom: var(--pp-hairline);
+  background: var(--neutral-surface);
+}
+
+.pp-studio__bar-start {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--spacing-sm);
+  overflow: hidden;
+}
+
+.pp-studio__back {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--spacing-2xs);
+  height: 28px;
+  padding: 0 var(--spacing-xs);
+  border: 0;
+  border-radius: var(--rounded-md);
+  background: transparent;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-size-label);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pp-studio__back:hover {
+  background: var(--neutral-subtle);
+  color: var(--neutral-text);
+}
+
+.pp-studio__back svg {
+  width: 14px;
+  height: 14px;
+  transform: rotate(180deg);
+}
+
+.pp-studio__doc {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.pp-studio__doc-name {
+  overflow: hidden;
+  max-width: 34ch;
+  font-size: var(--font-size-body);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-studio__doc-meta {
+  overflow: hidden;
+  max-width: 34ch;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-size-label);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One segmented control, centred, no duplicated per-pane toolbars. */
+.pp-studio__modes {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  margin-inline: auto;
+  padding: 2px;
+  border-radius: var(--rounded-md);
+  background: var(--neutral-subtle);
+}
+
+.pp-studio__mode {
+  height: 26px;
+  padding: 0 var(--spacing-sm);
+  border: 0;
+  border-radius: calc(var(--rounded-md) - 2px);
+  background: transparent;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-size-label);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pp-studio__mode[aria-selected='true'] {
+  background: var(--neutral-surface);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--neutral-text) 12%, transparent);
+  color: var(--neutral-text);
+  font-weight: 600;
+}
+
+.pp-studio__bar-end {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--spacing-2xs);
+}
+
+.pp-studio__sep {
+  width: 1px;
+  height: 18px;
+  margin-inline: var(--spacing-2xs);
+  background: var(--neutral-border);
+}
+
+.pp-studio__menu {
+  position: relative;
+}
+
+.pp-studio__menu > summary {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: var(--rounded-md);
+  color: var(--neutral-text-muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.pp-studio__menu > summary:hover {
+  background: var(--neutral-subtle);
+  color: var(--neutral-text);
+}
+
+.pp-studio__menu-sheet {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  display: flex;
+  min-width: 14rem;
+  flex-direction: column;
+  padding: var(--spacing-2xs);
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.pp-studio__menu-sheet button {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--neutral-text);
+  font-size: var(--font-size-label);
+  text-align: start;
+  cursor: pointer;
+}
+
+.pp-studio__menu-sheet button:hover {
+  background: var(--neutral-subtle);
+}
+
+/* ── Body: rail · canvas · inspector ─────────────────────────────────────── */
+
+.pp-studio__body {
+  /* Flex, not a fixed three-column grid: hiding a panel then gives the canvas the
+     whole width instead of leaving an empty track behind. */
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pp-studio__rail,
+.pp-studio__inspector {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  background: var(--neutral-surface);
+}
+
+.pp-studio__rail {
+  border-right: var(--pp-hairline);
+}
+
+.pp-studio__inspector {
+  border-left: var(--pp-hairline);
+}
+
+.pp-studio__panel-head {
+  display: flex;
+  height: var(--pp-panel-head);
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--spacing-2xs);
+  padding: 0 var(--spacing-xs) 0 var(--spacing-sm);
+  border-bottom: var(--pp-hairline);
+  color: var(--neutral-text-muted);
+  font-size: var(--font-size-label);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.pp-studio__panel-count {
+  padding: 0 6px;
+  border-radius: var(--rounded-full);
+  background: var(--neutral-subtle);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.pp-studio__grow {
+  flex: 1 1 auto;
+}
+
+.pp-studio__layers {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: var(--spacing-2xs);
+  overflow: auto;
+  list-style: none;
+}
+
+.pp-studio__layer {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 5px var(--spacing-xs);
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--neutral-text);
+  font-size: var(--font-size-label);
+  text-align: start;
+  cursor: pointer;
+}
+
+.pp-studio__layer:hover {
+  background: var(--neutral-subtle);
+}
+
+.pp-studio__layer[aria-selected='true'] {
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--neutral-text);
+}
+
+.pp-studio__layer-glyph {
+  display: grid;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 3px;
+  background: var(--neutral-subtle);
+  color: var(--neutral-text-muted);
+  font-size: var(--font-size-caption, var(--font-size-label));
+  font-weight: 700;
+}
+
+.pp-studio__layer-name {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-studio__layer-lock {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  color: var(--neutral-text-muted);
+}
+
+.pp-studio__empty {
+  padding: var(--spacing-md) var(--spacing-sm);
+  color: var(--neutral-text-muted);
+  font-size: var(--font-size-label);
+  overflow-wrap: anywhere;
+}
+
+.pp-studio__resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  width: 5px;
+  cursor: col-resize;
+}
+
+.pp-studio__rail .pp-studio__resize {
+  right: -2px;
+}
+
+.pp-studio__inspector .pp-studio__resize {
+  left: -2px;
+}
+
+.pp-studio__resize:hover {
+  background: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+
+.pp-studio__inspector-body {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  padding: var(--spacing-sm);
+  overflow: auto;
+}
+
+.pp-studio__sections {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+}
+
+.pp-studio__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.pp-studio__group-title,
+.pp-studio__disclosure > summary {
+  margin: 0;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-size-label);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pp-studio__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-2xs);
+}
+
+.pp-studio__field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-studio__select {
+  height: 28px;
+  padding: 0 var(--spacing-xs);
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+  font-size: var(--font-size-label);
+}
+
+.pp-studio__disclosure {
+  border-top: var(--pp-hairline);
+  padding-top: var(--spacing-sm);
+}
+
+.pp-studio__disclosure > summary {
+  cursor: pointer;
+}
+
+.pp-studio__disclosure-body {
+  padding-top: var(--spacing-sm);
+}
+
+.pp-studio__inspector-links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-top: var(--pp-hairline);
+  padding-top: var(--spacing-sm);
+}
+
+.pp-studio__link {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-xs);
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--neutral-text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.pp-studio__link:hover {
+  background: var(--neutral-subtle);
+}
+
+/* ── Canvas ──────────────────────────────────────────────────────────────── */
+
+.pp-studio__canvas {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  background: var(--neutral-subtle);
+  overflow: hidden;
+}
+
+.pp-studio__pane {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+
+.pp-studio__pane > * {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.pp-studio[data-mode='design'] .pp-studio__pane--output,
+.pp-studio[data-mode='output'] .pp-studio__pane--design {
+  display: none;
+}
+
+.pp-studio[data-mode='split'] .pp-studio__pane--design {
+  flex: 0 0 var(--pp-split, 50%);
+}
+
+.pp-studio__divider {
+  display: flex;
+  width: 9px;
+  flex: 0 0 9px;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  cursor: col-resize;
+}
+
+.pp-studio__divider > span {
+  width: 3px;
+  height: 40px;
+  border-radius: var(--rounded-full);
+  background: var(--neutral-border-strong, var(--neutral-border));
+}
+
+.pp-studio__divider:hover > span {
+  background: var(--primary);
+}
+
+.pp-studio__reopen {
+  position: absolute;
+  top: 50%;
+  z-index: 6;
+  display: grid;
+  width: 16px;
+  height: 44px;
+  place-items: center;
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-surface);
+  color: var(--neutral-text-muted);
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.pp-studio__reopen--start {
+  left: 0;
+}
+
+.pp-studio__reopen--end {
+  right: 0;
+}
+
+.pp-studio__reopen svg {
+  width: 12px;
+  height: 12px;
+}
+
+.pp-studio__reopen--start svg {
+  transform: rotate(180deg);
+}
+
+/* The canvas panel fills its pane and drops its legacy card. */
+.pp-studio .pp-preview-panel,
+.pp-studio .pp-preview-panel__body,
+.pp-studio .pp-preview-stage {
+  min-height: 0;
+  flex: 1 1 auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.pp-studio .pp-preview-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The canvas header becomes the floating zoom bar: its title, hint and size
+   read-outs are noise in a canvas-first workspace, but its controls are the
+   viewport controls. */
+.pp-studio .pp-preview-header {
+  position: absolute;
+  right: var(--spacing-md);
+  bottom: var(--spacing-md);
+  z-index: 6;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.pp-studio .pp-preview-header > div:first-child {
+  display: none;
+}
+
+.pp-studio .pp-preview-stage__meta,
+.pp-studio .pp-preview-quick-info {
+  display: none;
+}
+
+/* The inspector is a panel, not something painted on top of the paper: the
+   canvas panel must not carry a second copy of it. */
+.pp-studio .pp-preview-panel .pp-props,
+.pp-studio .pp-preview-stage .pp-props {
+  display: none;
+}
+
+.pp-studio .pp-preview-stage {
+  position: relative;
+  display: block;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* The viewport owns the whole stage, so it has a measurable box and can fit the
+   sheet. Centring is the viewport's job (pan), not the stage's. */
+.pp-studio .pp-canvas-viewport {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  min-height: 0;
+}
+
+.pp-studio .pp-canvas-viewport__content {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* The zoom cluster becomes a floating pill over the canvas. */
+.pp-studio .pp-canvas-zoom {
+  position: absolute;
+  right: var(--spacing-md);
+  bottom: var(--spacing-md);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-md);
+  background: color-mix(in srgb, var(--neutral-surface) 92%, transparent);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--neutral-text) 12%, transparent);
+}
+
+.pp-studio .pp-canvas-zoom__value {
+  min-width: 3.5rem;
+  font-size: var(--font-size-label);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Live Output pane: the sheet sits on the same surface, no card around it. */
+.pp-studio .print-preview {
+  height: 100%;
+}
+
+.pp-studio .print-preview[data-chrome='bare'] .print-preview__stage {
+  padding: var(--spacing-md);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* ── Inspector content: flatten the legacy card treatment ────────────────── */
+
+.pp-studio .pp-props,
+.pp-studio .pp-form-panel,
+.pp-studio .pp-form-scroll,
+.pp-studio .pp-field-list,
+.pp-studio .pp-field-row,
+.pp-studio .pp-form-section,
+.pp-studio .ui-panel,
+.pp-studio .ui-fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.pp-studio .pp-props__title,
+.pp-studio .pp-form-section__title {
+  margin: 0 0 var(--spacing-2xs);
+  color: var(--neutral-text-muted);
+  font-size: var(--font-size-label);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pp-studio .pp-field-row {
+  padding: var(--spacing-xs) 0;
+  border-bottom: var(--pp-hairline);
+}
+
+.pp-studio .pp-field-row.is-selected {
+  background: transparent;
+}
+
+/* ── Status line ─────────────────────────────────────────────────────────── */
+
+.pp-studio__status {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--spacing-md);
+  padding: 0 var(--spacing-md);
+  border-top: var(--pp-hairline);
+  background: var(--neutral-surface);
+  color: var(--neutral-text-muted);
+  font-size: var(--font-size-label);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.pp-studio__status [data-status='size'],
+.pp-studio__status [data-status='dots'],
+.pp-studio__status [data-status='selection'] {
+  color: var(--neutral-text);
+}
+
+.pp-studio__status-warn {
+  overflow: hidden;
+  color: var(--state-warning-text);
+  text-overflow: ellipsis;
+}
+
+/* ── Narrow screens: panels float over the canvas ────────────────────────── */
+
+/* Tablet: the panels keep their place in the flow and simply take less room, so
+   the canvas is never painted over. */
+@media (max-width: 1024px) {
+  .pp-studio__rail {
+    width: 9.5rem !important;
+  }
+
+  .pp-studio__inspector {
+    width: 15rem !important;
+  }
+
+  .pp-studio__doc-name {
+    max-width: 18ch;
+  }
+}
+
+/* Phone: three columns do not fit, so the panels become drawers over the canvas. */
+@media (max-width: 720px) {
+  .pp-studio__rail,
+  .pp-studio__inspector {
+    position: absolute;
+    top: var(--pp-bar-height);
+    bottom: var(--pp-status-height);
+    z-index: 12;
+    width: min(20rem, 86vw) !important;
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--neutral-text) 18%, transparent);
+  }
+
+  .pp-studio__rail {
+    left: 0;
+  }
+
+  .pp-studio__inspector {
+    right: 0;
+  }
+
+  .pp-studio__resize {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .pp-studio__doc-meta,
+  .pp-studio__back span {
+    display: none;
+  }
+
+  .pp-studio__mode {
+    padding: 0 var(--spacing-xs);
+  }
+}
+
+/* Secondary panel (calibration / acceptance): a modal destination over the
+   studio, never a section of the inspector. */
+.pp-studio-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--spacing-xl);
+  background: color-mix(in srgb, var(--neutral-text) 45%, transparent);
+}
+
+.pp-studio-dialog__panel {
+  display: flex;
+  width: min(56rem, 100%);
+  max-height: 90vh;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-lg);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-lg);
+}
+
+.pp-studio-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-bottom: 1px solid var(--neutral-border);
+  font-weight: 600;
+}
+
+.pp-studio-dialog__head button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: var(--neutral-text-muted);
+  cursor: pointer;
+}
+
+.pp-studio-dialog__body {
+  padding: var(--spacing-md);
+  overflow: auto;
+}
+
+
+/* Legacy form controls keep their own min-widths; inside a 260 px inspector they
+   must shrink and wrap instead of overflowing. */
+.pp-studio .pp-props *,
+.pp-studio .pp-form-panel * {
+  min-width: 0;
+}
+
+.pp-studio .pp-props input,
+.pp-studio .pp-form-panel input,
+.pp-studio .pp-props select,
+.pp-studio .pp-form-panel select {
+  width: 100%;
+}
+
+.pp-studio .pp-props .pp-props__grid,
+.pp-studio .pp-preview-stage .pp-props__grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+/* The zoom pill lives in the canvas header now; keep it clickable above the sheet. */
+.pp-studio .pp-canvas-zoom {
+  position: static;
+  box-shadow: none;
+  background: var(--neutral-surface);
+}

@@ -526,14 +526,23 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
     // all; "Actual size" stays one click away.
     const pageWidthPx = widthRef.current * baseScaleRef.current;
     const pageHeightPx = heightRef.current * baseScaleRef.current;
-    if (pageWidthPx > rect.width || pageHeightPx > rect.height) {
-      const fit = fitCanvasView(
-        { xMm: 0, yMm: 0, widthMm: widthRef.current, heightMm: heightRef.current },
-        { width: rect.width, height: rect.height },
-        baseScaleRef.current,
-        offsetRef.current,
+    // Open fitted, not at 100%: a canvas-first workspace must show the whole
+    // sheet at a useful size, and "Actual size" stays one click away in the zoom
+    // pill. This changes the viewport only — never the document's millimetres.
+    if (pageWidthPx > 0 && pageHeightPx > 0) {
+      // Fill the viewport on open, within the viewport's own zoom limits. This is
+      // a view property: no document millimetre changes.
+      const padding = 32;
+      const ratio = Math.min(
+        (rect.width - padding) / pageWidthPx,
+        (rect.height - padding) / pageHeightPx,
       );
-      commitView(fit.zoom, fit.pan);
+      const zoom = Math.min(CANVAS_ZOOM_MAX, Math.max(CANVAS_ZOOM_MIN, ratio));
+      const centred = centerCanvasView(
+        zoom, widthRef.current, heightRef.current,
+        { width: rect.width, height: rect.height }, baseScaleRef.current, offsetRef.current,
+      );
+      commitView(zoom, centred);
       return true;
     }
     commitView(zoomRef.current, centerCanvasView(
@@ -579,6 +588,19 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
       const dx = (next.width - last.width) / 2;
       const dy = (next.height - last.height) / 2;
       if (dx !== 0 || dy !== 0) commitView(zoomRef.current, { x: panRef.current.x + dx, y: panRef.current.y + dy });
+      // Keep the whole sheet visible: if the pane shrank below the current zoom,
+      // pull the viewport back to fit instead of cropping the paper.
+      const sheetWidth = widthRef.current * baseScaleRef.current * zoomRef.current;
+      const sheetHeight = heightRef.current * baseScaleRef.current * zoomRef.current;
+      if (sheetWidth > next.width - 8 || sheetHeight > next.height - 8) {
+        const fitted = fitCanvasView(
+          { xMm: 0, yMm: 0, widthMm: widthRef.current, heightMm: heightRef.current },
+          { width: next.width, height: next.height },
+          baseScaleRef.current,
+          offsetRef.current,
+        );
+        commitView(fitted.zoom, fitted.pan);
+      }
       last = next;
     });
     observer.observe(element);
