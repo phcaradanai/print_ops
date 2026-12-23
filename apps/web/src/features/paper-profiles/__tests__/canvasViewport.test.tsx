@@ -253,6 +253,9 @@ async function pressKey(init: KeyboardEventInit): Promise<void> {
 describe('viewport navigation', () => {
   it('zooms about the cursor, keeping the document point under it fixed', async () => {
     const out = await renderHookHarness();
+    // The studio opens fitted; this test is about the cursor/document relationship,
+    // so it starts from the documented 100% baseline.
+    await pressKey({ key: '0', code: 'Digit0' });
     await act(async () => { out.current!.panBy(37, -19); });
     await flush();
 
@@ -341,6 +344,8 @@ describe('viewport navigation', () => {
   it('handles +/−/0 and Shift+1 / Shift+2', async () => {
     const selection: CanvasViewportBounds = { xMm: 10, yMm: 10, widthMm: 60, heightMm: 30 };
     const out = await renderHookHarness(selection);
+    // 100% baseline first: the canvas itself opens fitted.
+    await pressKey({ key: '0', code: 'Digit0' });
     const centered = { ...out.current!.pan };
 
     await pressKey({ key: '+', code: 'Equal' });
@@ -400,7 +405,9 @@ describe('viewport navigation', () => {
     await act(async () => { root?.render(<ReadoutHost sink={out} />); });
     await flush();
     const readout = (): string => container?.querySelector<HTMLElement>('[data-testid="readout"]')?.textContent ?? '';
-    expect(readout()).toBe('100%');
+    // The canvas opens fitted, so the first reading is that fit; what matters is
+    // that the status bar mirrors the viewport zoom exactly.
+    expect(readout()).toBe(`${Math.round(out.current!.zoom * 100)}%`);
     await act(async () => { out.current!.setZoom(1.5); });
     await flush();
     expect(readout()).toBe('150%');

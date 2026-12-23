@@ -3,7 +3,7 @@ import { hasHorizontalPageScroll, installHarness } from './support.js';
 
 const EMPTY_PROFILE_RESPONSE: unknown[] = [];
 
-async function openPaperProfiles(page: import('@playwright/test').Page) {
+async function openStudio(page: import('@playwright/test').Page) {
   await installHarness(page, {
     locale: 'th',
     api: (url, route, method) => {
@@ -18,10 +18,10 @@ async function openPaperProfiles(page: import('@playwright/test').Page) {
 
   await page.goto('/paper-profiles');
   await expect(page.locator('.paper-profiles-page')).toBeVisible();
-  // An empty library now shows its empty state; open the editor the way an
-  // operator does, through the New profile command.
+  // An empty library shows its empty state; open the editor the way an operator
+  // does, through the New profile command.
   await page.getByRole('button', { name: /โปรไฟล์ใหม่|new profile/i }).first().click();
-  await expect(page.locator('.pp-form-panel')).toBeVisible();
+  await expect(page.locator('.pp-studio')).toBeVisible();
 }
 
 function boxesOverlap(
@@ -49,17 +49,22 @@ async function paintsAt(page: import('@playwright/test').Page, selector: string,
 }
 
 /**
- * The Studio has two honest arrangements, and this suite proves both:
+ * The Studio is one full-bleed workspace, and this suite proves its layout
+ * contract at the two arrangements it has:
  *
- *  - at 1025px and wider the canvas and the inspector are sibling columns and
- *    must never overlap;
- *  - at 1024px and narrower the rail and the inspector become edge drawers that
- *    are *supposed* to paint over the canvas (that is how a phone keeps a canvas
- *    at all). There the claim is layering: the drawer paints above the canvas
- *    while open, and collapsing the drawers hands the canvas back.
+ *  - from 721px up the rail, the canvas and the inspector share the body as
+ *    flex columns: the canvas must never be painted over and the inspector must
+ *    fit its column;
+ *  - at 720px and below both panels become edge drawers that are *supposed* to
+ *    paint over the canvas (that is how a phone keeps a canvas at all). There
+ *    the claim is layering: the drawer paints above the canvas while open, and
+ *    collapsing the panels hands the canvas back.
  *
- * The old two-pane `.pp-main-layout` is gone, so an assertion that the form panel
- * is a column at 900px would now encode a layout the product no longer has.
+ * The old page-layout editor (page header, `.pp-page-header--editor`,
+ * `.pp-main-layout`, `.pp-form-panel`, per-pane toolbars) no longer exists in
+ * the editing stage, so nothing here asserts a column that the product does not
+ * have; the chrome that must not move is the studio toolbar and the inspector
+ * that replaced it.
  */
 
 test.describe('Paper Profile screenshot regression', () => {
@@ -68,77 +73,103 @@ test.describe('Paper Profile screenshot regression', () => {
   });
 
   test('panels and command controls never paint over each other', async ({ page }) => {
-    await openPaperProfiles(page);
+    await openStudio(page);
 
-    const header = page.locator('.pp-page-header');
-    const pageToolbar = page.locator('.pp-page-header .pp-toolbar');
-    await expect(header).toBeVisible();
-    await expect(pageToolbar).toBeVisible();
+    // ── Full bleed: the studio is the viewport, the app chrome steps aside ───
+    const studioBox = await page.locator('.pp-studio').boundingBox();
+    expect(studioBox).not.toBeNull();
+    expect(Math.abs(studioBox!.x), 'studio does not start at x = 0').toBeLessThanOrEqual(1);
+    expect(Math.abs(studioBox!.y), 'studio does not start at y = 0').toBeLessThanOrEqual(1);
+    expect(Math.abs(studioBox!.width - 900), 'studio does not span the viewport width').toBeLessThanOrEqual(1);
+    expect(Math.abs(studioBox!.height - 600), 'studio does not span the viewport height').toBeLessThanOrEqual(1);
+    await expect(page.locator('.app-nav')).toBeHidden();
 
-    const toolbarBox = await pageToolbar.boundingBox();
+    // One toolbar owns the editing stage and it is inside the viewport.
+    const toolbar = page.locator('.pp-studio__bar');
+    await expect(toolbar).toHaveCount(1);
+    await expect(toolbar).toBeVisible();
+    const toolbarBox = await toolbar.boundingBox();
     expect(toolbarBox).not.toBeNull();
     expect(toolbarBox!.x).toBeGreaterThanOrEqual(0);
     expect(toolbarBox!.x + toolbarBox!.width).toBeLessThanOrEqual(901);
 
+    // The legacy page header is still rendered by the page layout, but it must not
+    // be able to receive input: the studio paints over it (or it has no box).
+    const legacyHeader = page.locator('.pp-page-header--editor');
+    if (await legacyHeader.count()) {
+      const box = await legacyHeader.boundingBox();
+      if (box) {
+        expect(
+          await paintsAt(page, '.pp-studio', box.x + box.width / 2, box.y + box.height / 2),
+          'the legacy editor header receives input through the full-bleed studio',
+        ).toBe(true);
+      } else {
+        await expect(legacyHeader).toBeHidden();
+      }
+    }
+
+    // ── The canvas and the inspector are sibling columns at 900px ───────────
     const preview = page.locator('.pp-preview-panel');
-    const form = page.locator('.pp-form-panel');
+    const inspector = page.locator('.pp-studio__inspector');
+    const canvas = page.locator('.pp-studio__canvas');
     await expect(preview).toBeVisible();
-    await expect(form).toBeVisible();
-
-    // At 900px the inspector is a drawer: it overlays the canvas by design, and
-    // the drawer must be the thing painted on top at its own centre.
-    const inspector = page.locator('.studio-shell__inspector');
     await expect(inspector).toBeVisible();
-    const drawerPosition = await inspector.evaluate((element) => getComputedStyle(element).position);
-    expect(drawerPosition, 'narrow inspector must be an edge drawer, not a squeezed column').toBe('absolute');
-    const drawerBox = await inspector.boundingBox();
-    expect(drawerBox).not.toBeNull();
-    expect(
-      await paintsAt(page, '.studio-shell__inspector', drawerBox!.x + drawerBox!.width / 2, drawerBox!.y + drawerBox!.height / 2),
-      'inspector drawer is painted underneath the canvas',
-    ).toBe(true);
+    await expect(canvas).toBeVisible();
 
-    // Collapsing both drawers gives the canvas back: with no drawer over it the
-    // centre point belongs to the canvas. Reopening the inspector restores the
-    // form for the command-bar checks below.
-    const railToggle = page.locator('.studio-shell__tools button[aria-expanded]').nth(0);
-    const inspectorToggle = page.locator('.studio-shell__tools button[aria-expanded]').nth(1);
-    const rail = page.locator('.studio-shell__rail');
-    await inspectorToggle.click();
-    await expect(inspector).toBeHidden();
-    await railToggle.click();
-    await expect(rail).toBeHidden();
-    const canvas = page.locator('.studio-shell__canvas');
+    const inspectorPosition = await inspector.evaluate((element) => getComputedStyle(element).position);
+    expect(inspectorPosition, 'above 720px the inspector is a column, not an overlay drawer').toBe('relative');
+    const previewBox = await preview.boundingBox();
     const canvasBox = await canvas.boundingBox();
+    const inspectorBox = await inspector.boundingBox();
+    expect(previewBox).not.toBeNull();
     expect(canvasBox).not.toBeNull();
+    expect(inspectorBox).not.toBeNull();
+    expect(boxesOverlap(canvasBox!, inspectorBox!), 'canvas and inspector overlap in the column layout').toBe(false);
+    expect(canvasBox!.x, 'the canvas should be the left column').toBeLessThan(inspectorBox!.x);
+
+    // ── Collapsing both panels gives the canvas back ──────────────────────────
+    // The panel header's last control is its collapse button (locale-independent).
+    await inspector.locator('.pp-studio__panel-head button').last().click();
+    await expect(inspector).toHaveCount(0);
+    // The rail's collapse control is activated from the keyboard here: at 1024px
+    // and below the shared 44px touch-target rule makes the header buttons wider
+    // than the 152px rail, so the control's centre lands under the rail's own
+    // resize strip and a pointer click is refused (see the report; the responsive
+    // suite asserts that pointer path and fails on it). The layout claim measured
+    // below is that collapsing the panels hands the canvas back — not how the
+    // button is reached.
+    const railCollapse = page.locator('.pp-studio__rail .pp-studio__panel-head button').last();
+    await railCollapse.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.pp-studio__rail')).toHaveCount(0);
+    const collapsedCanvasBox = await canvas.boundingBox();
+    expect(collapsedCanvasBox).not.toBeNull();
     expect(
-      await paintsAt(page, '.studio-shell__canvas', canvasBox!.x + canvasBox!.width / 2, canvasBox!.y + canvasBox!.height / 2),
-      'canvas centre is still covered with both drawers collapsed',
+      await paintsAt(page, '.pp-studio__canvas', collapsedCanvasBox!.x + collapsedCanvasBox!.width / 2, collapsedCanvasBox!.y + collapsedCanvasBox!.height / 2),
+      'canvas centre is still covered with both panels collapsed',
     ).toBe(true);
-    await inspectorToggle.click();
-    await expect(form).toBeVisible();
-    await railToggle.click();
-    await expect(rail).toBeVisible();
+    await page.locator('.pp-studio__reopen--end').click();
+    await expect(inspector).toBeVisible();
+    await page.locator('.pp-studio__reopen--start').click();
+    await expect(page.locator('.pp-studio__rail')).toBeVisible();
 
     const previewPosition = await preview.evaluate((element) => getComputedStyle(element).position);
     expect(previewPosition, 'legacy sticky preview regression').not.toBe('sticky');
 
-    await form.scrollIntoViewIfNeeded();
-    const sectionIndex = page.locator('.pp-command-bar .pp-index');
-    const commandActions = page.locator('.pp-command-bar .pp-command-actions');
-    await expect(sectionIndex).toBeVisible();
-    await expect(commandActions).toBeVisible();
+    // ── The toolbar save status stays legible, and inspector sections fit ────
+    const saveButton = toolbar.locator('button[data-save-status]');
+    await expect(saveButton).toBeVisible();
+    await expect(saveButton).toHaveAttribute('data-save-status', /clean|dirty|saving|saved|error/);
+    const saveBox = await saveButton.boundingBox();
+    expect(saveBox).not.toBeNull();
+    expect(saveBox!.width, 'save status collapsed under the icons').toBeGreaterThan(80);
+    expect(saveBox!.x + saveBox!.width, 'save status leaves the toolbar').toBeLessThanOrEqual(901);
 
-    const indexBox = await sectionIndex.boundingBox();
-    const actionsBox = await commandActions.boundingBox();
-    expect(indexBox).not.toBeNull();
-    expect(actionsBox).not.toBeNull();
-    expect(boxesOverlap(indexBox!, actionsBox!), 'section navigation overlaps status/actions').toBe(false);
-
-    const status = page.locator('.pp-command-status');
-    const statusBox = await status.boundingBox();
-    expect(statusBox).not.toBeNull();
-    expect(statusBox!.width, 'save status collapsed under the icons').toBeGreaterThan(80);
+    const sectionToggle = inspector.locator('.ui-collapsible__toggle').first();
+    await expect(sectionToggle).toBeVisible();
+    const sectionBox = await sectionToggle.boundingBox();
+    expect(sectionBox).not.toBeNull();
+    expect(boxesOverlap(sectionBox!, saveBox!), 'inspector section headers overlap the toolbar controls').toBe(false);
 
     expect(await hasHorizontalPageScroll(page)).toBe(false);
     await page.screenshot({
@@ -146,15 +177,14 @@ test.describe('Paper Profile screenshot regression', () => {
       fullPage: false,
     });
 
-    // Wide layout: both panels are columns again, so the original no-overlap
-    // contract applies and is measured here.
+    // ── Wide layout: the columns keep the same no-overlap contract ───────────
     await page.setViewportSize({ width: 1280, height: 800 });
-    const previewBox = await preview.boundingBox();
-    const formBox = await form.boundingBox();
-    expect(previewBox).not.toBeNull();
-    expect(formBox).not.toBeNull();
-    expect(boxesOverlap(previewBox!, formBox!), 'preview and form panels overlap in the column layout').toBe(false);
-    expect(previewBox!.x, 'canvas should be the left column').toBeLessThan(formBox!.x);
+    const widePreview = await page.locator('.pp-preview-panel').boundingBox();
+    const wideInspector = await page.locator('.pp-studio__inspector').boundingBox();
+    expect(widePreview).not.toBeNull();
+    expect(wideInspector).not.toBeNull();
+    expect(boxesOverlap(widePreview!, wideInspector!), 'preview and inspector overlap in the column layout').toBe(false);
+    expect(widePreview!.x, 'canvas should be the left column').toBeLessThan(wideInspector!.x);
     expect(await hasHorizontalPageScroll(page), 'wide editor scrolls sideways').toBe(false);
     await page.screenshot({
       path: 'artifacts/browser/paper-profile-layout-regression-1280x800.png',
@@ -164,31 +194,38 @@ test.describe('Paper Profile screenshot regression', () => {
 
   test('very short windows scroll instead of collapsing or overlapping panels', async ({ page }) => {
     await page.setViewportSize({ width: 900, height: 360 });
-    await openPaperProfiles(page);
+    await openStudio(page);
 
-    const shellScroll = await page.locator('.app-main').evaluate((shell) => {
-      const initialTop = shell.scrollTop;
-      const canScroll = shell.scrollHeight > shell.clientHeight;
-      shell.scrollTop = shell.scrollHeight;
-      const moved = shell.scrollTop > initialTop;
+    // A full-bleed workspace never scrolls the page; the regions own the scroll.
+    const pageHeight = await page.evaluate(() => ({
+      scrollHeight: document.documentElement.scrollHeight,
+      clientHeight: document.documentElement.clientHeight,
+    }));
+    expect(pageHeight.scrollHeight, 'the studio must not scroll the document').toBeLessThanOrEqual(pageHeight.clientHeight + 1);
+
+    const inspectorScroll = await page.locator('.pp-studio__inspector-body').evaluate((body) => {
+      const initialTop = body.scrollTop;
+      const canScroll = body.scrollHeight > body.clientHeight;
+      body.scrollTop = body.scrollHeight;
+      const moved = body.scrollTop > initialTop;
       return { canScroll, moved };
     });
-    expect(shellScroll.canScroll, 'short viewport should leave the app shell scrollable').toBe(true);
-    expect(shellScroll.moved, 'short viewport should allow reaching content below the editor').toBe(true);
+    expect(inspectorScroll.canScroll, 'short viewport should leave the inspector scrollable').toBe(true);
+    expect(inspectorScroll.moved, 'short viewport should allow reaching the settings below the fold').toBe(true);
     expect(await hasHorizontalPageScroll(page), 'short viewport scrolls sideways').toBe(false);
 
-    // The overlay drawer is not an overlap defect; the column layout is where
-    // overlap would be one, and 1280x360 still exercises the short height.
+    // The column layout is where overlap would be a defect: 1280x360 still
+    // exercises the short height while both panels stay beside the canvas.
     await page.setViewportSize({ width: 1280, height: 360 });
     const preview = page.locator('.pp-preview-panel');
-    const form = page.locator('.pp-form-panel');
+    const inspector = page.locator('.pp-studio__inspector');
     await expect(preview).toBeVisible();
-    await expect(form).toBeVisible();
+    await expect(inspector).toBeVisible();
     const previewBox = await preview.boundingBox();
-    const formBox = await form.boundingBox();
+    const inspectorBox = await inspector.boundingBox();
     expect(previewBox).not.toBeNull();
-    expect(formBox).not.toBeNull();
-    expect(boxesOverlap(previewBox!, formBox!), 'short viewport caused panel overlap').toBe(false);
+    expect(inspectorBox).not.toBeNull();
+    expect(boxesOverlap(previewBox!, inspectorBox!), 'short viewport caused panel overlap').toBe(false);
     expect(await hasHorizontalPageScroll(page), 'short viewport scrolls sideways').toBe(false);
   });
 });

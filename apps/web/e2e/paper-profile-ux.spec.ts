@@ -77,7 +77,11 @@ for (const locale of ['en', 'th'] as const) {
         return { left: style.left, top: style.top };
       }));
       const before = await positions();
-      const height = page.locator('.pp-props').getByRole('spinbutton', { name: locale === 'en' ? 'Height (mm)' : 'ความสูง (mm)', exact: true });
+      // The paper's Height lives in the inspector's Dimensions section (nothing is
+      // selected right after the studio opens); the old page-form control is gone.
+      const height = page
+        .locator('.pp-studio__inspector')
+        .getByRole('spinbutton', { name: locale === 'en' ? 'Height (mm)' : 'ความสูง (mm)', exact: true });
       for (const value of ['80', '79', '81']) {
         await height.fill(value);
         await height.press('Enter');
@@ -175,7 +179,13 @@ async function openEditor(page: Page, overrides: ApiOverrides = {}, locale: 'en'
 async function editMixedProfile(page: Page) {
   const row = page.locator('table tbody tr', { hasText: 'Mixed field label' }).first();
   await row.locator('button').first().click();
-  await expect(page.locator('.pp-field-row').first()).toBeVisible();
+  // The editing stage is the full-bleed studio. What used to be the form panel's
+  // per-field cards is now: the layers rail lists every field, the canvas draws
+  // every field, and the inspector shows the context of whatever is selected.
+  await expect(page.locator('.pp-studio')).toBeVisible();
+  await expect(page.locator('.pp-studio__inspector')).toBeVisible();
+  await expect(page.locator('.pp-studio__layer')).toHaveCount(MIXED_FIELDS.length);
+  await expect(page.locator('.pp-preview-panel .pp-canvas-field')).toHaveCount(MIXED_FIELDS.length);
 }
 
 /** Bounding boxes, with a helper for "is a inside b". */
@@ -190,6 +200,28 @@ function contains(outer: { x: number; y: number; width: number; height: number }
     inner.x + inner.width <= outer.x + outer.width + tolerance &&
     inner.y + inner.height <= outer.y + outer.height + tolerance
   );
+}
+
+/**
+ * BLOCKED — Presets has no reachable entry point in the studio.
+ *
+ * The Presets trigger lives in `PaperProfileCommandBar`/`PaperProfilePageHeader`,
+ * which the full-bleed studio now paints over: the header is still in the DOM but
+ * cannot receive input, so the two preset-menu tests below cannot open it. The fix
+ * is a Presets entry in the studio toolbar menu (`.pp-studio__menu`); when it lands
+ * `presetEntryPoint()` resolves and every assertion in both tests runs unchanged.
+ * Until then they fail on the missing entry point immediately instead of burning a
+ * full 30 s actionability timeout.
+ */
+function presetEntryPoint(page: Page) {
+  return page.locator('.pp-studio__bar').getByRole('button', { name: /preset/i }).first();
+}
+
+async function openPresetMenu(page: Page) {
+  const trigger = presetEntryPoint(page);
+  await expect(trigger, 'BLOCKED: entry point missing from the studio toolbar menu — see report').toHaveCount(1);
+  await trigger.click();
+  return { trigger, menu: page.locator('.pp-presets-menu') };
 }
 
 for (const viewport of DESKTOP_VIEWPORTS) {
@@ -211,9 +243,11 @@ for (const viewport of DESKTOP_VIEWPORTS) {
       await openEditor(page);
       await editMixedProfile(page);
 
-      const formScroll = await overflowReport(page, '.pp-form-scroll');
+      // The inspector body is the studio's form scroll port (the old
+      // `.pp-form-scroll` column no longer exists in the editing stage).
+      const formScroll = await overflowReport(page, '.pp-studio__inspector-body');
       const stage = await overflowReport(page, '.pp-preview-stage');
-      expect(formScroll, '.pp-form-scroll must exist').not.toBeNull();
+      expect(formScroll, '.pp-studio__inspector-body must exist').not.toBeNull();
       expect(stage, '.pp-preview-stage must exist').not.toBeNull();
 
       // The form body owns vertical form scrolling and must not scroll sideways.
@@ -225,12 +259,12 @@ for (const viewport of DESKTOP_VIEWPORTS) {
       expect(bodyScrolls, 'application shell must not double-scroll the editor').toBe(false);
     });
 
-    test(`preset menu is not clipped by the form panel ${tag}`, async ({ page }) => {
+    // BLOCKED: entry point missing from the studio toolbar menu — see report.
+    test(`preset menu is not clipped by the editor chrome ${tag}`, async ({ page }) => {
       await openEditor(page);
       await editMixedProfile(page);
 
-      await page.getByRole('button', { name: /preset/i }).first().click();
-      const menu = page.locator('.pp-presets-menu');
+      const { menu } = await openPresetMenu(page);
       await expect(menu).toBeVisible();
 
       const menuBox = await menu.boundingBox();
@@ -274,7 +308,7 @@ for (const viewport of DESKTOP_VIEWPORTS) {
       await openEditor(page);
       await editMixedProfile(page);
 
-      const buttons = page.locator('.pp-toolbar .ui-icon-button');
+      const buttons = page.locator('.pp-studio__bar .ui-icon-button');
       const target = buttons.first();
       const neighbour = buttons.nth(1);
 
@@ -283,8 +317,8 @@ for (const viewport of DESKTOP_VIEWPORTS) {
       // layout shift that no user ever sees.
       const offset = async () =>
         page.evaluate(() => {
-          const toolbar = document.querySelector('.pp-toolbar');
-          const second = document.querySelectorAll('.pp-toolbar .ui-icon-button')[1];
+          const toolbar = document.querySelector('.pp-studio__bar');
+          const second = document.querySelectorAll('.pp-studio__bar .ui-icon-button')[1];
           if (!toolbar || !second) return null;
           const t = toolbar.getBoundingClientRect();
           const s = second.getBoundingClientRect();
@@ -311,7 +345,7 @@ for (const viewport of DESKTOP_VIEWPORTS) {
     test(`toolbar actions expose a tooltip and accessible name ${tag}`, async ({ page }) => {
       await openEditor(page);
       await editMixedProfile(page);
-      const buttons = page.locator('.pp-toolbar .ui-icon-button');
+      const buttons = page.locator('.pp-studio__bar .ui-icon-button');
       expect(await buttons.count()).toBeGreaterThan(0);
       for (const button of await buttons.all()) {
         await expect(button).toHaveAttribute('title', /\S/);
@@ -319,17 +353,25 @@ for (const viewport of DESKTOP_VIEWPORTS) {
       }
     });
 
-    test(`field row controls do not overlap ${tag}`, async ({ page }) => {
+    test(`inspector controls do not overlap ${tag}`, async ({ page }) => {
       await openEditor(page);
       await editMixedProfile(page);
 
+      // The per-field cards (`.pp-field-row`) are not part of the editing stage;
+      // the same controls now live in the inspector, laid out row by row.
       const overlaps = await page.evaluate(() => {
-        const rows = Array.from(document.querySelectorAll('.pp-field-row'));
+        const rows = Array.from(document.querySelectorAll(
+          '.pp-studio__inspector .ui-grid, .pp-studio__inspector .pp-props__row, '
+          + '.pp-studio__inspector .pp-studio__row, .pp-studio__inspector .pp-props__segmented',
+        ));
         const found: string[] = [];
         for (const [rowIndex, row] of rows.entries()) {
           const controls = Array.from(
             row.querySelectorAll<HTMLElement>('input, select, button'),
-          ).filter((el) => el.offsetParent !== null);
+          ).filter((el) => el.offsetParent !== null)
+            // Segmented controls (rotation presets, align/distribute groups) draw
+            // joined borders on purpose: adjacent buttons are expected to touch.
+            .filter((el) => !el.closest('.pp-rotation-presets') && !el.closest('.pp-props__segmented'));
           for (let i = 0; i < controls.length; i += 1) {
             for (let j = i + 1; j < controls.length; j += 1) {
               const a = controls[i].getBoundingClientRect();
@@ -346,6 +388,8 @@ for (const viewport of DESKTOP_VIEWPORTS) {
         }
         return found;
       });
+      expect(await page.locator('.pp-studio__inspector .ui-grid, .pp-studio__inspector .pp-studio__row').count())
+        .toBeGreaterThan(0);
       expect(overlaps, overlaps.join('\n')).toEqual([]);
     });
 
@@ -362,7 +406,7 @@ for (const viewport of DESKTOP_VIEWPORTS) {
       //    floor: below that even a short Thai label is unreadable.
       const problems = await page.evaluate(() => {
         const found: string[] = [];
-        const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('.pp-field-row input'));
+        const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('.pp-studio__inspector input'));
         for (const el of inputs) {
           if (el.offsetParent === null || el.type === 'color' || el.type === 'checkbox') continue;
           const label = el.getAttribute('aria-label') ?? el.className;
@@ -391,13 +435,22 @@ test.describe('paper profile controls', () => {
   test('canvas properties follow the selection and rotation keeps the design upright', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
-    const props = page.locator('.pp-props');
-    await expect(props).toContainText('Paper');
+    // The inspector is contextual: with nothing selected it names the paper and
+    // offers the paper settings; selecting a field swaps it for that field's
+    // properties (the element property panel only exists once there is a
+    // selection). The canvas copy of the panel is hidden by the studio stylesheet.
+    const inspector = page.locator('.pp-studio__inspector');
+    const context = inspector.locator('.pp-studio__panel-head');
+    const props = inspector.locator('.pp-props');
+    await expect(context).toContainText('Paper');
+    await expect(props).toHaveCount(0);
+    await expect(inspector.getByRole('button', { name: 'Dimensions' })).toBeVisible();
 
     // Fixture fields overlap; the last one renders on top.
     const firstField = page.locator('.pp-canvas-field').last();
     await firstField.click();
-    await expect(props).not.toContainText('Paper');
+    await expect(context).toContainText('Element');
+    await expect(props.getByLabel('X (mm)')).toBeVisible();
     await expect(props.getByRole('button', { name: 'Bold' })).toBeVisible();
 
     await page.getByRole('button', { name: /Rotate paper 90° right/ }).click();
@@ -405,8 +458,9 @@ test.describe('paper profile controls', () => {
     await expect(page.locator('[data-printops-transform-layer]')).toHaveCount(0);
     await page.screenshot({ path: process.env.PP_SCREENSHOT ?? 'test-results/pp-properties.png' });
 
-    // Drag the corner grip: the selected field's size in Properties must grow.
-    const sizeInput = props.locator('input[type="number"]').nth(2);
+    // Drag the corner grip: a text field's box height scales its font size, so the
+    // inspector's font-size value must grow.
+    const sizeInput = props.getByLabel('Font size (pt)');
     const before = Number(await sizeInput.inputValue());
     const grip = firstField.locator('.pp-resize-handle');
     // The Studio canvas is its own scroll port, so bring the grip fully into
@@ -426,7 +480,8 @@ test.describe('paper profile controls', () => {
 
     await firstField.focus();
     await page.keyboard.press('Escape');
-    await expect(props).toContainText('Paper');
+    await expect(context).toContainText('Paper');
+    await expect(props).toHaveCount(0);
   });
 
   test('every select has a readable, opaque closed control', async ({ page }) => {
@@ -474,7 +529,9 @@ test.describe('paper profile controls', () => {
   test('focus-visible is not colour-only on toolbar actions', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
-    const button = page.locator('.pp-toolbar .ui-icon-button').first();
+    // The first *enabled* icon action in the studio toolbar: undo/redo are disabled
+    // on a freshly opened profile, the focus toggle never is.
+    const button = page.locator('.pp-studio__bar .ui-icon-button:not(:disabled)').first();
     // Reach it by keyboard: :focus-visible (correctly) stays off for
     // programmatic focus that follows a mouse click.
     await button.focus();
@@ -497,7 +554,7 @@ test.describe('paper profile controls', () => {
   test('shift-click builds a selection that aligns on the rendered boxes', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
-    const props = page.locator('.pp-props');
+    const props = page.locator('.pp-studio__inspector .pp-props');
     const canvas = page.locator('.pp-preview-panel');
     const fieldA = canvas.locator('[data-field-id="f-1"]');
     const fieldB = canvas.locator('[data-field-id="f-6"]');
@@ -510,7 +567,9 @@ test.describe('paper profile controls', () => {
     await expect(fieldB).toHaveAttribute('aria-pressed', 'true');
 
     const before = [(await fieldA.boundingBox())!.x, (await fieldB.boundingBox())!.x];
-    await props.getByRole('button', { name: 'Align left edges' }).click();
+    const alignLeft = props.getByRole('button', { name: 'Align left edges' });
+    await expect(alignLeft, 'the inspector align action must be enabled for a multi-selection').toBeEnabled();
+    await alignLeft.click();
     await expect.poll(async () => {
       const [a, b] = [await fieldA.boundingBox(), await fieldB.boundingBox()];
       return Math.abs(a!.x - b!.x);
@@ -526,7 +585,7 @@ test.describe('paper profile controls', () => {
   test('a locked field ignores arrow keys and alignment until unlocked', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
-    const props = page.locator('.pp-props');
+    const props = page.locator('.pp-studio__inspector .pp-props');
     const field = page.locator('.pp-preview-panel [data-field-id="f-1"]');
     await field.dispatchEvent('pointerdown', { button: 0 });
     await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerup')));
@@ -570,7 +629,7 @@ test.describe('paper profile controls', () => {
     const selected = await canvas.locator('.pp-canvas-field[aria-pressed="true"]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-field-id')).sort());
     expect(selected).toEqual(expected);
-    await expect(page.locator('.pp-props')).toContainText(`${expected.length} fields selected`);
+    await expect(page.locator('.pp-studio__inspector .pp-props')).toContainText(`${expected.length} fields selected`);
 
     // A plain click on empty space clears it again.
     await page.mouse.click(from.x, from.y);
@@ -616,7 +675,7 @@ test.describe('paper profile controls', () => {
     const target = MIXED_FIELDS.find((f) => f.id === 'f-10')!;
     await canvas.locator('[data-field-id="f-10"]').dispatchEvent('pointerdown', { button: 0 });
     await page.evaluate(() => document.dispatchEvent(new PointerEvent('pointerup')));
-    const props = page.locator('.pp-props');
+    const props = page.locator('.pp-studio__inspector .pp-props');
     const shrink = props.getByRole('button', { name: /Shrink text to fit/ });
     await expect(shrink).toBeDisabled();
     const widthInput = props.getByLabel('Display width (mm, 0 = auto)');
@@ -635,33 +694,38 @@ test.describe('paper profile controls', () => {
     }).toBeCloseTo(expectedPt, 1);
   });
 
-  test('QR uses its millimetre size and disables text-only styling', async ({ page }) => {
+  test('QR uses its millimetre size and offers no text-only styling', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
 
-    const qrRow = page.locator('.pp-field-row', { has: page.locator('.pp-field-type-badge', { hasText: 'QR' }) });
-    const qrSize = qrRow.getByLabel('Size (mm)');
-    const fontSize = qrRow.getByLabel('Font size (pt)');
-    const color = qrRow.getByLabel('Color');
-    const bold = qrRow.getByLabel('Bold');
-    const alignment = qrRow.getByLabel('Align');
-
+    // Select the QR field through the layers rail: the inspector then shows that
+    // field's properties (the old per-field card in the form panel is gone).
+    await page.locator('.pp-studio__layer', { hasText: 'Field 5' }).click();
+    const props = page.locator('.pp-studio__inspector .pp-props');
+    await expect(props.locator('.pp-field-type-badge')).toHaveText('QR');
+    const qrSize = props.getByLabel('Size (mm)');
     await expect(qrSize).toBeEnabled();
-    await expect(fontSize).toBeDisabled();
-    await expect(color).toBeDisabled();
-    await expect(bold).toBeDisabled();
-    await expect(alignment).toBeEnabled();
+    // Text-only styling is not offered for a QR field at all (the inspector only
+    // renders the controls the selected type actually has).
+    await expect(props.getByLabel('Font size (pt)')).toHaveCount(0);
+    await expect(props.getByLabel('Color')).toHaveCount(0);
+    await expect(props.getByRole('button', { name: 'Bold' })).toHaveCount(0);
+    await expect(props.getByRole('group', { name: 'Align' })).toHaveCount(0);
 
-    // Measure the symbol, not its box: the preview pads the quiet zone outside
-    // the QR exactly as print does, so the box is wider than the symbol size.
-    const preview = qrRow.locator('[aria-label^="qrcode preview"] svg');
-    // Poll: the preview lays out after load and again after input, so a single
-    // immediate read can catch an intermediate size under a busy test run.
-    const px = (mm: number) => Math.round(mm * 96 / 25.4);
-    await expect.poll(async () => Math.round((await preview.boundingBox())?.width ?? 0)).toBe(px(20));
+    // Measure the symbol on the design canvas, normalised by the canvas' own
+    // px-per-mm scale: the QR is drawn at its millimetre size, and tripling the
+    // millimetres scales the drawn symbol by 3/2. (The canvas pads the quiet zone
+    // outside the symbol exactly as print does, so the box is wider than the size.)
+    const fieldBox = page.locator('.pp-preview-panel .pp-canvas-field[data-field-id="f-5"]');
+    const sizeMm = async () => {
+      const scale = Number(await page.locator('.pp-preview-panel [data-canvas-scale]').first().getAttribute('data-canvas-scale'));
+      const box = await fieldBox.boundingBox();
+      return (box?.width ?? 0) / scale;
+    };
+    await expect.poll(async () => Math.round((await sizeMm()) * 10) / 10).toBeGreaterThan(20);
+    const at20 = await sizeMm();
     await qrSize.fill('30');
-    await expect.poll(async () => Math.round((await preview.boundingBox())?.width ?? 0)).toBe(px(30));
-    await expect.poll(async () => Math.round((await preview.boundingBox())?.height ?? 0)).toBe(px(30));
+    await expect.poll(async () => Math.round((await sizeMm() / at20) * 100) / 100).toBeCloseTo(1.5, 1);
   });
 });
 
@@ -670,20 +734,20 @@ test.describe('paper profile popup layers', () => {
     await page.setViewportSize({ width: 1100, height: 720 });
   });
 
+  // BLOCKED: entry point missing from the studio toolbar menu — see report.
   test('preset menu closes on Escape, outside click and selection', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
-    const trigger = page.getByRole('button', { name: /preset/i }).first();
-    const menu = page.locator('.pp-presets-menu');
+    const { trigger, menu } = await openPresetMenu(page);
 
-    await trigger.click();
     await expect(menu).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
 
     await trigger.click();
     await expect(menu).toBeVisible();
-    await page.locator('.pp-page-heading h1').click();
+    // Clicking another part of the editing chrome is an outside click.
+    await page.locator('.pp-studio__doc-name').click();
     await expect(menu).toBeHidden();
 
     await trigger.click();
@@ -692,12 +756,24 @@ test.describe('paper profile popup layers', () => {
     await expect(trigger).toBeFocused();
   });
 
+  // BLOCKED: entry point missing from the studio toolbar menu — see report.
   test('drawers fit the viewport and scroll internally', async ({ page }) => {
     await openEditor(page);
     await editMixedProfile(page);
 
+    // The fields / appearance / import drawers are opened from the page header,
+    // which the full-bleed studio now covers. They need entries in the studio
+    // toolbar menu before the drawer contract below can run.
+    const studioMenu = page.locator('.pp-studio__menu');
+    await studioMenu.locator('summary').click();
     for (const name of [/fields/i, /style|appearance/i, /import/i]) {
-      await page.locator('.pp-toolbar').getByRole('button', { name }).first().click();
+      await expect(
+        studioMenu.getByRole('menuitem', { name }),
+        'BLOCKED: entry point missing from the studio toolbar menu — see report',
+      ).toHaveCount(1);
+    }
+    for (const name of [/fields/i, /style|appearance/i, /import/i]) {
+      await studioMenu.getByRole('menuitem', { name }).first().click();
       const drawer = page.locator('.ui-drawer');
       await expect(drawer).toBeVisible();
       const drawerBox = await drawer.boundingBox();
@@ -712,7 +788,9 @@ test.describe('paper profile popup layers', () => {
     await openEditor(page);
     await editMixedProfile(page);
 
-    await page.locator('.pp-toolbar').getByRole('button', { name: /full-screen preview/i }).click();
+    // The expanded canvas is the studio's own "Expand canvas" command in the
+    // canvas toolbar (the page-header full-screen button is no longer reachable).
+    await page.locator('.pp-canvas-toolbar').getByRole('button', { name: 'Expand canvas' }).click();
     const modal = page.locator('.paper-preview-modal').first();
     await expect(modal).toBeVisible();
     const bodyOverflow = await page.evaluate(() => document.body.style.overflow);
@@ -749,7 +827,11 @@ test.describe('paper profile data failures', () => {
     // A valid profile: the mixed fixture's overflowing fields are (rightly)
     // blocked by client validation before the request is ever sent.
     await page.locator('table tbody tr', { hasText: 'Empty 50 × 25' }).first().locator('button').first().click();
-    await page.locator('.pp-command-actions').getByRole('button', { name: /save|update/i }).first().click();
+    // The studio's one toolbar owns Save (the old form-panel command bar is gone).
+    // Save is only enabled for a dirty document, so the operator edits the name
+    // first; what this test asserts is that the rejected save surfaces the reason.
+    await page.locator('.pp-studio__inspector').getByRole('textbox', { name: 'Name' }).fill('Empty 50 × 25 (edited)');
+    await page.locator('.pp-studio__bar button[data-save-status]').click();
     await expect(page.getByText(/paper profile code already exists/i)).toBeVisible({ timeout: 5000 });
   });
 
@@ -771,7 +853,8 @@ test.describe('paper profile Thai locale', () => {
     await openEditor(page, {}, 'th');
     const row = page.locator('table tbody tr').first();
     await row.locator('button').first().click();
-    await expect(page.locator('.pp-field-row').first()).toBeVisible();
+    await expect(page.locator('.pp-studio')).toBeVisible();
+    await expect(page.locator('.pp-studio__layer')).toHaveCount(MIXED_FIELDS.length);
     await page.screenshot({ path: 'artifacts/browser/paper-profile-thai-1024x768.png' });
     expect(await hasHorizontalPageScroll(page)).toBe(false);
   });

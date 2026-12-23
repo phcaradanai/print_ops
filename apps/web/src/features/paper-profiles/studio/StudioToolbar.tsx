@@ -31,6 +31,8 @@ export interface StudioToolbarProps {
   canRedo: boolean;
   onOpenCalibration: () => void;
   onOpenAcceptance: () => void;
+  /** Fields / appearance / design-import drawers, previously in the page header. */
+  onOpenDrawer: (drawer: 'fields' | 'appearance' | 'import') => void;
   onExport: () => void;
   /** Hide both side panels: maximum canvas without leaving the page. */
   focusMode: boolean;
@@ -43,18 +45,18 @@ const MODES: readonly StudioMode[] = ['design', 'output', 'split'];
 
 export function StudioToolbar({
   title, meta, mode, onModeChange, saveStatus, onBack, onSave, canSave,
-  onUndo, onRedo, canUndo, canRedo, onOpenCalibration, onOpenAcceptance, onExport,
-  focusMode, onToggleFocus, actions,
+  onUndo, onRedo, canUndo, canRedo, onOpenCalibration, onOpenAcceptance, onOpenDrawer,
+  onExport, focusMode, onToggleFocus, actions,
 }: StudioToolbarProps) {
   const { t } = useLocale();
   const modeLabel = (value: StudioMode) => (value === 'design'
     ? t('studio.mode.design')
     : value === 'output' ? t('studio.mode.preview') : t('studio.mode.split'));
+  // The button is the action; "saved" belongs in the status bar, not on a primary
+  // control that would then look like a receipt.
   const saveLabel = saveStatus === 'saving'
     ? t('page.paperProfiles.saving')
-    : saveStatus === 'dirty' || saveStatus === 'error'
-      ? t('page.paperProfiles.save')
-      : t('page.paperProfiles.saved');
+    : t('page.paperProfiles.save');
   return (
     <header className="pp-studio__bar" role="toolbar" aria-label={t('studio.titleBar')}>
       <div className="pp-studio__bar-start">
@@ -112,14 +114,24 @@ export function StudioToolbar({
             <PaperProfileIcon name="grid" />
           </summary>
           <div className="pp-studio__menu-sheet" role="menu">
+            <button type="button" role="menuitem" onClick={() => onOpenDrawer('fields')}>
+              {t('page.paperProfiles.fieldsTitle')}
+            </button>
+            <button type="button" role="menuitem" onClick={() => onOpenDrawer('appearance')}>
+              {t('page.paperProfiles.appearanceTitle')}
+            </button>
+            <button type="button" role="menuitem" onClick={() => onOpenDrawer('import')}>
+              {t('page.paperProfiles.importDesign')}
+            </button>
+            <span className="pp-studio__menu-sep" aria-hidden="true" />
             <button type="button" role="menuitem" onClick={onOpenCalibration}>
               {t('page.paperProfiles.calibrationTitle')}
             </button>
             <button type="button" role="menuitem" onClick={onOpenAcceptance}>
-              {t('page.paperProfiles.acceptanceHint').split('.')[0]}
+              {t('studio.inspector.acceptance')}
             </button>
             <button type="button" role="menuitem" onClick={onExport}>
-              {t('page.paperProfiles.exportJsonProfile')}
+              {t('page.paperProfiles.exportAllProfiles')}
             </button>
           </div>
         </details>

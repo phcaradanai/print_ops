@@ -18,23 +18,21 @@
  * drag's committed X is directly comparable to the inspector.
  *
  * Canvas viewport note (and the reason every case frames the page first):
- * at 1440 x 900 the Studio's `.pp-canvas-viewport` measures 425 x 192 px, while
- * the sheet at 100% is 377.9 x 283.5 px. `useCanvasViewport` centres the sheet,
- * so the top ~46 px (and with it the header at y = 2 mm) is clipped even though
- * the page itself has room. Playwright cannot click a clipped field ("<div
- * class="pp-preview-stage"> intercepts pointer events"), which is a real
- * layout defect reported with this suite — tests therefore use the product's
- * own Fit page command (or pan, in the 100% drag case) before touching a field.
+ * the full-bleed Studio opens the whole sheet fitted to its own canvas pane
+ * (254% at 1440 x 900, where the pane is larger than the sheet at 100%), so a
+ * field is never clipped on open. Every case still frames the page through the
+ * product's own Fit page command before touching a field, so the drag maths is
+ * measured against a known viewport state rather than whatever the pane size
+ * happens to produce.
  *
  * Fixed in the harness, not asserted: `installHarness` serves the built
  * `index.html` for documents, answers the auth bootstrap/`/me`, and the
  * `paper-profiles` list is mocked with the reference profile.
  *
- * Missing interactions are recorded as `test.fixme` with a `MISSING:` comment:
- *   1. the layer rail does not reflect a multi-selection (only the primary row
- *      is `aria-selected`);
- *   2. there is no field context menu (no `onContextMenu` anywhere in the
- *      editor, so a right click opens the browser menu and no `role=menu`).
+ * The two interactions this suite used to report as missing are now part of the
+ * studio and are asserted here: the layers rail reflects the whole multi-selection
+ * (`.pp-studio__layer[aria-selected]`) and a right click opens the field context
+ * menu (`.pp-field-menu[role="menu"]`, rendered by `PreviewPanel`).
  */
 import { expect, test, type Page } from '@playwright/test';
 import { installHarness } from './support.js';
@@ -112,8 +110,16 @@ const REFERENCE_PROFILE = {
 const canvasField = (page: Page, id: string) =>
   page.locator(`.pp-preview-panel .pp-canvas-field[data-field-id="${id}"]`);
 
-const xInput = (page: Page) => page.locator('.pp-props').getByLabel('X (mm)');
-const yInput = (page: Page) => page.locator('.pp-props').getByLabel('Y (mm)');
+/**
+ * The selection inspector's property panel.
+ *
+ * Scoped to the inspector on purpose: `PreviewPanel` still renders a second
+ * `PropertiesPanel` inside the design pane, which the studio stylesheet hides
+ * (`display: none`), so a bare `.pp-props` locator resolves twice.
+ */
+const props = (page: Page) => page.locator('.pp-studio__inspector .pp-props');
+const xInput = (page: Page) => props(page).getByLabel('X (mm)');
+const yInput = (page: Page) => props(page).getByLabel('Y (mm)');
 
 async function openEditor(page: Page): Promise<void> {
   await installHarness(page, {
@@ -139,7 +145,12 @@ async function openEditor(page: Page): Promise<void> {
   await page.goto('/paper-profiles');
   await expect(page.locator('.paper-profiles-page')).toBeVisible();
   await page.getByRole('button', { name: `Edit: ${PROFILE_NAME}` }).click();
-  await expect(page.locator('.pp-form-panel')).toBeVisible();
+  // The editing stage is the full-bleed Studio: one toolbar, a layers rail, a
+  // canvas and the contextual inspector. The old page-level `.pp-form-panel`
+  // column no longer exists.
+  await expect(page.locator('.pp-studio')).toBeVisible();
+  await expect(page.locator('.pp-studio__bar')).toHaveCount(1);
+  await expect(page.locator('.pp-studio__inspector')).toBeVisible();
   await expect(page.locator('.pp-canvas-field')).toHaveCount(REFERENCE_FIELDS.length);
 }
 
@@ -164,7 +175,7 @@ async function pixelsPerMm(page: Page): Promise<number> {
 
 /** The zoom percentage the Studio status bar states. */
 async function zoomPercent(page: Page): Promise<number> {
-  const text = await page.locator('[data-status="zoom"] .studio-status-bar__value').innerText();
+  const text = await page.locator('.pp-studio__status [data-status="zoom"]').innerText();
   return Number.parseInt(text, 10);
 }
 
@@ -178,9 +189,9 @@ async function blurActiveElement(page: Page): Promise<void> {
 /**
  * Frames the whole sheet through the product's Fit page command.
  *
- * Used by every case that needs to click fields: at the default 100% zoom the
- * 12rem viewport is shorter than the sheet and `useCanvasViewport` centres it,
- * which clips the top of the paper (the defect documented in the header).
+ * The studio opens fitted already; pressing Fit page again must leave the whole
+ * sheet inside the canvas pane, and at 1440 x 900 the pane is larger than the
+ * sheet at 100%, so the fitted zoom is above 100% rather than below it.
  */
 async function fitPage(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Reset zoom to fit' }).click();
@@ -188,8 +199,11 @@ async function fitPage(page: Page): Promise<void> {
     const [sheet, viewport] = [await sheetBox(page), await viewportBox(page)];
     return sheet.width <= viewport.width - 2 && sheet.height <= viewport.height - 2;
   }).toBe(true);
-  await expect.poll(() => zoomPercent(page), { message: 'Fit page must zoom out from 100% for a 100 x 75 mm sheet' })
-    .toBeLessThan(100);
+  // A canvas-first workspace fits the sheet to the pane: with both panels open the
+  // 1440 x 900 design pane is wider than the 100 mm sheet at 100% physical scale,
+  // so "fit" magnifies rather than shrinks, and never crops.
+  await expect.poll(() => zoomPercent(page), { message: 'Fit page must frame the whole sheet' })
+    .toBeGreaterThan(100);
 }
 
 async function dragFieldBy(page: Page, id: string, dxMm: number, dyMm: number): Promise<void> {
@@ -250,12 +264,20 @@ async function alignmentGuides(page: Page) {
   });
 }
 
-/** The Geometry inspector's Design X, formatted to 0.01 mm (e.g. "12.00"). */
+/**
+ * The Geometry inspector's Design X, formatted to 0.01 mm (e.g. "12.00").
+ *
+ * The geometry read-out is the inspector's collapsed "Advanced geometry"
+ * disclosure for a single selection, so it is opened first.
+ */
 async function designGeometryX(page: Page): Promise<string | null> {
-  const panel = page
-    .locator('.pp-studio-inspector .ui-panel')
-    .filter({ has: page.getByRole('heading', { name: 'Geometry inspector' }) });
-  return panel.evaluate((root) => {
+  const disclosure = page.locator('.pp-studio__inspector details.pp-studio__disclosure');
+  await expect(disclosure).toHaveCount(1);
+  if (!(await disclosure.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await disclosure.locator('summary').click();
+  }
+  await expect(disclosure.locator('.pp-studio__disclosure-body')).toBeVisible();
+  return disclosure.evaluate((root) => {
     const headings = Array.from(root.querySelectorAll('h3'));
     const design = headings.find((heading) => (heading.textContent ?? '').trim().startsWith('Design'));
     const section = design?.parentElement;
@@ -282,22 +304,25 @@ test.describe('paper profile studio interactions', () => {
     await expect(header).toHaveAttribute('aria-pressed', 'true');
     await expect(footer).toHaveAttribute('aria-pressed', 'false');
     // The layer rail has one row per field; the selected field's row says so.
-    await expect(page.locator('.studio-layers__select[data-layer-id="f-header"]')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('.studio-layers__select[aria-selected="true"]')).toHaveCount(1);
+    await expect(page.locator('.pp-studio__layer[data-layer-id="f-header"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.pp-studio__layer[aria-selected="true"]')).toHaveCount(1);
     await expect(xInput(page)).toHaveValue('2');
 
     await barcode.click({ modifiers: ['Shift'] });
     await expect(header).toHaveAttribute('aria-pressed', 'true');
     await expect(barcode).toHaveAttribute('aria-pressed', 'true');
     await expect(footer).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.locator('.pp-props')).toContainText('2 fields selected');
+    await expect(props(page)).toContainText('2 fields selected');
 
     // A plain click on empty canvas space clears the whole selection.
     const sheet = await sheetBox(page);
     await page.mouse.click(sheet.x - 10, sheet.y - 10);
     await expect(page.locator('.pp-canvas-field[aria-pressed="true"]')).toHaveCount(0);
-    await expect(page.locator('.studio-layers__select[aria-selected="true"]')).toHaveCount(0);
-    await expect(page.locator('.pp-props')).toContainText('Paper');
+    await expect(page.locator('.pp-studio__layer[aria-selected="true"]')).toHaveCount(0);
+    // Nothing selected: the inspector is back to its paper context, and the
+    // element property panel is unmounted.
+    await expect(page.locator('.pp-studio__inspector .pp-studio__panel-head')).toContainText('Paper');
+    await expect(props(page)).toHaveCount(0);
   });
 
   test('dragging on empty canvas selects every field the marquee touches', async ({ page }) => {
@@ -326,7 +351,7 @@ test.describe('paper profile studio interactions', () => {
     await expect(canvasField(page, 'f-header')).toHaveAttribute('aria-pressed', 'true');
     await expect(canvasField(page, 'f-barcode')).toHaveAttribute('aria-pressed', 'true');
     await expect(canvasField(page, 'f-footer')).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.locator('.pp-props')).toContainText('2 fields selected');
+    await expect(props(page)).toContainText('2 fields selected');
   });
 
   test('a 10 mm drag commits exactly 12.00 mm at 100%, 25% and the ~400% zoom detent', async ({ page }) => {
@@ -337,9 +362,9 @@ test.describe('paper profile studio interactions', () => {
     await page.keyboard.press('0');
     await expect(page.locator('.pp-canvas-zoom__value')).toHaveAttribute('aria-label', 'Zoom: 100%');
 
-    // At 100% the sheet is taller than the clipped viewport (see file header):
-    // pan it down until the header at y = 2 mm is inside the viewport, then
-    // select and drag it. This is the document-space drag the operator makes.
+    // At 100% the sheet fits the pane with room to spare; pan it a few pixels
+    // anyway so the drag is exercised on a viewport that is not at its initial
+    // fitted position (the document-space drag must not care either way).
     const sheet100 = await sheetBox(page);
     const viewport = await viewportBox(page);
     const clippedTop = Math.max(0, viewport.y + 8 - (sheet100.y + 2 * (sheet100.width / 100)));
@@ -420,8 +445,8 @@ test.describe('paper profile studio interactions', () => {
     const footer = canvasField(page, 'f-footer');
     await barcode.click();
 
-    const widthInput = page.locator('.pp-props').getByLabel('Width (mm)');
-    const heightInput = page.locator('.pp-props').getByLabel('Height (mm)');
+    const widthInput = props(page).getByLabel('Width (mm)');
+    const heightInput = props(page).getByLabel('Height (mm)');
     await expect(widthInput).toHaveValue('28');
     await expect(heightInput).toHaveValue('12');
     const scale = await pixelsPerMm(page);
@@ -486,7 +511,7 @@ test.describe('paper profile studio interactions', () => {
     // Shift-click makes a two-field selection; an arrow now moves both fields
     // by the same delta, and Shift+arrow moves both by 1 mm.
     await barcode.click({ modifiers: ['Shift'] });
-    await expect(page.locator('.pp-props')).toContainText('2 fields selected');
+    await expect(props(page)).toContainText('2 fields selected');
     await page.keyboard.press('ArrowDown');
     await expect(header).toHaveAttribute('aria-label', 'header at 3.1, 2.1 mm');
     await expect(barcode).toHaveAttribute('aria-label', 'barcode at 20, 30.1 mm');
@@ -555,7 +580,7 @@ test.describe('paper profile studio interactions', () => {
 
     // Locking the footer removes its resize grip and makes pointer drags inert.
     await footer.click();
-    await page.locator('.pp-props').getByRole('button', { name: /^Lock position/ }).click();
+    await props(page).getByRole('button', { name: /^Lock position/ }).click();
     await expect(footer.locator('.pp-resize-handle')).toHaveCount(0);
     const lockedLabel = await footer.getAttribute('aria-label');
     const lockedBox = await footer.boundingBox();
@@ -565,7 +590,7 @@ test.describe('paper profile studio interactions', () => {
     if (!lockedBox || !lockedAfter) throw new Error('footer is not rendered');
     expect(Math.abs(lockedAfter.x - lockedBox.x), 'a locked field must not move').toBeLessThanOrEqual(0.5);
     expect(Math.abs(lockedAfter.y - lockedBox.y), 'a locked field must not move').toBeLessThanOrEqual(0.5);
-    await page.locator('.pp-props').getByRole('button', { name: /^Unlock position/ }).click();
+    await props(page).getByRole('button', { name: /^Unlock position/ }).click();
     await expect(footer.locator('.pp-resize-handle')).toHaveCount(1);
 
     // Bring to front / send to back change the DOM stacking order (later fields
@@ -576,9 +601,9 @@ test.describe('paper profile studio interactions', () => {
       );
     await footer.click();
     expect((await order()).at(-1)).not.toBe('f-footer');
-    await page.locator('.pp-props').getByRole('button', { name: /^Bring to front/ }).click();
+    await props(page).getByRole('button', { name: /^Bring to front/ }).click();
     await expect.poll(async () => (await order()).at(-1)).toBe('f-footer');
-    await page.locator('.pp-props').getByRole('button', { name: /^Send to back/ }).click();
+    await props(page).getByRole('button', { name: /^Send to back/ }).click();
     await expect.poll(async () => (await order())[0]).toBe('f-footer');
   });
 
@@ -712,16 +737,18 @@ test.describe('paper profile studio interactions', () => {
     if (!frameAfter) throw new Error('live output iframe disappeared after rotation');
     expect(Math.abs(frameAfter.width - frameBefore.width)).toBeLessThanOrEqual(1);
     expect(Math.abs(frameAfter.height - frameBefore.height)).toBeLessThanOrEqual(1);
-    await expect(page.locator('.print-preview__feed')).toContainText('90°');
+    // The studio's output pane renders the production document with bare chrome
+    // (no diagnostics strip), so the applied turn is stated by the canvas feed
+    // read-out, which reads the same resolved transform as the document.
+    await page.getByRole('tab', { name: 'Design' }).click();
+    await expect(page.locator('.pp-feed-preview')).toHaveAttribute(
+      'aria-label',
+      /How the paper comes out of the printer: 90°/,
+    );
   });
 
-  // MISSING: the layer rail reflects only the primary selection — StudioLayersPanel
-  // is handed `selected: editor.state.selectedFieldId === field.id`, so after a
-  // Shift-click on a second field both canvas buttons say aria-pressed="true"
-  // and the inspector says "2 fields selected", but exactly one layer row is
-  // aria-selected (the last-toggled one). The requirement "layer list shows 2"
-  // is not implemented; this test would fail today with
-  //   Expected: 2  Received: 1  (locator('.studio-layers__row[data-selected]')).
+  // The studio's rail is fed `editor.selectedFieldIds`, so every member of a
+  // multi-selection is aria-selected, not just the last-toggled field.
   test('multi-selection is reflected in the layer rail', async ({ page }) => {
     await openEditor(page);
     await fitPage(page);
@@ -729,14 +756,15 @@ test.describe('paper profile studio interactions', () => {
     await header.click();
     await canvasField(page, 'f-barcode').click({ modifiers: ['Shift'] });
     await expect(header).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('.studio-layers__row[data-selected]')).toHaveCount(2);
-    await expect(page.locator('.studio-layers__select[aria-selected="true"]')).toHaveCount(2);
+    await expect(page.locator('.pp-studio__layer[aria-selected="true"]')).toHaveCount(2);
+    await expect(page.locator('.pp-studio__layer[data-layer-id="f-header"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.pp-studio__layer[data-layer-id="f-barcode"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('.pp-studio__layer[data-layer-id="f-footer"]')).toHaveAttribute('aria-selected', 'false');
   });
 
-  // MISSING: there is no field context menu. The editor has no `onContextMenu`
-  // handler and no menu component (right-clicking a canvas field opens the
-  // browser's own menu; `page.locator('[role="menu"]')` stays empty), so the
-  // "right-click a field → expected actions → Delete" interaction cannot run.
+  // A right click on a field opens the studio's own context menu (`PreviewPanel`
+  // owns the `onContextMenu` handler and the `.pp-field-menu` menu), so the
+  // "right-click a field → expected actions → Remove" interaction runs.
   test('right-click opens a field context menu with the expected actions', async ({ page }) => {
     await openEditor(page);
     await fitPage(page);
@@ -744,8 +772,8 @@ test.describe('paper profile studio interactions', () => {
     const menu = page.getByRole('menu');
     await expect(menu).toBeVisible();
     await expect(menu.getByRole('menuitem', { name: /Duplicate/ })).toBeVisible();
-    await expect(menu.getByRole('menuitem', { name: /Delete|Remove/ })).toBeVisible();
-    await menu.getByRole('menuitem', { name: /Delete|Remove/ }).click();
+    await expect(menu.getByRole('menuitem', { name: /Remove/ })).toBeVisible();
+    await menu.getByRole('menuitem', { name: /Remove/ }).click();
     await expect(page.locator('.pp-canvas-field')).toHaveCount(2);
   });
 });

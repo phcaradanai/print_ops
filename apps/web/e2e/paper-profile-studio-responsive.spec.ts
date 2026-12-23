@@ -1,20 +1,24 @@
 /**
  * Paper Profile Studio — responsive contract.
  *
- * The Studio shell claims to be usable from a 390px phone to a 1920px desktop
- * without ever scrolling the page sideways: three columns at 1440+, drawers over
- * the canvas at 1024 and below, and a status bar that always states the physical
- * size and the DPI. This spec measures that claim at every width the product
- * targets, instead of trusting the stylesheet.
+ * The Studio is a full-bleed workspace: one toolbar, a resizable layers rail, a
+ * canvas that owns the viewport, a resizable contextual inspector and a status
+ * line. This spec measures that claim at every width the product targets,
+ * instead of trusting the stylesheet.
  *
  * The measurements are deliberately about what the operator can see:
  *  - `document.documentElement.scrollWidth <= innerWidth + 1` (a 1px tolerance for
- *    sub-pixel rounding, not for design overflow);
- *  - the canvas is a real working area, not a sliver (> 240 x 240 CSS px);
- *  - the layer rail and the inspector actually disappear and come back when their
- *    toggles are pressed (the narrow layout draws them as drawers, so "hidden"
- *    means out of the accessibility tree, not merely zero-width);
- *  - the status bar states both the physical size and the DPI.
+ *    sub-pixel rounding, not for design overflow), and no page-level scrolling at
+ *    all while the studio is mounted;
+ *  - the canvas is a real working area, not a sliver (> 240 x 240 CSS px), and the
+ *    whole sheet is framed inside it;
+ *  - the layer rail and the inspector actually disappear and come back: above
+ *    720px they are columns that shrink, below 720px they are drawers over the
+ *    canvas;
+ *  - the three Studio views live in the toolbar, the output policy is offered in
+ *    the inspector's Output section, the geometry read-out is the inspector's
+ *    advanced-geometry disclosure;
+ *  - the status bar states the physical size, the DPI and the zoom.
  *
  * Every width is also captured to `artifacts/browser/` for the visual record.
  */
@@ -69,35 +73,106 @@ async function openStudio(page: Page): Promise<void> {
   await expect(page.locator('.paper-profiles-page')).toBeVisible();
   const row = page.locator('table tbody tr', { hasText: 'Studio responsive label' }).first();
   await row.locator('button').first().click();
-  await expect(page.locator('.studio-shell')).toBeVisible();
-}
-
-/** True while the panel is removed from the accessibility tree (`hidden`). */
-async function isPanelHidden(panel: Locator): Promise<boolean> {
-  return panel.evaluate((element) => element.hasAttribute('hidden'));
+  await expect(page.locator('.pp-studio')).toBeVisible();
+  await expect(page.locator('.pp-studio__bar')).toHaveCount(1);
+  await expect(page.locator('.pp-studio__canvas')).toBeVisible();
 }
 
 /**
- * Press a chrome toggle and prove the panel it owns leaves and returns.
- * The initial state depends on the width and on the host's persisted
- * preference, so the assertion is about the flip, not a fixed default.
+ * Press a panel's own collapse control and prove the panel leaves and returns.
+ *
+ * The studio has no `aria-expanded` chrome toggles: each panel owns a close
+ * control in its header, and once collapsed it is unmounted and replaced by an
+ * edge re-open control. The assertion is about the flip (open -> gone -> back),
+ * not about a fixed default.
  */
-async function expectPanelToggle(page: Page, toggle: Locator, panel: Locator, label: string): Promise<void> {
-  await expect(toggle, `${label} toggle is missing`).toBeVisible();
-  const startsHidden = await isPanelHidden(panel);
+function panelControl(page: Page, kind: 'rail' | 'inspector') {
+  const panel = page.locator(kind === 'rail' ? '.pp-studio__rail' : '.pp-studio__inspector');
+  return {
+    panel,
+    // The panel header's last control is its collapse button (the rail's header
+    // also carries Add Field, so "last" is the stable, locale-independent handle).
+    close: panel.locator('.pp-studio__panel-head button').last(),
+    reopen: page.locator(kind === 'rail' ? '.pp-studio__reopen--start' : '.pp-studio__reopen--end'),
+  };
+}
 
-  await toggle.click();
-  await expect.poll(() => isPanelHidden(panel), `${label} did not toggle`).toBe(!startsHidden);
-  if (startsHidden) {
-    await expect(panel, `${label} stayed hidden after expanding`).toBeVisible();
-  } else {
-    await expect(panel, `${label} stayed visible after collapsing`).toBeHidden();
+async function expectPanelToggle(page: Page, kind: 'rail' | 'inspector', label: string): Promise<void> {
+  const { panel, close, reopen } = panelControl(page, kind);
+  // At phone widths the two drawers overlap and the inspector is mounted after the
+  // rail, so it paints above it. Testing the rail therefore means collapsing the
+  // inspector first (its own control is topmost) and restoring it afterwards; the
+  // inspector's control is always reachable, so it needs no such preparation.
+  const inspector = panelControl(page, 'inspector');
+  const restoreInspector = kind === 'rail' && (await inspector.panel.count()) > 0;
+  if (restoreInspector) {
+    await inspector.close.click();
+    await expect(inspector.panel).toHaveCount(0);
   }
-  await expect(toggle).toHaveAttribute('aria-expanded', startsHidden ? 'true' : 'false');
 
-  await toggle.click();
-  await expect.poll(() => isPanelHidden(panel), `${label} did not toggle back`).toBe(startsHidden);
-  await expect(toggle).toHaveAttribute('aria-expanded', startsHidden ? 'false' : 'true');
+  await expect(panel, `${label} is missing`).toBeVisible();
+  await expect(close, `${label} collapse control is missing`).toBeVisible();
+  // The panel header must fit its own controls: a collapse control that spills
+  // outside the panel is not reliably reachable (the rail's right edge carries the
+  // resize strip, and the canvas paints over anything past the panel).
+  const [panelBox, closeBox] = [await panel.boundingBox(), await close.boundingBox()];
+  expect(panelBox, `${label} has no box`).not.toBeNull();
+  expect(closeBox, `${label} collapse control has no box`).not.toBeNull();
+  expect(
+    closeBox!.x + closeBox!.width,
+    `${label} collapse control overflows its panel by ${Math.round(closeBox!.x + closeBox!.width - (panelBox!.x + panelBox!.width))} px`,
+  ).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 2);
+  await close.click();
+  await expect(panel, `${label} did not collapse`).toHaveCount(0);
+  await expect(reopen, `${label} re-open control is missing`).toBeVisible();
+  await reopen.click();
+  await expect(panel, `${label} did not re-open`).toBeVisible();
+  await expect(reopen, `${label} re-open control stayed after re-open`).toHaveCount(0);
+
+  if (restoreInspector) {
+    await inspector.reopen.click();
+    await expect(inspector.panel).toBeVisible();
+  }
+}
+
+function boxesInside(
+  outer: { x: number; y: number; width: number; height: number },
+  inner: { x: number; y: number; width: number; height: number },
+  tolerance = 2,
+): boolean {
+  return (
+    inner.x >= outer.x - tolerance
+    && inner.y >= outer.y - tolerance
+    && inner.x + inner.width <= outer.x + outer.width + tolerance
+    && inner.y + inner.height <= outer.y + outer.height + tolerance
+  );
+}
+
+/**
+ * Selects the first layer, reaching it past an overlapping inspector drawer.
+ *
+ * At phone widths the inspector drawer paints above the rail, so the operator
+ * collapses it, picks the layer and re-opens it; the helper does the same and
+ * leaves the inspector visible for the caller's assertions.
+ */
+async function selectFirstLayer(page: Page): Promise<void> {
+  const inspector = page.locator('.pp-studio__inspector');
+  const covered = await page.evaluate(() => {
+    const layer = document.querySelector('.pp-studio__layer');
+    if (!layer) return false;
+    const rect = layer.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return !(hit && layer.contains(hit));
+  });
+  if (covered) {
+    await inspector.locator('.pp-studio__panel-head button').last().click();
+    await expect(inspector).toHaveCount(0);
+  }
+  await page.locator('.pp-studio__layer').first().click();
+  if (covered) {
+    await page.locator('.pp-studio__reopen--end').click();
+    await expect(inspector).toBeVisible();
+  }
 }
 
 for (const viewport of VIEWPORTS) {
@@ -107,92 +182,104 @@ for (const viewport of VIEWPORTS) {
     await page.setViewportSize(viewport);
     await openStudio(page);
 
-    // ── No page-level horizontal scroll ──────────────────────────────────────
+    // ── No page-level scroll: the studio is the viewport ─────────────────────
     expect(await hasHorizontalPageScroll(page), `page scrolls sideways at ${tag}`).toBe(false);
-    const pageWidth = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
-    expect(pageWidth.scroll, `documentElement.scrollWidth at ${tag}`).toBeLessThanOrEqual(pageWidth.inner + 1);
+    const pageMetrics = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      scrollHeight: document.documentElement.scrollHeight,
+      innerHeight: window.innerHeight,
+    }));
+    expect(pageMetrics.scrollWidth, `documentElement.scrollWidth at ${tag}`)
+      .toBeLessThanOrEqual(pageMetrics.innerWidth + 1);
+    // A full-bleed workspace never scrolls the document: its own regions scroll.
+    expect(pageMetrics.scrollHeight, `documentElement.scrollHeight at ${tag}`)
+      .toBeLessThanOrEqual(pageMetrics.innerHeight + 1);
 
-    // ── The canvas is a real working area ────────────────────────────────────
-    const canvas = page.locator('.studio-shell__canvas');
+    // ── The canvas is a real working area, and frames the whole sheet ────────
+    const canvas = page.locator('.pp-studio__canvas');
     await expect(canvas, `canvas is missing at ${tag}`).toBeVisible();
     const canvasBox = await canvas.boundingBox();
     expect(canvasBox, `canvas has no box at ${tag}`).not.toBeNull();
     expect(canvasBox!.width, `canvas is too narrow at ${tag}`).toBeGreaterThan(240);
     expect(canvasBox!.height, `canvas is too short at ${tag}`).toBeGreaterThan(240);
-    // The page itself must not be the canvas scroll port: the canvas owns it.
-    const canvasOverflow = await canvas.evaluate((element) => getComputedStyle(element).overflowY);
-    expect(['auto', 'scroll'], `canvas must own vertical scrolling at ${tag}`).toContain(canvasOverflow);
+    const paper = await page.locator('.pp-studio__pane--design .pp-canvas-viewport__content').first().boundingBox();
+    expect(paper, `design paper has no box at ${tag}`).not.toBeNull();
+    expect(
+      boxesInside(canvasBox!, paper!),
+      `the whole sheet is not framed inside the canvas at ${tag}`,
+    ).toBe(true);
 
-    // ── Layer rail and inspector toggle in and out ───────────────────────────
-    const tools = page.locator('.studio-shell__tools');
-    const toggles = tools.locator('button[aria-expanded]');
-    expect(await toggles.count(), `expected rail and inspector toggles at ${tag}`).toBe(2);
-    await expectPanelToggle(page, toggles.nth(0), page.locator('.studio-shell__rail'), 'layer rail');
-    await expectPanelToggle(page, toggles.nth(1), page.locator('.studio-shell__inspector'), 'inspector');
+    // ── The layers rail and the inspector collapse and come back ─────────────
+    await expectPanelToggle(page, 'rail', 'layer rail');
+    await expectPanelToggle(page, 'inspector', 'inspector');
 
-    // ── The three Studio views and the output policy live in the title bar ──
-    const tabs = page.locator('.studio-mode-switch [role="tab"]');
+    // ── The three Studio views live in the toolbar ───────────────────────────
+    const tabs = page.locator('.pp-studio__modes [role="tab"]');
     expect(await tabs.count(), `expected Design, Live Output and Split View at ${tag}`).toBe(3);
     for (let index = 0; index < (await tabs.count()); index += 1) {
       await expect(tabs.nth(index)).toBeVisible();
       expect((await tabs.nth(index).innerText()).trim().length, `mode tab ${index} has no label at ${tag}`).toBeGreaterThan(0);
     }
-    const policy = page.locator('.studio-shell__bar .studio-output-policy select');
+
+    // ── The output policy selector is the inspector's Output section ────────
+    const inspector = page.locator('.pp-studio__inspector');
+    await expect(inspector, `inspector is missing at ${tag}`).toBeVisible();
+    const policy = inspector.locator('select').filter({ has: page.locator('option[value="actual"]') }).first();
     await expect(policy, `output policy selector is missing at ${tag}`).toBeVisible();
     expect(await policy.locator('option').count(), `output policy must offer four choices at ${tag}`).toBe(4);
 
-    // ── The inspector stacks the geometry readout under the property form ──
-    const inspector = page.locator('.studio-shell__inspector');
-    // Drawer widths start collapsed; open it so the panel content can be asserted.
-    const inspectorToggle = page.getByRole('button', { name: /toggle properties inspector/i });
-    if ((await inspectorToggle.count()) > 0
-      && (await inspectorToggle.first().getAttribute('aria-expanded')) === 'false') {
-      await inspectorToggle.first().click();
-      await expect(inspector).toBeVisible();
-    }
+    // ── The geometry read-out is the inspector's advanced-geometry disclosure ─
+    await selectFirstLayer(page);
+    await expect(inspector.locator('.pp-studio__panel-head')).toContainText('Element');
+    const disclosure = inspector.locator('details.pp-studio__disclosure');
+    await expect(disclosure, `advanced geometry disclosure is missing from the inspector at ${tag}`).toBeVisible();
+    await disclosure.locator('summary').click();
     await expect(
-      inspector.getByText(/geometry inspector/i).first(),
-      `geometry inspector is missing from the inspector at ${tag}`,
-    ).toBeVisible();
+      disclosure.locator('.pp-studio__disclosure-body'),
+      `geometry inspector is missing from the disclosure at ${tag}`,
+    ).toContainText('Geometry inspector');
 
-    // ── Status bar states physical size and DPI ──────────────────────────────
-    const status = page.locator('.studio-status-bar');
+    // ── Status bar states physical size, DPI and zoom ─────────────────────────
+    const status = page.locator('.pp-studio__status');
     await expect(status, `status bar is missing at ${tag}`).toBeVisible();
     const sizeItem = status.locator('[data-status="size"]');
     const dpiItem = status.locator('[data-status="dpi"]');
+    const zoomItem = status.locator('[data-status="zoom"]');
     await expect(sizeItem).toBeVisible();
     await expect(dpiItem).toBeVisible();
+    await expect(zoomItem).toBeVisible();
     const sizeText = (await sizeItem.innerText()).replace(/\s+/g, ' ').trim();
     const dpiText = (await dpiItem.innerText()).replace(/\s+/g, ' ').trim();
+    const zoomText = (await zoomItem.innerText()).replace(/\s+/g, ' ').trim();
     // Physical size: two positive numbers joined by × (or x), with a mm unit.
     expect(sizeText, `status bar size does not state the physical size at ${tag}: "${sizeText}"`).toMatch(
       /(\d+(?:[.,]\d+)?)\s*[×x]\s*(\d+(?:[.,]\d+)?)\s*(mm|มม\.)/i,
     );
     expect(dpiText, `status bar DPI is not a numeric DPI at ${tag}: "${dpiText}"`).toMatch(/\b(1\d{2}|2\d{2}|3\d{2}|4\d{2}|6\d{2})\s*DPI\b/i);
+    expect(zoomText, `status bar zoom is not a percentage at ${tag}: "${zoomText}"`).toMatch(/^\d+%$/);
 
     // ── Visual record ───────────────────────────────────────────────────────
     await page.screenshot({ path: `artifacts/browser/paper-profile-studio-${tag}.png`, fullPage: false });
 
-    // Narrow layouts draw the chrome as drawers, so the default-recorded state
-    // can be mostly drawer. Record the canvas-first state too, and prove the
-    // canvas is actually reachable (topmost at its own centre) once the
-    // operator collapses the drawers.
-    if (viewport.width <= 1024) {
-      const railToggle = toggles.nth(0);
-      const inspectorToggle = toggles.nth(1);
-      if ((await railToggle.getAttribute('aria-expanded')) === 'true') await railToggle.click();
-      if ((await inspectorToggle.getAttribute('aria-expanded')) === 'true') await inspectorToggle.click();
-      const narrowCanvasBox = await canvas.boundingBox();
-      expect(narrowCanvasBox, `canvas has no box at ${tag}`).not.toBeNull();
-      const reachable = await page.evaluate(
-        ({ x, y }) => {
-          const hit = document.elementFromPoint(x, y);
-          return Boolean(hit && hit.closest('.studio-shell__canvas'));
-        },
-        { x: narrowCanvasBox!.x + narrowCanvasBox!.width / 2, y: narrowCanvasBox!.y + narrowCanvasBox!.height / 2 },
-      );
-      expect(reachable, `canvas is not reachable with the drawers collapsed at ${tag}`).toBe(true);
-      await page.screenshot({ path: `artifacts/browser/paper-profile-studio-${tag}-canvas.png`, fullPage: false });
+    // The canvas is reachable (topmost at its own centre) with both panels
+    // collapsed: above 720px they are columns, so collapsing frees the space;
+    // at 390px they are drawers, so collapsing hands the canvas back.
+    // Collapse the topmost drawer first (the inspector paints above the rail).
+    for (const kind of ['inspector', 'rail'] as const) {
+      const { panel, close } = panelControl(page, kind);
+      if (await panel.count()) await close.click();
     }
+    const narrowCanvasBox = await canvas.boundingBox();
+    expect(narrowCanvasBox, `canvas has no box at ${tag}`).not.toBeNull();
+    const reachable = await page.evaluate(
+      ({ x, y }) => {
+        const hit = document.elementFromPoint(x, y);
+        return Boolean(hit && hit.closest('.pp-studio__canvas'));
+      },
+      { x: narrowCanvasBox!.x + narrowCanvasBox!.width / 2, y: narrowCanvasBox!.y + narrowCanvasBox!.height / 2 },
+    );
+    expect(reachable, `canvas is not reachable with the panels collapsed at ${tag}`).toBe(true);
+    await page.screenshot({ path: `artifacts/browser/paper-profile-studio-${tag}-canvas.png`, fullPage: false });
   });
 }

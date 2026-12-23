@@ -4,13 +4,21 @@
  *
  * `src/__tests__/unsavedChanges.test.tsx` owns the decision table (external,
  * new tab, download, hash, modified clicks) against the pure predicate. This
- * suite proves the wiring in the built bundle: an operator edits a profile, the
- * sidebar link they click asks first, "Keep editing" leaves the editor exactly
- * where it was, and "Leave and discard" completes the navigation they asked for.
+ * suite proves the wiring in the built bundle: an operator edits a profile, and
+ * leaving the editor asks first — "Continue editing" leaves the work exactly
+ * where it was, and "Discard changes" completes the exit they asked for.
+ *
+ * The Studio is a destination, not a page: the application navigation and
+ * breadcrumb are hidden while it is mounted (`html[data-pp-studio]`), and the
+ * studio's own Back control is the way out. The guard therefore hangs off that
+ * Back control — the only exit the operator has while editing — instead of the
+ * sidebar link and breadcrumb that used to sit beside the editor column. The
+ * shell-level guard (`useUnsavedChangesGuard`) is still installed for the rest
+ * of the application; this suite asserts the exit that exists.
  *
  * Known gap, deliberately not asserted here: the browser Back/Forward buttons
- * and programmatic `navigate()` calls are not intercepted — only a link click
- * and a reload/tab-close are. See the sprint report.
+ * and programmatic `navigate()` calls are not intercepted — only a deliberate
+ * exit and a reload/tab-close are. See the sprint report.
  *
  * Runs against the production bundle (see `playwright.config.ts`), so the API
  * is mocked through `installHarness`.
@@ -101,7 +109,7 @@ async function installPaperProfileHarness(page: Page) {
   });
 }
 
-/** Opens the fixture profile in the editor and waits for a field row. */
+/** Opens the fixture profile in the studio and waits for the editing stage. */
 async function openEditor(page: Page) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await installPaperProfileHarness(page);
@@ -110,64 +118,83 @@ async function openEditor(page: Page) {
 
   const row = page.locator('table tbody tr', { hasText: 'Unsaved guard label' }).first();
   await row.locator('button').first().click();
-  await expect(page.locator('.pp-field-row').first()).toBeVisible();
+  await expect(page.locator('.pp-studio')).toBeVisible();
+  await expect(page.locator('.pp-studio__layer')).toHaveCount(FIELDS.length);
 }
+
+const profileNameInput = (page: Page) => page.locator('.pp-studio__inspector').getByRole('textbox', { name: 'Name' });
 
 /** Makes a real edit: the editor's dirty flag is only set by a change. */
-async function editFirstFieldLabel(page: Page) {
-  const labelInput = page.locator('.pp-field-row').first().getByLabel('Label', { exact: true });
-  await labelInput.fill('Patient name (edited)');
-  await expect(labelInput).toHaveValue('Patient name (edited)');
+async function editProfile(page: Page) {
+  const nameInput = profileNameInput(page);
+  await nameInput.fill('Unsaved guard label (edited)');
+  await expect(nameInput).toHaveValue('Unsaved guard label (edited)');
 }
 
-const guardDialog = (page: Page) => page.getByRole('dialog', { name: 'Leave without saving?' });
+/** The studio's own discard prompt. */
+const guardDialog = (page: Page) => page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+const backToLibrary = (page: Page) => page.locator('.pp-studio__back');
 
 test.describe('unsaved-changes guard in the paper-profile editor', () => {
-  test('asks before a sidebar link abandons an edited profile', async ({ page }) => {
+  test('asks before the studio Back control abandons an edited profile', async ({ page }) => {
     await openEditor(page);
-    await editFirstFieldLabel(page);
+    await editProfile(page);
 
-    const jobsLink = page.locator('a[href="/jobs"]').first();
-    await jobsLink.click();
+    await backToLibrary(page).click();
 
     const dialog = guardDialog(page);
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText('unsaved changes');
+    await expect(dialog).toContainText('have not been saved');
     // Nothing was navigated: the operator is still looking at their edit.
     await expect(page).toHaveURL(/\/paper-profiles$/);
-    await expect(page.locator('.pp-field-row').first()).toBeVisible();
+    await expect(page.locator('.pp-studio')).toBeVisible();
+    // The modal marks the studio behind it inert, so role queries cannot reach the
+    // inspector input while the prompt is open; the toolbar's document title states
+    // the same edited name and is read directly.
+    await expect(page.locator('.pp-studio__doc-name')).toHaveText('Unsaved guard label (edited)');
 
-    // "Keep editing" is the safe exit and leaves the work untouched.
-    await dialog.getByRole('button', { name: 'Keep editing' }).click();
+    // "Continue editing" is the safe exit and leaves the work untouched.
+    await dialog.getByRole('button', { name: 'Continue editing' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(page).toHaveURL(/\/paper-profiles$/);
-    await expect(
-      page.locator('.pp-field-row').first().getByLabel('Label', { exact: true }),
-    ).toHaveValue('Patient name (edited)');
+    await expect(profileNameInput(page)).toHaveValue('Unsaved guard label (edited)');
 
-    // The operator may still decide to leave; then the navigation completes.
-    await jobsLink.click();
+    // The operator may still decide to leave; then the exit completes.
+    await backToLibrary(page).click();
     await expect(dialog).toBeVisible();
-    await dialog.getByRole('button', { name: 'Leave and discard' }).click();
-    await expect(page).toHaveURL(/\/jobs$/);
+    await dialog.getByRole('button', { name: 'Discard changes' }).click();
     await expect(dialog).toHaveCount(0);
+    // Back in the library: the studio is unmounted and the library table is back.
+    await expect(page.locator('.pp-studio')).toHaveCount(0);
+    await expect(page.locator('table tbody tr', { hasText: 'Unsaved guard label' })).toHaveCount(1);
   });
 
   test('leaves a clean editor alone', async ({ page }) => {
     await openEditor(page);
 
-    await page.locator('a[href="/jobs"]').first().click();
+    await backToLibrary(page).click();
 
-    await expect(page).toHaveURL(/\/jobs$/);
-    await expect(page.getByRole('dialog', { name: 'Leave without saving?' })).toHaveCount(0);
+    await expect(guardDialog(page)).toHaveCount(0);
+    await expect(page.locator('.pp-studio')).toHaveCount(0);
+    await expect(page.locator('table tbody tr', { hasText: 'Unsaved guard label' })).toHaveCount(1);
   });
 
-  test('guards the breadcrumb too, not just the sidebar', async ({ page }) => {
+  test('the full-bleed studio has one exit, and it is guarded', async ({ page }) => {
     await openEditor(page);
-    await editFirstFieldLabel(page);
+    await editProfile(page);
 
-    await page.locator('.app-topbar .app-breadcrumb__home').click();
+    // The application chrome that used to offer the sidebar and breadcrumb routes
+    // steps aside while the studio is mounted, so there is no unguarded way out.
+    await expect(page.locator('.app-nav')).toBeHidden();
+    await expect(page.locator('.app-topbar .app-breadcrumb__home')).toBeHidden();
 
+    // Escape is not an exit: it only closes panels, never the editor.
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.pp-studio')).toBeVisible();
+    await expect(guardDialog(page)).toHaveCount(0);
+
+    // The single exit asks first.
+    await backToLibrary(page).click();
     await expect(guardDialog(page)).toBeVisible();
     await expect(page).toHaveURL(/\/paper-profiles$/);
   });

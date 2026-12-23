@@ -74,7 +74,7 @@ function useFitZoom(enabled: boolean, widthMm: number, heightMm: number) {
       const paperWidth = widthMm * (96 / 25.4);
       const paperHeight = heightMm * (96 / 25.4);
       if (!(box.width > 0) || !(box.height > 0) || !(paperWidth > 0) || !(paperHeight > 0)) return;
-      const next = Math.min(1, (box.width - 40) / paperWidth, (box.height - 40) / paperHeight);
+      const next = Math.min(1, (box.width - 56) / paperWidth, (box.height - 56) / paperHeight);
       setZoom(Number.isFinite(next) && next > 0 ? Number(next.toFixed(4)) : 1);
     };
     measure();

@@ -2239,6 +2239,9 @@ const en: TranslationDict = {
   'page.paperProfiles.outputPolicy': 'Output policy',
   'page.paperProfiles.profileName': 'Name',
   'page.paperProfiles.profileCode': 'Code',
+  'page.paperProfiles.fieldsTitle': 'Fields',
+  'page.paperProfiles.appearanceTitle': 'Appearance',
+  'page.paperProfiles.save': 'Save',
 };
 
 const th: TranslationDict = {
@@ -4466,6 +4469,9 @@ const th: TranslationDict = {
   'page.paperProfiles.outputPolicy': 'นโยบายผลลัพธ์',
   'page.paperProfiles.profileName': 'ชื่อ',
   'page.paperProfiles.profileCode': 'รหัส',
+  'page.paperProfiles.fieldsTitle': 'ฟิลด์',
+  'page.paperProfiles.appearanceTitle': 'รูปลักษณ์',
+  'page.paperProfiles.save': 'บันทึก',
 };
 
 export const translations: Record<Locale, TranslationDict> = { en, th };

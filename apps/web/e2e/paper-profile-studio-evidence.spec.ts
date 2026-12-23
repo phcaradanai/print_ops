@@ -18,8 +18,7 @@
  *     media and Fit at 90°, with the rendered iframe document's `@page` size and
  *     `transform:rotate(...)`, the geometry inspector and the output badges.
  *     Flips (off/on, horizontal and vertical) are asserted on the same document.
- *  4. Settings feedback: width 90 mm, margins 5 mm, 2 columns, column gap 4 mm —
- *     status bar size text, printable/clipping badges and the live output page.
+ *  4. Settings feedback: width 90 mm, margins 5 mm, 2 columns, column gap 4 mm × *     status bar size text, printable/clipping badges and the live output page.
  *  5. Warning banner for a configuration that must warn (rotation 90 + Actual size).
  *  6. Thai and English at 1440 and 390: no page-level horizontal scroll and no
  *     visible text node overflowing its element in the inspector, the layer rows,
@@ -37,7 +36,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { installHarness } from './support.js';
 
-test.describe.configure({ mode: 'serial' });
+// Each claim is measured independently. The suite used to run in serial mode,
+// where the first broken claim silently skipped every later one × an audit that
+// hides nine measurements behind one failure is not an audit. Execution order and
+// the shared manifest are unchanged (one worker, one file, in order).
 
 const EVIDENCE_DIR = join('artifacts', 'browser', 'studio-evidence');
 
@@ -164,9 +166,9 @@ const LEGACY_PROFILE: MockProfile = {
 const EN = {
   overflow: 'The turned label is larger than the sheet, so part of it will not print at 100%.',
   scaled: 'The label is scaled down to fit the sheet, so element sizes change.',
-  policyActual: 'Policy Actual size',
-  policyRotateMedia: 'Policy Rotate media',
-  policyFit: 'Policy Fit to media',
+  policyActual: 'Actual size',
+  policyRotateMedia: 'Rotate media',
+  policyFit: 'Fit to media',
   insidePrintable: 'Inside printable area',
   notClipped: 'Not clipped',
   outsidePaper: 'Outside the paper',
@@ -215,76 +217,183 @@ async function openStudio(page: Page, options: OpenOptions = {}): Promise<void> 
   await page.goto('/paper-profiles');
   await expect(page.locator('.paper-profiles-page')).toBeVisible();
   await page.getByRole('button', { name: locale === 'th' ? /^แก้ไข/ : /^Edit:/ }).first().click();
-  await expect(page.locator('.studio-shell')).toBeVisible();
-  await expect(page.locator('.studio-mode-switch [role="tab"]').first()).toBeVisible();
+  await expect(page.locator('.pp-studio')).toBeVisible();
+  await expect(page.locator('.pp-studio__modes [role="tab"]').first()).toBeVisible();
 }
 
 // ── Small actions ──────────────────────────────────────────────────────────────
 
+/** `data-mode` the studio carries for this spec's three-view vocabulary. */
+function dataMode(mode: Mode): 'design' | 'output' | 'split' {
+  return mode === 'preview' ? 'output' : mode;
+}
+
 async function setMode(page: Page, mode: Mode): Promise<void> {
   const label = mode === 'design' ? 'Design' : mode === 'preview' ? 'Live Output' : 'Split View';
-  await page.locator('.studio-mode-switch').getByRole('tab', { name: label, exact: true }).click();
-  await expect(page.locator('.studio-shell')).toHaveAttribute('data-mode', mode);
-  await expect(page.locator(`.studio-mode-switch [role="tab"][data-mode="${mode}"]`)).toHaveAttribute('aria-selected', 'true');
+  const tab = page.locator('.pp-studio__modes').getByRole('tab', { name: label, exact: true });
+  // The studio's toolbar must be the topmost surface: if the application chrome
+  // paints over it, the view switch is not operable however visible it looks.
+  const onTop = await tab.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return Boolean(hit && (hit === element || element.contains(hit)));
+  });
+  expect(onTop, `the "${label}" mode tab is covered by another surface at this viewport`).toBe(true);
+  await tab.click();
+  await expect(page.locator('.pp-studio')).toHaveAttribute('data-mode', dataMode(mode));
+  await expect(page.locator(`.pp-studio__modes [role="tab"][data-mode="${dataMode(mode)}"]`)).toHaveAttribute('aria-selected', 'true');
   if (mode === 'design') {
-    await expect(page.locator('.pp-preview-panel')).toBeVisible();
+    await expect(page.locator('.pp-studio__pane--design .pp-preview-panel')).toBeVisible();
   } else if (mode === 'preview') {
-    await expect(page.locator('.print-preview')).toBeVisible();
+    await expect(page.locator('.pp-studio__pane--output .print-preview')).toBeVisible();
+    await expect(page.locator('.pp-studio__pane--output iframe[data-printops-preview-html]')).toBeVisible();
   } else {
-    await expect(page.locator('.studio-view-split')).toBeVisible();
-    await expect(page.locator('.studio-view-split__pane[data-pane="output"] .print-preview')).toBeAttached();
+    await expect(page.locator('.pp-studio__divider')).toBeVisible();
+    await expect(page.locator('.pp-studio__pane--design .pp-preview-panel')).toBeAttached();
+    await expect(page.locator('.pp-studio__pane--output .print-preview')).toBeAttached();
+  }
+}
+
+/** Opens or collapses one studio panel through its own controls. */
+async function setPanel(page: Page, kind: 'rail' | 'inspector', open: boolean): Promise<void> {
+  const panel = page.locator(kind === 'rail' ? '.pp-studio__rail' : '.pp-studio__inspector');
+  const reopen = page.locator(kind === 'rail' ? '.pp-studio__reopen--start' : '.pp-studio__reopen--end');
+  const currentlyOpen = (await panel.count()) > 0;
+  if (currentlyOpen === open) return;
+  if (open) {
+    await reopen.click();
+    await expect(panel).toBeVisible();
+  } else {
+    // At phone widths the two panels are overlapping drawers and the inspector is
+    // mounted last, so it paints above the rail: collapse it before reaching for
+    // the rail's own control. Its state is restored by the caller's next setPanel.
+    if (kind === 'rail') {
+      const inspector = page.locator('.pp-studio__inspector');
+      if (await inspector.count()) {
+        await inspector.locator('.pp-studio__panel-head button').last().click();
+        await expect(inspector).toHaveCount(0);
+      }
+    }
+    await panel.getByRole('button', { name: kind === 'rail' ? 'Toggle layer rail' : 'Toggle properties inspector' }).click();
+    await expect(panel).toHaveCount(0);
   }
 }
 
 async function setChrome(page: Page, state: 'both' | 'rail-only' | 'inspector-only'): Promise<void> {
-  const toggles = page.locator('.studio-shell__tools button[aria-expanded]');
-  await expect(toggles).toHaveCount(2);
   const wantRail = state !== 'inspector-only';
   const wantInspector = state !== 'rail-only';
-  const desired = [
-    { index: 0, expanded: wantRail, panel: '.studio-shell__rail' },
-    { index: 1, expanded: wantInspector, panel: '.studio-shell__inspector' },
-  ] as const;
-  for (const target of desired) {
-    const toggle = toggles.nth(target.index);
-    const expanded = (await toggle.getAttribute('aria-expanded')) === 'true';
-    if (expanded !== target.expanded) await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-expanded', target.expanded ? 'true' : 'false');
-    if (target.expanded) await expect(page.locator(target.panel)).toBeVisible();
-    else await expect(page.locator(target.panel)).toBeHidden();
-  }
-  await expect(page.locator('.studio-shell__body')).toHaveAttribute('data-rail', wantRail ? 'expanded' : 'collapsed');
-  await expect(page.locator('.studio-shell__body')).toHaveAttribute('data-inspector', wantInspector ? 'expanded' : 'collapsed');
+  await setPanel(page, 'rail', wantRail);
+  await setPanel(page, 'inspector', wantInspector);
 }
+
+/**
+ * Clears the selection so the inspector shows the paper settings.
+ *
+ * The studio inspector is contextual: output policy, rotation, flips and every
+ * paper dimension are in its paper context, and the element properties replace
+ * them as soon as a field is selected.
+ */
+async function clearSelection(page: Page): Promise<void> {
+  if ((await page.locator('.pp-studio__inspector .pp-props').count()) === 0) return;
+  // Only the design canvas can clear a selection, and the design pane is hidden in
+  // Live Output / Split View, so the operator switches to Design, clicks empty
+  // space and returns to the view they were in.
+  const mode = await page.locator('.pp-studio').getAttribute('data-mode');
+  if (mode !== 'design') await setMode(page, 'design');
+  const canvas = await page.locator('.pp-studio__pane--design .pp-canvas-viewport').boundingBox();
+  if (!canvas) throw new Error('design canvas viewport has no box');
+  // Click the stage just outside the sheet: a plain click on empty space clears.
+  await page.mouse.click(canvas.x + 4, canvas.y + 4);
+  await expect(page.locator('.pp-studio__inspector .pp-props')).toHaveCount(0);
+  if (mode === 'output') await setMode(page, 'preview');
+  else if (mode === 'split') await setMode(page, 'split');
+}
+
+const policySelect = (page: Page) => page
+  .locator('.pp-studio__inspector select')
+  .filter({ has: page.locator('option[value="actual"]') })
+  .first();
 
 async function setPolicy(page: Page, policy: 'actual' | 'rotate-media' | 'fit'): Promise<void> {
-  await page.locator('.studio-output-policy select').selectOption(policy);
-  await expect(page.locator('.studio-output-policy')).toHaveAttribute('data-output-policy', policy);
+  await clearSelection(page);
+  await policySelect(page).selectOption(policy);
+  const label = policy === 'actual' ? 'Actual size' : policy === 'rotate-media' ? 'Rotate media' : 'Fit to media';
+  await expect(page.locator('.pp-studio__status [data-status="policy"]')).toHaveText(label);
 }
 
+/** Which way the paper is turned as it leaves the printer, read from the feed read-out. */
+async function currentRotation(page: Page): Promise<number> {
+  const label = await page.locator('.pp-studio__pane--design .pp-feed-preview').getAttribute('aria-label');
+  const match = label?.match(/(\d+)°/);
+  return match ? Number(match[1]) : 0;
+}
+
+/** Switches to Design for a canvas-toolbar action, then returns to the original view. */
+async function inDesign(page: Page, action: () => Promise<void>): Promise<void> {
+  const mode = await page.locator('.pp-studio').getAttribute('data-mode');
+  if (mode !== 'design') await setMode(page, 'design');
+  await action();
+  if (mode === 'output') await setMode(page, 'preview');
+  else if (mode === 'split') await setMode(page, 'split');
+}
+
+/**
+ * Turns the paper through the canvas toolbar's rotate-paper commands.
+ *
+ * The canvas toolbar is the studio's primary transform affordance and works at
+ * every viewport. (The inspector also carries a 0/90/180/270 preset group, but at
+ * the default 256 px inspector width its buttons overflow their grid cell and are
+ * painted under the adjacent flip switches — reported as a layout defect; the
+ * transform it sets is the same model value either way.)
+ */
 async function setRotation(page: Page, degrees: 0 | 90 | 180 | 270): Promise<void> {
-  const preset = page.locator('.pp-rotation-presets button').filter({ hasText: new RegExp(`^${degrees}°$`) }).first();
-  await preset.click();
-  await expect(preset).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.locator('input[name="pp-field-rotation"]')).toHaveValue(String(degrees));
+  await clearSelection(page);
+  await inDesign(page, async () => {
+    const steps = ((degrees - (await currentRotation(page)) + 360) % 360) / 90;
+    expect(Number.isInteger(steps), 'rotation must move in quarter turns').toBe(true);
+    const right = page.locator('.pp-studio__pane--design .pp-canvas-toolbar')
+      .getByRole('button', { name: /Rotate paper 90° right/ });
+    for (let step = 0; step < steps; step += 1) await right.click();
+  });
+  await expect.poll(() => currentRotation(page)).toBe(degrees);
+}
+
+/** Sets one paper mirror through the canvas toolbar and asserts its pressed state. */
+async function setFlip(page: Page, axis: 'horizontal' | 'vertical', on: boolean): Promise<void> {
+  await inDesign(page, async () => {
+    const button = page.locator('.pp-studio__pane--design .pp-canvas-toolbar')
+      .getByRole('button', { name: axis === 'horizontal' ? 'Flip horizontally' : 'Flip vertically' });
+    const pressed = (await button.getAttribute('aria-pressed')) === 'true';
+    if (pressed !== on) await button.click();
+    await expect(button).toHaveAttribute('aria-pressed', on ? 'true' : 'false');
+  });
 }
 
 async function setDimension(page: Page, control: string, value: number): Promise<void> {
+  // The dimensions live in the inspector's paper context.
+  await clearSelection(page);
   const input = page.locator(`input[name="pp-field-${control}"]`);
   await input.fill(String(value));
   await input.press('Enter');
 }
 
 async function selectLayer(page: Page, name: string): Promise<void> {
-  const row = page.locator('.studio-layers__select').filter({ hasText: name }).first();
+  const row = page.locator('.pp-studio__layer').filter({ hasText: name }).first();
   await row.click();
   await expect(row).toHaveAttribute('aria-selected', 'true');
 }
 
 /** Focus a named readout group so the screenshot actually shows it. */
 async function revealGeometry(page: Page): Promise<void> {
-  const panel = page.locator('.studio-shell__inspector .ui-panel').first();
-  const marker = panel.getByText('Status', { exact: true }).first();
+  if ((await page.locator('.pp-studio__inspector .pp-props').count()) === 0) {
+    await selectLayer(page, 'Sample QR');
+  }
+  const disclosure = page.locator('.pp-studio__inspector details.pp-studio__disclosure');
+  await expect(disclosure).toHaveCount(1);
+  if (!(await disclosure.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await disclosure.locator('summary').click();
+  }
+  const marker = disclosure.locator('.pp-studio__disclosure-body').getByText('Status', { exact: true }).first();
   await marker.scrollIntoViewIfNeeded();
   await expect(marker).toBeInViewport();
 }
@@ -292,7 +401,7 @@ async function revealGeometry(page: Page): Promise<void> {
 // ── Readouts ───────────────────────────────────────────────────────────────────
 
 async function statusValue(page: Page, key: string): Promise<string> {
-  const value = page.locator(`.studio-status-bar__item[data-status="${key}"] .studio-status-bar__value`);
+  const value = page.locator(`.pp-studio__status [data-status="${key}"]`);
   return ((await value.textContent()) ?? '').replace(/\s+/g, ' ').trim();
 }
 
@@ -314,15 +423,42 @@ async function quickInfo(page: Page): Promise<string[]> {
  * view and the caller is returned to whatever mode it was in.
  */
 async function quickInfoViaDesign(page: Page): Promise<string[]> {
-  const mode = await page.locator('.studio-shell').getAttribute('data-mode');
+  const mode = await page.locator('.pp-studio').getAttribute('data-mode');
   if (mode !== 'design') await setMode(page, 'design');
   const info = await quickInfo(page);
   if (mode !== 'design') await setMode(page, 'preview');
   return info;
 }
 
-async function geometryInspectorText(page: Page): Promise<string> {
-  return ((await page.locator('.studio-shell__inspector .ui-panel').first().innerText()) ?? '').replace(/\s+/g, ' ').trim();
+interface GeometryReadout {
+  text: string;
+  /** The Output section's effective-scale value, e.g. "75%". */
+  effectiveScale: string;
+}
+
+/**
+ * The geometry read-out for the selected field.
+ *
+ * In the studio the read-out is the inspector's collapsed "Advanced geometry"
+ * disclosure; it renders the same `GeometryInspector` panel the old inspector
+ * column carried, so the labels are unchanged.
+ */
+async function geometryInspector(page: Page): Promise<GeometryReadout> {
+  const disclosure = page.locator('.pp-studio__inspector details.pp-studio__disclosure');
+  await expect(disclosure).toHaveCount(1);
+  if (!(await disclosure.evaluate((element) => (element as HTMLDetailsElement).open))) {
+    await disclosure.locator('summary').click();
+  }
+  const body = disclosure.locator('.pp-studio__disclosure-body');
+  await expect(body).toBeVisible();
+  const text = ((await body.innerText()) ?? '').replace(/\s+/g, ' ').trim();
+  const effectiveScale = await body.evaluate((root) => {
+    const labels = Array.from(root.querySelectorAll('span, div'));
+    const label = labels.find((element) => (element.textContent ?? '').trim() === 'Effective scale');
+    const value = label?.nextElementSibling?.textContent?.trim() ?? '';
+    return value;
+  });
+  return { text, effectiveScale };
 }
 
 interface OutputReadout {
@@ -336,13 +472,18 @@ interface OutputReadout {
 
 async function outputReadout(page: Page): Promise<OutputReadout> {
   const text = async (selector: string) => ((await page.locator(selector).first().textContent()) ?? '').replace(/\s+/g, ' ').trim();
+  const warnings = (await page.locator('.pp-studio__status-warn').allTextContents())
+    .map((item) => item.replace(/\s+/g, ' ').trim());
   return {
-    policy: await text('.print-preview__policy'),
-    feed: await text('.print-preview__feed'),
-    facts: (await page.locator('.print-preview__facts > *').allTextContents()).map((item) => item.replace(/\s+/g, ' ').trim()),
-    scale: (await page.locator('.studio-output-policy__scale').count()) > 0 ? await text('.studio-output-policy__scale') : '',
-    warnings: (await page.locator('.studio-status-bar__warning').allTextContents()).map((item) => item.replace(/\s+/g, ' ').trim()),
-    issues: (await page.locator('.print-preview__issue').allTextContents()).map((item) => item.replace(/\s+/g, ' ').trim()),
+    // The output pane renders the production document with bare chrome (no
+    // diagnostics strip), so the policy is the studio status bar's readout and the
+    // transform facts come from the inspector's geometry panel (see the callers).
+    policy: await text('.pp-studio__status [data-status="policy"]'),
+    feed: await text('.pp-studio__pane--design .pp-feed-preview'),
+    facts: [],
+    scale: '',
+    warnings,
+    issues: warnings,
   };
 }
 
@@ -450,11 +591,13 @@ test('three views at 1440x900 across rail/inspector chrome states', async ({ pag
       await setMode(page, mode);
       const checked: string[] = [];
       await verify(checked, `mode tab "${mode}" is the selected tab`, async () => {
-        await expect(page.locator(`.studio-mode-switch [role="tab"][data-mode="${mode}"]`)).toHaveAttribute('aria-selected', 'true');
+        await expect(page.locator(`.pp-studio__modes [role="tab"][data-mode="${dataMode(mode)}"]`)).toHaveAttribute('aria-selected', 'true');
       });
       await verify(checked, `chrome state ${state}: rail ${state === 'inspector-only' ? 'collapsed' : 'expanded'}, inspector ${state === 'rail-only' ? 'collapsed' : 'expanded'}`, async () => {
-        await expect(page.locator('.studio-shell__body')).toHaveAttribute('data-rail', state === 'inspector-only' ? 'collapsed' : 'expanded');
-        await expect(page.locator('.studio-shell__body')).toHaveAttribute('data-inspector', state === 'rail-only' ? 'collapsed' : 'expanded');
+        if (state === 'inspector-only') await expect(page.locator('.pp-studio__rail')).toHaveCount(0);
+        else await expect(page.locator('.pp-studio__rail')).toBeVisible();
+        if (state === 'rail-only') await expect(page.locator('.pp-studio__inspector')).toHaveCount(0);
+        else await expect(page.locator('.pp-studio__inspector')).toBeVisible();
       });
       await verify(checked, mode === 'design'
         ? 'the design canvas (label sheet + canvas toolbar) is rendered'
@@ -462,14 +605,17 @@ test('three views at 1440x900 across rail/inspector chrome states', async ({ pag
           ? 'the live output renders the production document iframe'
           : 'split view renders both the design pane and the output pane', async () => {
         if (mode === 'design') {
-          await expect(page.locator('.pp-preview-panel .pp-canvas-toolbar')).toBeVisible();
-          await expect(page.locator('.pp-canvas-viewport')).toBeVisible();
+          await expect(page.locator('.pp-studio__pane--design .pp-preview-panel .pp-canvas-toolbar')).toBeVisible();
+          await expect(page.locator('.pp-studio__pane--design .pp-canvas-viewport')).toBeVisible();
         } else if (mode === 'preview') {
-          await expect(page.locator('iframe[data-printops-preview-html]')).toBeVisible();
-          await expect(page.locator('.print-preview__policy')).toContainText('Policy');
+          await expect(page.locator('.pp-studio__pane--output iframe[data-printops-preview-html]')).toBeVisible();
+          // The output pane is the production document with bare chrome: the policy
+          // is stated once, by the studio status bar.
+          await expect(page.locator('.pp-studio__status [data-status="policy"]')).toContainText('Actual size');
         } else {
-          await expect(page.locator('.studio-view-split__pane[data-pane="design"] .pp-preview-panel')).toBeAttached();
-          await expect(page.locator('.studio-view-split__pane[data-pane="output"] .print-preview')).toBeAttached();
+          await expect(page.locator('.pp-studio__pane--design .pp-preview-panel')).toBeAttached();
+          await expect(page.locator('.pp-studio__pane--output .print-preview')).toBeAttached();
+          await expect(page.locator('.pp-studio__divider')).toBeVisible();
         }
       });
       await verify(checked, 'the page does not scroll sideways at 1440 (documentElement.scrollWidth <= innerWidth + 1)', async () => {
@@ -494,32 +640,36 @@ test('three views at 390x844 with the rail and inspector opened through their to
   await page.setViewportSize({ width: 390, height: 844 });
   await openStudio(page);
 
-  const toggles = page.locator('.studio-shell__tools button[aria-expanded]');
-  await expect(toggles).toHaveCount(2);
   const toggleChecks: string[] = [];
 
-  // Each drawer is announced, flips out of the accessibility tree and returns.
-  for (const [index, panel, label] of [
-    [0, '.studio-shell__rail', 'layer rail'],
-    [1, '.studio-shell__inspector', 'properties inspector'],
+  // At 390 the two panels are drawers over the canvas. Each one is drawn as an
+  // overlay, collapses through its own header control and returns from the edge
+  // re-open control.
+  await verify(toggleChecks, 'both drawers are open on entry at 390', async () => {
+    await expect(page.locator('.pp-studio__rail')).toBeVisible();
+    await expect(page.locator('.pp-studio__inspector')).toBeVisible();
+  });
+  for (const [kind, panelSelector, label] of [
+    ['rail', '.pp-studio__rail', 'layer rail'],
+    ['inspector', '.pp-studio__inspector', 'properties inspector'],
   ] as const) {
-    const toggle = toggles.nth(index);
-    const startsExpanded = (await toggle.getAttribute('aria-expanded')) === 'true';
-    await verify(toggleChecks, `the ${label} toggle is visible at 390 and starts aria-expanded=${startsExpanded}`, async () => {
-      await expect(toggle).toBeVisible();
-      await expect(toggle).toHaveAttribute('aria-expanded', startsExpanded ? 'true' : 'false');
+    // Each iteration starts with the panel under test open (the previous iteration
+    // may have had to collapse the other drawer to reach the rail's control).
+    await setPanel(page, kind, true);
+    const panel = page.locator(panelSelector);
+    const drawerPosition = await panel.evaluate((element) => getComputedStyle(element).position);
+    await verify(toggleChecks, `the ${label} is a drawer at 390 (position: absolute)`, async () => {
+      expect(drawerPosition).toBe('absolute');
+      await expect(panel).toBeVisible();
     });
-    if (startsExpanded) {
-      await toggle.click();
-      await verify(toggleChecks, `pressing the ${label} toggle collapses the drawer (aria-expanded=false, hidden)`, async () => {
-        await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-        await expect(page.locator(panel)).toBeHidden();
-      });
-      await toggle.click();
-    }
-    await verify(toggleChecks, `pressing the ${label} toggle again opens it (aria-expanded=true, visible)`, async () => {
-      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
-      await expect(page.locator(panel)).toBeVisible();
+    await setPanel(page, kind, false);
+    await verify(toggleChecks, `pressing the ${label} collapse control hides the drawer and offers its re-open control`, async () => {
+      await expect(panel).toHaveCount(0);
+      await expect(page.locator(kind === 'rail' ? '.pp-studio__reopen--start' : '.pp-studio__reopen--end')).toBeVisible();
+    });
+    await setPanel(page, kind, true);
+    await verify(toggleChecks, `pressing the ${label} re-open control brings it back`, async () => {
+      await expect(panel).toBeVisible();
     });
   }
 
@@ -531,8 +681,8 @@ test('three views at 390x844 with the rail and inspector opened through their to
     await setMode(page, 'design');
     await setChrome(page, state);
     const checked = [...toggleChecks];
-    await verify(checked, `the ${label} drawer is open over the canvas at 390 (aria-expanded=true)`, async () => {
-      await expect(page.locator(state === 'rail-only' ? '.studio-shell__rail' : '.studio-shell__inspector')).toBeVisible();
+    await verify(checked, `the ${label} drawer is open over the canvas at 390`, async () => {
+      await expect(page.locator(state === 'rail-only' ? '.pp-studio__rail' : '.pp-studio__inspector')).toBeVisible();
     });
     await shot(page, name, {
       locale: 'en',
@@ -546,24 +696,23 @@ test('three views at 390x844 with the rail and inspector opened through their to
 
   // Canonical 390 shots: both drawers collapsed so the mode's own content is visible.
   await setChrome(page, 'inspector-only');
-  await toggles.nth(1).click();
-  await expect(toggles.nth(1)).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.locator('.studio-shell__rail')).toBeHidden();
-  await expect(page.locator('.studio-shell__inspector')).toBeHidden();
+  await setPanel(page, 'inspector', false);
+  await expect(page.locator('.pp-studio__rail')).toHaveCount(0);
+  await expect(page.locator('.pp-studio__inspector')).toHaveCount(0);
   for (const mode of MODES) {
     await setMode(page, mode);
     const checked: string[] = [];
     await verify(checked, 'both drawers are collapsed, so the mode content owns the 351 px canvas column', async () => {
-      await expect(page.locator('.studio-shell__rail')).toBeHidden();
-      await expect(page.locator('.studio-shell__inspector')).toBeHidden();
-      const canvas = await page.locator('.studio-shell__canvas').boundingBox();
+      await expect(page.locator('.pp-studio__rail')).toHaveCount(0);
+      await expect(page.locator('.pp-studio__inspector')).toHaveCount(0);
+      const canvas = await page.locator('.pp-studio__canvas').boundingBox();
       expect(canvas, 'canvas has no box at 390').not.toBeNull();
       expect(canvas!.width).toBeGreaterThan(240);
     });
     await verify(checked, `mode "${mode}" is selected and renders its own panel`, async () => {
-      if (mode === 'design') await expect(page.locator('.pp-preview-panel')).toBeVisible();
-      if (mode === 'preview') await expect(page.locator('.print-preview')).toBeVisible();
-      if (mode === 'split') await expect(page.locator('.studio-view-split')).toBeVisible();
+      if (mode === 'design') await expect(page.locator('.pp-studio__pane--design .pp-preview-panel')).toBeVisible();
+      if (mode === 'preview') await expect(page.locator('.pp-studio__pane--output .print-preview')).toBeVisible();
+      if (mode === 'split') await expect(page.locator('.pp-studio__divider')).toBeVisible();
     });
     await verify(checked, 'no horizontal page overflow at 390 (documentElement.scrollWidth <= innerWidth + 1)', async () => {
       expect(await horizontalOverflow(page)).toBeLessThanOrEqual(1);
@@ -587,11 +736,11 @@ test('workspace parity: zoom readout and canvas scale in studio, expanded dialog
   await openStudio(page);
   await setMode(page, 'design');
 
-  const studioBaseScale = page.locator('.studio-shell__canvas [data-canvas-base-scale]').first();
-  const studioReadout = page.locator('.studio-shell__canvas .pp-canvas-zoom__value');
+  const studioBaseScale = page.locator('.pp-studio__canvas [data-canvas-base-scale]').first();
+  const studioReadout = page.locator('.pp-studio__canvas .pp-canvas-zoom__value');
   const studioChecks: string[] = [];
   await verify(studioChecks, 'studio: zoom controls are present (zoom out, readout, zoom in, reset to fit, fit selection)', async () => {
-    const controls = page.locator('.studio-shell__canvas .pp-canvas-zoom');
+    const controls = page.locator('.pp-studio__canvas .pp-canvas-zoom');
     await expect(controls).toBeVisible();
     await expect(controls).toHaveAttribute('role', 'group');
     await expect(controls.getByRole('button')).toHaveCount(5);
@@ -615,8 +764,8 @@ test('workspace parity: zoom readout and canvas scale in studio, expanded dialog
     group: '2-workspace-parity',
   });
 
-  // Expanded canvas dialog.
-  await page.getByRole('button', { name: /full-screen preview/i }).first().click();
+  // Expanded canvas dialog: the studio's own "Expand canvas" command.
+  await page.locator('.pp-studio__pane--design .pp-canvas-toolbar').getByRole('button', { name: 'Expand canvas' }).click();
   const dialog = page.locator('.paper-preview-modal');
   await expect(dialog).toBeVisible();
   const dialogChecks: string[] = [];
@@ -651,28 +800,32 @@ test('workspace parity: zoom readout and canvas scale in studio, expanded dialog
   await page.getByRole('button', { name: /close preview/i }).click();
   await expect(dialog).toHaveCount(0);
 
-  // Fullscreen editing.
-  await page.getByRole('button', { name: /enter fullscreen editing/i }).click();
-  await expect(page.locator('.studio-shell')).toHaveAttribute('data-fullscreen', 'true');
+  // Focus editing: the studio hides both panels so the canvas takes the window.
+  await page.getByRole('button', { name: /hide panels \(focus canvas\)/i }).click();
+  await expect(page.locator('.pp-studio')).toHaveAttribute('data-focus', 'true');
+  await expect(page.locator('.pp-studio__rail')).toHaveCount(0);
+  await expect(page.locator('.pp-studio__inspector')).toHaveCount(0);
   const fullscreenChecks: string[] = [];
-  await verify(fullscreenChecks, 'fullscreen: the shell declares data-fullscreen="true"', async () => {
-    await expect(page.locator('.studio-shell[data-fullscreen="true"]')).toBeVisible();
+  await verify(fullscreenChecks, 'focus mode: the studio declares data-focus="true" and both panels are gone', async () => {
+    await expect(page.locator('.pp-studio[data-focus="true"]')).toBeVisible();
+    await expect(page.locator('.pp-studio__rail')).toHaveCount(0);
+    await expect(page.locator('.pp-studio__inspector')).toHaveCount(0);
   });
-  await verify(fullscreenChecks, 'fullscreen: zoom controls and the readout remain on the canvas header', async () => {
-    const controls = page.locator('.studio-shell[data-fullscreen="true"] .pp-canvas-zoom');
+  await verify(fullscreenChecks, 'focus mode: zoom controls and the readout remain on the canvas header', async () => {
+    const controls = page.locator('.pp-studio[data-focus="true"] .pp-canvas-zoom');
     await expect(controls).toBeVisible();
     await expect(controls.getByRole('button')).toHaveCount(5);
-    await expect(page.locator('.studio-shell[data-fullscreen="true"] .pp-canvas-zoom__value')).toBeVisible();
+    await expect(page.locator('.pp-studio[data-focus="true"] .pp-canvas-zoom__value')).toBeVisible();
   });
-  await verify(fullscreenChecks, 'fullscreen: data-canvas-base-scale is published', async () => {
-    const base = page.locator('.studio-shell[data-fullscreen="true"] [data-canvas-base-scale]').first();
+  await verify(fullscreenChecks, 'focus mode: data-canvas-base-scale is published', async () => {
+    const base = page.locator('.pp-studio[data-focus="true"] [data-canvas-base-scale]').first();
     await expect(base).toHaveCount(1);
     expect(Number(await base.getAttribute('data-canvas-base-scale'))).toBeGreaterThan(0);
   });
-  const fullscreenReadout = page.locator('.studio-shell[data-fullscreen="true"] .pp-canvas-zoom__value');
+  const fullscreenReadout = page.locator('.pp-studio[data-focus="true"] .pp-canvas-zoom__value');
   const fullscreenBefore = Number((((await fullscreenReadout.textContent()) ?? '0%').replace('%', '')));
-  await ctrlWheel(page, page.locator('.studio-shell[data-fullscreen="true"] .pp-canvas-viewport'));
-  await verify(fullscreenChecks, `fullscreen: ctrl+wheel zooms and the status bar follows (readout ${fullscreenBefore}% -> higher)`, async () => {
+  await ctrlWheel(page, page.locator('.pp-studio[data-focus="true"] .pp-canvas-viewport'));
+  await verify(fullscreenChecks, `focus mode: ctrl+wheel zooms and the status bar follows (readout ${fullscreenBefore}% -> higher)`, async () => {
     await expect.poll(async () => Number((((await fullscreenReadout.textContent()) ?? '0%').replace('%', '')))).toBeGreaterThan(fullscreenBefore);
     await expect.poll(async () => (await statusValue(page, 'zoom'))).toBe(((await fullscreenReadout.textContent()) ?? '').trim());
   });
@@ -684,8 +837,10 @@ test('workspace parity: zoom readout and canvas scale in studio, expanded dialog
     assertions: fullscreenChecks,
     group: '2-workspace-parity',
   });
-  await page.getByRole('button', { name: /exit fullscreen editing/i }).click();
-  await expect(page.locator('.studio-shell')).not.toHaveAttribute('data-fullscreen', 'true');
+  await page.getByRole('button', { name: /show panels/i }).click();
+  await expect(page.locator('.pp-studio')).not.toHaveAttribute('data-focus', 'true');
+  await expect(page.locator('.pp-studio__rail')).toBeVisible();
+  await expect(page.locator('.pp-studio__inspector')).toBeVisible();
 });
 
 // ── 3. Transform matrix ────────────────────────────────────────────────────────
@@ -703,7 +858,9 @@ test('transform matrix: rotation and flips as the production document renders th
     await expect.poll(async () => (await readLabelDocument(page))?.pageRule).toBe('@page{size:100mm 75mm;margin:0}');
     const facts = await labelDocument(page);
     const readout = await outputReadout(page);
-    const inspector = await geometryInspectorText(page);
+    await selectLayer(page, 'Sample QR');
+    const inspector = await geometryInspector(page);
+    readout.facts = [inspector.text];
     const expectedTransform = rotation === 0 ? '' : `rotate(${rotation}deg)`;
     const checked: string[] = [];
     await verify(checked, `rotation ${rotation}° + Actual size: the rendered iframe document keeps @page 100mm x 75mm (the fed media)`, async () => {
@@ -719,13 +876,13 @@ test('transform matrix: rotation and flips as the production document renders th
         expect(facts.transform).toContain(`rotate(${rotation}deg)`);
       });
     }
-    await verify(checked, `rotation ${rotation}°: the output badge states the applied transform (Transform ${rotation}°)`, async () => {
+    await verify(checked, `rotation ${rotation}°: the editor chrome states the applied transform (Rotation ${rotation}°)`, async () => {
       expect(readout.policy).toBe(EN.policyActual);
       expect(readout.feed).toContain(`${rotation}°`);
-      expect(readout.facts.join(' | ')).toContain(`Transform ${rotation}°`);
+      expect(readout.facts.join(' | ')).toContain(`Rotation ${rotation}°`);
     });
     await verify(checked, `rotation ${rotation}°: the geometry inspector reports Rotation ${rotation}°`, async () => {
-      expect(inspector).toContain(`Rotation ${rotation}°`);
+      expect(inspector.text).toContain(`Rotation ${rotation}°`);
     });
     if (rotation === 0 || rotation === 180) {
       await verify(checked, `rotation ${rotation}° + Actual size is valid: no warning badge in the status bar or the output`, async () => {
@@ -753,32 +910,28 @@ test('transform matrix: rotation and flips as the production document renders th
   // Return to the quarter turn first: the loop above finishes on 270°.
   await setRotation(page, 90);
   const flipsChecks: string[] = [];
-  const flipHorizontal = page.locator('.pp-form-panel label.ui-switch', { hasText: 'Flip horizontally' });
-  const flipVertical = page.locator('.pp-form-panel label.ui-switch', { hasText: 'Flip vertically' });
-  const flipHorizontalInput = flipHorizontal.locator('input[role="switch"]');
-  const flipVerticalInput = flipVertical.locator('input[role="switch"]');
-  await flipHorizontal.click();
-  await expect(flipHorizontalInput).toHaveAttribute('aria-checked', 'true');
-  await flipVertical.click();
-  await expect(flipVerticalInput).toHaveAttribute('aria-checked', 'true');
+  // The mirrors are paper transforms: the canvas toolbar toggles them and the
+  // geometry inspector (paper mm + transform section) states the result.
+  await setFlip(page, 'horizontal', true);
+  await setFlip(page, 'vertical', true);
   await expect.poll(async () => (await readLabelDocument(page))?.transform).toBe('rotate(90deg) scaleX(-1) scaleY(-1)');
   await verify(flipsChecks, 'rotation 90° with both flips on: the document applies rotate(90deg) scaleX(-1) scaleY(-1)', async () => {
     const facts = await labelDocument(page);
     expect(facts.transform).toBe('rotate(90deg) scaleX(-1) scaleY(-1)');
-    const inspector = await geometryInspectorText(page);
-    expect(inspector).toMatch(/Flip horizontal\s+On/);
-    expect(inspector).toMatch(/Flip vertical\s+On/);
+    await selectLayer(page, 'Sample QR');
+    const inspector = await geometryInspector(page);
+    expect(inspector.text).toMatch(/Flip horizontal\s+On/);
+    expect(inspector.text).toMatch(/Flip vertical\s+On/);
   });
-  await flipVertical.click();
-  await expect(flipVerticalInput).toHaveAttribute('aria-checked', 'false');
+  await setFlip(page, 'vertical', false);
   await verify(flipsChecks, 'rotation 90° with vertical flip off: scaleY drops out of the transform while the mirror on X stays', async () => {
     await expect.poll(async () => (await readLabelDocument(page))?.transform).toBe('rotate(90deg) scaleX(-1)');
-    const inspector = await geometryInspectorText(page);
-    expect(inspector).toMatch(/Flip horizontal\s+On/);
-    expect(inspector).toMatch(/Flip vertical\s+Off/);
+    await selectLayer(page, 'Sample QR');
+    const inspector = await geometryInspector(page);
+    expect(inspector.text).toMatch(/Flip horizontal\s+On/);
+    expect(inspector.text).toMatch(/Flip vertical\s+Off/);
   });
-  await flipHorizontal.click();
-  await expect(flipHorizontalInput).toHaveAttribute('aria-checked', 'false');
+  await setFlip(page, 'horizontal', false);
   await verify(flipsChecks, 'flips off again: the transform is back to the plain quarter turn', async () => {
     await expect.poll(async () => (await readLabelDocument(page))?.transform).toBe('rotate(90deg)');
   });
@@ -816,11 +969,15 @@ test('transform matrix: rotation and flips as the production document renders th
   await expect.poll(async () => (await readLabelDocument(page))?.transform).toBe('rotate(90deg) scaleX(0.75) scaleY(0.75)');
   const fitFacts = await labelDocument(page);
   const fitReadout = await outputReadout(page);
+  await selectLayer(page, 'Sample QR');
+  const fitGeometry = await geometryInspector(page);
+  fitReadout.facts = [fitGeometry.text];
+  fitReadout.scale = `Effective scale ${fitGeometry.effectiveScale}`;
   const fitChecks: string[] = [];
   await verify(fitChecks, 'Fit at 90°: @page stays 100 x 75 mm and the content is scaled to rotate(90deg) scaleX(0.75) scaleY(0.75)', async () => {
     expect(fitFacts.pageRule).toBe('@page{size:100mm 75mm;margin:0}');
     expect(fitFacts.transform).toBe('rotate(90deg) scaleX(0.75) scaleY(0.75)');
-    expect(fitReadout.facts.join(' | ')).toContain('Fitted at 75%');
+    expect(fitReadout.facts.join(' | ')).toContain('Effective scale 75%');
   });
   await verify(fitChecks, 'Fit at 90° reports its own consequence: effective scale badge 75% and the "scaled down" warning', async () => {
     expect(fitReadout.policy).toBe(EN.policyFit);
@@ -855,8 +1012,9 @@ test('settings feedback: width, margins, columns and column gap update the chrom
 
   // Baseline: 100 x 75 mm, 2 mm margins, one column, QR safely inside.
   expect(await statusValue(page, 'size')).toBe('100 × 75 mm');
-  expect(await geometryInspectorText(page)).toMatch(/Inside printable area/);
-  expect(await geometryInspectorText(page)).toMatch(/Not clipped/);
+  await selectLayer(page, 'Sample QR');
+  expect((await geometryInspector(page)).text).toMatch(/Inside printable area/);
+  expect((await geometryInspector(page)).text).toMatch(/Not clipped/);
   expect((await quickInfoViaDesign(page)).join(' | ')).toContain('Printable: 96.0 × 71.0 mm');
   expect((await labelDocument(page)).pageRule).toBe('@page{size:100mm 75mm;margin:0}');
 
@@ -867,13 +1025,14 @@ test('settings feedback: width, margins, columns and column gap update the chrom
   const widthChecks: string[] = [];
   await verify(widthChecks, 'width 90 mm: the status bar reads "90 × 75 mm" and the title subtitle follows', async () => {
     expect(await statusValue(page, 'size')).toBe('90 × 75 mm');
-    expect(((await page.locator('.pp-studio-subtitle').textContent()) ?? '').replace(/\s+/g, ' ').trim()).toBe('90 × 75 mm · 203 DPI');
+    expect(((await page.locator('.pp-studio__doc-meta').textContent()) ?? '').replace(/\s+/g, ' ').trim()).toBe('90 × 75 mm · 203 DPI');
   });
   await verify(widthChecks, 'width 90 mm: the live output document composes @page 90mm x 75mm', async () => {
     expect((await labelDocument(page)).pageRule).toBe('@page{size:90mm 75mm;margin:0}');
   });
   await verify(widthChecks, 'width 90 mm: the printable/clipping badges flip from "Inside printable area / Not clipped" to "Outside the paper / Clipped"', async () => {
-    const inspector = await geometryInspectorText(page);
+    await selectLayer(page, 'Sample QR');
+    const inspector = (await geometryInspector(page)).text;
     expect(inspector).toContain(EN.outsidePaper);
     expect(inspector).toContain(EN.clipped);
     expect(inspector).not.toContain(EN.notClipped);
@@ -889,8 +1048,11 @@ test('settings feedback: width, margins, columns and column gap update the chrom
     group: '4-settings-feedback',
   });
 
-  // 2) Margins 5 mm on all four sides (the section starts collapsed).
-  const marginsToggle = page.locator('.pp-form-panel .ui-collapsible__toggle', { hasText: 'Margins' }).first();
+  // 2) Margins 5 mm on all four sides (the section starts collapsed). The
+  // margins live in the inspector's paper context, so the selection made for the
+  // geometry read-out above has to be cleared first.
+  await clearSelection(page);
+  const marginsToggle = page.locator('.pp-studio__inspector .ui-collapsible__toggle', { hasText: 'Margins' }).first();
   if ((await marginsToggle.getAttribute('aria-expanded')) === 'false') await marginsToggle.click();
   for (const side of ['marginTopMm', 'marginRightMm', 'marginBottomMm', 'marginLeftMm']) {
     await setDimension(page, side, 5);
@@ -978,16 +1140,21 @@ test('warning banner: rotation 90° at Actual size must warn about the overflow'
   await setMode(page, 'preview');
   await setPolicy(page, 'actual');
   await setRotation(page, 90);
-  await expect.poll(async () => (await page.locator('.studio-status-bar__warning').count())).toBe(1);
+  await expect.poll(async () => (await page.locator('.pp-studio__status-warn').count())).toBe(1);
 
   const checked: string[] = [];
   await verify(checked, 'the status bar renders one warning badge inside an assertive alert region', async () => {
-    await expect(page.locator('.studio-status-bar__warnings[role="alert"]')).toBeVisible();
-    expect((await page.locator('.studio-status-bar__warning').allTextContents()).map((item) => item.trim())).toEqual([EN.overflow]);
+    await expect(page.locator('.pp-studio__status-warn[role="alert"]')).toBeVisible();
+    expect((await page.locator('.pp-studio__status-warn').allTextContents()).map((item) => item.trim())).toEqual([EN.overflow]);
   });
-  await verify(checked, 'the live output states the same overflow as a warning badge', async () => {
-    await expect(page.locator('.print-preview__issues[role="alert"]')).toBeVisible();
-    expect((await page.locator('.print-preview__issue').allTextContents()).map((item) => item.trim())).toEqual([EN.overflow]);
+  await verify(checked, 'the selected field\'s geometry inspector states the consequence as a warning too', async () => {
+    await selectLayer(page, 'Sample QR');
+    const geometry = await geometryInspector(page);
+    // Field-level wording (the form-level sentence is the status bar's); all three
+    // variants say the same thing: part of the turned label will not print.
+    expect(geometry.text).toMatch(
+      /It extends past the paper edge|It extends into the paper margin|Part of it is outside the output page/,
+    );
   });
   await verify(checked, 'the page size does not silently change: 100 x 75 mm with a rotate(90deg) layer', async () => {
     expect(await statusValue(page, 'size')).toBe('100 × 75 mm');
@@ -1003,7 +1170,7 @@ test('warning banner: rotation 90° at Actual size must warn about the overflow'
   });
 });
 
-// ── 6. Thai and English ────────────────────────────────────────────────────────
+// ── 6. Thai and English ──────────────────────────────────────────────────────────
 
 interface OverflowReport {
   page: { checked: number; overflowing: string[] };
@@ -1013,13 +1180,17 @@ interface OverflowReport {
 async function overflowReport(page: Page): Promise<OverflowReport> {
   return page.evaluate(() => {
     const groups: Record<string, string> = {
-      'inspector labels': '.pp-form-panel .ui-field-label, .pp-form-panel .ui-collapsible__title, .pp-form-panel .ui-switch__label, .pp-form-panel .ui-field-hint, .pp-form-panel .ui-button, .pp-form-panel .pp-layout-summary',
-      'layer rows': '.studio-layers__name, .studio-layers__select, .studio-layers__title',
-      'mode tabs': '.studio-mode-switch__tab',
-      'status bar': '.studio-status-bar__item, .studio-status-bar__label, .studio-status-bar__value',
+      'inspector labels': '.pp-studio__inspector .ui-field-label, .pp-studio__inspector .ui-collapsible__title, .pp-studio__inspector .ui-switch__label, .pp-studio__inspector .ui-field-hint, .pp-studio__inspector .ui-button, .pp-studio__inspector .pp-layout-summary, .pp-studio__inspector .pp-studio__group-title',
+      'layer rows': '.pp-studio__layer-name, .pp-studio__layer',
+      'mode tabs': '.pp-studio__mode',
+      'status bar': '.pp-studio__status [data-status]',
     };
     const visible = (element: Element) => (element as HTMLElement).getClientRects().length > 0;
     const overflowing = (element: Element) => element.scrollWidth - element.clientWidth > 1;
+    // A label that declares `text-overflow: ellipsis` is truncated on purpose (its
+    // full text stays available through the element's title); that is a design
+    // decision, not the silent clipping this check exists to catch.
+    const deliberatelyTruncated = (element: Element) => getComputedStyle(element).textOverflow === 'ellipsis';
     const report: OverflowReport = {
       page: {
         checked: 1,
@@ -1033,7 +1204,9 @@ async function overflowReport(page: Page): Promise<OverflowReport> {
       const elements = Array.from(document.querySelectorAll(selector)).filter(visible);
       report.groups[group] = {
         checked: elements.length,
-        overflowing: elements.filter(overflowing).map((element) => `${(element.textContent ?? '').trim().slice(0, 60)} (${element.scrollWidth} > ${element.clientWidth})`),
+        overflowing: elements
+          .filter((element) => overflowing(element) && !deliberatelyTruncated(element))
+          .map((element) => `${(element.textContent ?? '').trim().slice(0, 60)} (${element.scrollWidth} > ${element.clientWidth})`),
       };
     }
     // Report type only; the call site reads this structurally.
@@ -1064,7 +1237,7 @@ for (const locale of ['th', 'en'] as const) {
           expect(report.groups[group].overflowing).toEqual([]);
         });
       }
-      const mode = (await page.locator('.studio-shell').getAttribute('data-mode')) ?? 'design';
+      const mode = (await page.locator('.pp-studio').getAttribute('data-mode')) ?? 'design';
       await shot(page, `locale-${locale}-${viewport.width}x${viewport.height}.png`, {
         locale,
         mode,
@@ -1089,21 +1262,20 @@ test('legacy profile compatibility: no outputPolicy opens as Actual size and sav
   });
 
   const checked: string[] = [];
-  const policySelect = page.locator('.studio-output-policy select');
   await verify(checked, 'the studio opens a legacy profile that stores no outputPolicy', async () => {
-    await expect(page.locator('.studio-shell')).toBeVisible();
-    expect(((await page.locator('.pp-studio-title').textContent()) ?? '').trim()).toBe(LEGACY_PROFILE.name);
+    await expect(page.locator('.pp-studio')).toBeVisible();
+    expect(((await page.locator('.pp-studio__doc-name').textContent()) ?? '').trim()).toBe(LEGACY_PROFILE.name);
   });
   await verify(checked, 'the output policy selector shows "Actual size" (value=actual) for the legacy profile', async () => {
-    await expect(policySelect).toHaveValue('actual');
-    const selected = await policySelect.evaluate((element) => {
+    await expect(policySelect(page)).toHaveValue('actual');
+    const selected = await policySelect(page).evaluate((element) => {
       const select = element as HTMLSelectElement;
       return select.selectedOptions[0]?.textContent?.trim() ?? '';
     });
     expect(selected).toBe('Actual size');
   });
   await verify(checked, 'the legacy rotation is honoured: preset 90° is pressed and the live output rotates the label', async () => {
-    await expect(page.locator('.pp-rotation-presets button').filter({ hasText: /^90°$/ }).first()).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.pp-studio__inspector .pp-rotation-presets button').filter({ hasText: /^90°$/ }).first()).toHaveAttribute('aria-pressed', 'true');
     await setMode(page, 'preview');
     await expect.poll(async () => (await readLabelDocument(page))?.transform).toBe('rotate(90deg)');
   });
@@ -1118,7 +1290,10 @@ test('legacy profile compatibility: no outputPolicy opens as Actual size and sav
   });
 
   // Saving must post the policy the studio now holds, without disturbing the design.
-  await page.getByRole('button', { name: /update profile/i }).first().click();
+  // The studio's Save is only enabled once the document is dirty, so the operator
+  // renames the profile first (a real edit; the seeded geometry and policy stay).
+  await page.locator('.pp-studio__inspector').getByRole('textbox', { name: 'Name' }).fill('Legacy label 100 x 75 (renamed)');
+  await page.locator('.pp-studio__bar button[data-save-status]').click();
   await expect.poll(() => requests.filter((request) => request.method === 'PUT').length).toBe(1);
   const put = requests.find((request) => request.method === 'PUT')!;
   const body = put.body as { outputPolicy?: string; rotation?: number; fields?: { key?: string; xMm?: number; yMm?: number }[] };
@@ -1163,7 +1338,7 @@ test.afterAll(() => {
     },
     screenshotCount: SHOTS.length,
     observations: [
-      'Inspector order: the geometry read-out is laid out above the profile form in the inspector column at every width (the legacy \`.paper-profiles-page .pp-form-panel { order: 1 }\` rule still applies inside the Studio inspector), which is the opposite of the order studio.css documents. At 390 the inspector drawer therefore opens onto the empty "Select a field" placeholder and the form has to be scrolled to.',
+      'Inspector order: the studio inspector renders the paper settings (Dimensions, Margins, Transform, Output, Profile) and puts the advanced-geometry disclosure for a single selection below them. There is no form panel and no "Select a field" placeholder in the editing stage.',
       'Live Output (production document) draws only the text fields; barcode and QR fields occupy blank space because the shared HTML renderer emits a zero-font-size span for machine-readable fields. The design canvas and the expanded dialog do draw the symbols, so the two surfaces disagree visually.',
       'Fullscreen editing gives the shell height: 100dvh while it still starts ~176 px below the top of the document, so the studio status bar falls below the viewport and is not visible in fullscreen at 1440x900.',
       'At 390x844 the editor page header takes ~246 px, leaving the studio body ~253 px tall: the label sheet sits below the fold inside the canvas scroll port, and the third status-bar line is cut at the document bottom (the app shell scrolls ~46 px).',

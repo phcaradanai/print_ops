@@ -21,6 +21,8 @@ import type { PaperProfilePopups } from './hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from './hooks/useCanvasInteraction.js';
 import type { CanvasOptions } from './components/CanvasToolbar.js';
 import { PreviewPanel } from './components/PreviewPanel.js';
+import { measureFieldBoxes } from './components/PaperCanvas.js';
+import { getDesignPaperGeometry } from './model/geometry.js';
 import { PrintPreview } from './components/PrintPreview.js';
 import { PropertiesPanel } from './components/PropertiesPanel.js';
 import { DimensionsSection } from './components/DimensionsSection.js';
@@ -30,12 +32,14 @@ import { PaperProfileIcon } from './components/PaperProfileIcon.js';
 import { StudioInspector } from './studio/StudioInspector.js';
 import { StudioRail } from './studio/StudioRail.js';
 import { StudioToolbar } from './studio/StudioToolbar.js';
+import { PresetMenu } from './components/PresetMenu.js';
 import { useStudioZoomReadout } from './hooks/useCanvasViewport.js';
 import {
   INSPECTOR_MIN_PX, RAIL_MIN_PX, clampSplit, type StudioMode,
 } from './studio/studioTypes.js';
 import { resolveFormGeometry } from './model/labelGeometry.js';
 import { outputPolicyLabel } from './model/outputPolicy.js';
+import { formatFieldValue, hasFieldFormat } from '@printerops/shared';
 import { OUTPUT_POLICIES, isOutputPolicy } from './model/outputPolicy.js';
 import type { PaperOutputPolicy } from './model/types.js';
 import type { Translate } from './components/types.js';
@@ -61,11 +65,18 @@ export interface PaperStudioProps {
 }
 
 /** Sample values so the Live Output pane shows content instead of placeholders. */
-function sampleValues(fields: { key: string; defaultValue: string; label: string; id: string }[]) {
+function sampleValues(fields: {
+  key: string; defaultValue: string; label: string; id: string;
+  type?: string; dateFormat?: string; decimals?: number; thousands?: boolean; prefix?: string; suffix?: string;
+}[]) {
   const values: Record<string, string> = {};
   for (const field of fields) {
     const key = field.key.trim();
-    if (key) values[key] = field.defaultValue || field.label || key;
+    if (!key) continue;
+    const raw = field.defaultValue || field.label || key;
+    // The canvas formats date/number values with the field's own format; the live
+    // document must print the same string, not the stored raw value.
+    values[key] = hasFieldFormat(field as never) ? formatFieldValue(field as never, raw) : raw;
   }
   return values;
 }
@@ -152,9 +163,11 @@ export function PaperStudio({
         canRedo={editor.canRedo}
         onOpenCalibration={onOpenCalibration}
         onOpenAcceptance={onOpenAcceptance}
+        onOpenDrawer={popups.openDrawer}
         onExport={() => persistence.exportAll()}
         focusMode={focusMode}
         onToggleFocus={() => setFocusMode((value) => !value)}
+        actions={<PresetMenu editor={editor} popups={popups} t={t} />}
       />
 
       <div className="pp-studio__body">
@@ -231,11 +244,36 @@ export function PaperStudio({
                 onOutputPolicyChange={onOutputPolicyChange}
               />
             ) : (
-              <PropertiesPanel editor={editor} t={t} />
+              <PropertiesPanel
+                editor={editor}
+                t={t}
+                measureSelection={() => {
+                  // Align/distribute need the rendered boxes. The studio inspector
+                  // sits outside the canvas panel, so measure from the shared sheet
+                  // ref and the canvas's own px-per-mm.
+                  const sheet = sheetRef.current;
+                  if (!sheet) return [];
+                  const geometry = getDesignPaperGeometry(editor.form);
+                  const scale = sheet.getBoundingClientRect().width / Math.max(1, geometry.widthMm);
+                  return measureFieldBoxes(sheet, scale, geometry, editor.selectedFieldIds);
+                }}
+              />
             )}
           </StudioInspector>
         )}
       </div>
+
+      {persistence.feedback && (
+        <div
+          className={`pp-studio__feedback pp-studio__feedback--${persistence.feedback.tone}`}
+          role="alert"
+        >
+          <span>{persistence.feedback.text}</span>
+          <button type="button" onClick={persistence.dismissFeedback} aria-label={t('common.close')}>
+            <PaperProfileIcon name="close" />
+          </button>
+        </div>
+      )}
 
       <footer className="pp-studio__status" role="status">
         <span data-status="size">{`${Number(geometry.output.widthMm.toFixed(1))} × ${Number(geometry.output.heightMm.toFixed(1))} mm`}</span>

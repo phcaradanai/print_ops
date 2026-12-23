@@ -30,7 +30,9 @@
    and the studio's own Back control is the way out. */
 html[data-pp-studio='on'] .app-nav,
 html[data-pp-studio='on'] .app-topbar,
-html[data-pp-studio='on'] .app-breadcrumb {
+html[data-pp-studio='on'] .app-breadcrumb,
+html[data-pp-studio='on'] .app-header,
+html[data-pp-studio='on'] .app-header__inner {
   display: none !important;
 }
 
@@ -242,7 +244,8 @@ html[data-pp-studio='on'] .app-content {
   flex: 0 0 auto;
   align-items: center;
   gap: var(--spacing-2xs);
-  padding: 0 var(--spacing-xs) 0 var(--spacing-sm);
+  padding: 0 4px 0 var(--spacing-sm);
+  overflow: hidden;
   border-bottom: var(--pp-hairline);
   color: var(--neutral-text-muted);
   font-size: var(--font-size-label);
@@ -567,6 +570,13 @@ html[data-pp-studio='on'] .app-content {
   background: transparent;
 }
 
+.pp-studio .pp-canvas-toolbar,
+.pp-studio .pp-preview-header__size,
+.pp-studio .pp-preview-quick-info,
+.pp-studio .pp-preview-stage__meta {
+  display: none;
+}
+
 .pp-studio .pp-preview-header > div:first-child {
   display: none;
 }
@@ -830,9 +840,144 @@ html[data-pp-studio='on'] .app-content {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
+/* Studio controls keep desktop sizes at every width: the global 44 px touch rule
+   does not fit a 34 px panel head and pushed the collapse button under the
+   resize strip. */
+.pp-studio .ui-icon-button,
+.pp-studio .pp-studio__panel-head .ui-icon-button {
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  flex: 0 0 auto;
+}
+
+.pp-studio .ui-icon-button svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Numeric fields need room for "1000.0"; two columns is the floor, one when the
+   panel is at its minimum. */
+.pp-studio .pp-props__grid,
+.pp-studio .pp-props .ui-grid,
+.pp-studio .pp-preview-stage .pp-props__grid {
+  gap: var(--spacing-xs);
+}
+
+.pp-studio .pp-props input,
+.pp-studio .pp-props select {
+  min-height: 26px;
+  padding-inline: var(--spacing-xs);
+}
+
 /* The zoom pill lives in the canvas header now; keep it clickable above the sheet. */
 .pp-studio .pp-canvas-zoom {
   position: static;
   box-shadow: none;
   background: var(--neutral-surface);
+}
+
+.pp-studio-dialog__head {
+  min-height: 2.75rem;
+}
+
+/* The dialog head already names the destination; the section inside must not
+   repeat it. */
+.pp-studio-dialog__body .pp-form-section__title,
+.pp-studio-dialog__body .ui-fieldset__legend {
+  display: none;
+}
+
+/* Save / import outcome: the studio owns its own surface, so a rejected save must
+   be visible here and not only in the library table. */
+.pp-studio__feedback {
+  position: absolute;
+  bottom: calc(var(--pp-status-height) + var(--spacing-sm));
+  left: 50%;
+  z-index: 20;
+  display: flex;
+  max-width: min(40rem, 80vw);
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-lg);
+  color: var(--neutral-text);
+  font-size: var(--font-size-label);
+  transform: translateX(-50%);
+  overflow-wrap: anywhere;
+}
+
+.pp-studio__feedback--error {
+  border-color: var(--state-danger-text);
+  color: var(--state-danger-text);
+}
+
+.pp-studio__feedback button {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 0;
+  border-radius: var(--rounded-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+/* The output pane must not size itself to the sheet: at 1024 px in Split View the
+   378 px sheet is wider than its pane, which pushed the paper outside the pane
+   instead of letting the fit scaler shrink it. */
+.pp-studio .print-preview,
+.pp-studio .print-preview__stage {
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+.pp-studio .print-preview__paper {
+  max-width: 100%;
+  flex: 0 0 auto;
+}
+
+/* ── Product-Owner review corrections ─────────────────────────────────────── */
+
+/* An "off" switch is a state, not an error: the legacy danger styling made every
+   disabled flip look like a validation failure. */
+.pp-studio .ui-switch[aria-checked='false'] .ui-switch__track,
+.pp-studio .ui-switch [data-state='unchecked'] {
+  border-color: var(--neutral-border-strong, var(--neutral-border)) !important;
+  background: var(--neutral-subtle) !important;
+  color: var(--neutral-text-muted) !important;
+}
+
+/* Labels wrap instead of clipping ("Flip h…", "Lanc…"). */
+.pp-studio .pp-props label,
+.pp-studio .pp-form-panel label,
+.pp-studio .ui-field-label {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.pp-studio .pp-props select,
+.pp-studio .pp-form-panel select {
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+/* The zoom pill sits over the sheet's trim area; keep the sheet clear of it. */
+.pp-studio .print-preview[data-chrome='bare'] .print-preview__stage,
+.pp-studio .pp-preview-stage {
+  padding: 20px 20px 56px;
+}
+
+/* Focus mode keeps the previous zoom, so the freed space stayed empty. The canvas
+   refits when the pane grows; this is the transition, not a scale. */
+.pp-studio__canvas {
+  transition: width 120ms ease-out;
 }
