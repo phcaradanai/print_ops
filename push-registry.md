@@ -1,3 +1,59 @@
+# PrintOps App 0.1.96
+
+Published for `linux/amd64` from `8613d68` on 2026-12-24. This image carries the
+dynamic-array work for Paper Profile Studio and its operator onboarding:
+
+- **Dynamic array values on the canvas** — payload paths accept the wildcard
+  forms `prescriptions[].drug_name`, `prescriptions[*].drug_name` and
+  `prescriptions.*.drug_name`. Every matching scalar in an array of any length is
+  projected into the field as one printed line; nested projections flatten in
+  source order and an empty/missing array falls back to the field Default. Field
+  formats (number/date) apply per item. The same resolver is used by the Studio
+  canvas, Expanded Preview, template preview, sandbox and API renderer; HTML emits
+  line breaks, RAW_TEXT keeps newlines and native DPL collapses to one spaced line.
+- **Profile-page guidance** — the Studio inspector opens a bilingual
+  "รับค่าจาก Array แบบ dynamic" guide on an empty profile and auto-opens it for a
+  selected wildcard field. It shows the three steps (Fields → wildcard Key → W and
+  Max lines > 1), a payload-to-lines example, a shortcut to open Fields, and a live
+  status that distinguishes ready, missing multiline width/lines, and barcode/QR
+  misuse. Each Fields card also states the key pattern for every-item vs single-item
+  binding. Indexed paths and legacy pinned output bytes are unchanged.
+- Carries 0.1.95 unchanged otherwise: Canvas view rotation, per-field rotation,
+  paper-profile viewport controls and the existing API/web behaviour.
+
+| Image | Verified registry digest (`linux/amd64`) | OCI index digest |
+| --- | --- | --- |
+| `registry.pg.xenex.io/printops-app:0.1.96` | `sha256:137b0d6d290959d5a86c56459288fe26c6f3a23bbbff26e6f410420830526074` | `sha256:e4b374ea1f927808d0816a4729191491901b41b1516b2c3b043c0b1c7a7431e9` |
+
+Verified for this publish:
+
+- Built with `--platform linux/amd64 -f infra/docker/Dockerfile.app --build-arg
+  APP_VERSION=0.1.96 --build-arg SOURCE_REVISION=8613d68`; the in-image gate passed
+  (`verify-compiled-cups-adapter.mjs`: adapter contract and route build match), and
+  the image reports `amd64/linux`, `APP_VERSION=0.1.96`, revision `8613d68`.
+- `docker push` reported `0.1.96: digest: sha256:e4b374ea…` (856 B index).
+- `docker buildx imagetools inspect registry.pg.xenex.io/printops-app:0.1.96`
+  confirms the OCI index and `linux/amd64` manifest digests above.
+- The local tag was removed and the published image was pulled back from the
+  registry; `node scripts/smoke-app-image.mjs registry.pg.xenex.io/printops-app:0.1.96`
+  → **PASS** (health/version, SPA/assets/deep links, owner/login, SQLite persistence
+  across container recreation, runner binary, single API worker).
+- Tests for the carried changes: `apps/web` 144 files / **1514 tests** passed;
+  `packages/shared` 14 files / **142 tests** passed; targeted Playwright Paper
+  Profile UX + Studio responsive **57 passed**; API and web typechecks passed and
+  the production web build passed.
+- Not verified here: physical label output on a printer (none attached to the build
+  host). Web Control and the control-plane images are unchanged from 1.0.33.
+
+Upgrade:
+
+```bash
+export PRINTOPS_APP_VERSION=0.1.96
+docker stack deploy -c <stack file> <stack name>   # or: docker compose ... up -d
+```
+
+---
+
 # PrintOps App 0.1.61 (desktop bundle)
 Desktop installers built from `5aa2c5a` on 2026-11-25 with `npm run desktop:bundle`
 (Tauri v2, signed stable OTA envelope). The app version moved 0.1.59 → 0.1.61 across
