@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatPayloadValue,
+  hasPayloadPathWildcard,
   mapPayloadPath,
   parsePayloadPath,
   readPayloadPath,
@@ -84,6 +85,11 @@ describe('payload paths', () => {
     expect(readPayloadText(dynamic, 'prescriptions[].drug_name'))
       .toBe('Paracetamol\nAmoxicillin\nORS');
     expect(readPayloadText(dynamic, 'prescriptions[].missing')).toBeUndefined();
+    expect(hasPayloadPathWildcard('prescriptions[].drug_name')).toBe(true);
+    expect(hasPayloadPathWildcard('prescriptions[*].drug_name')).toBe(true);
+    expect(hasPayloadPathWildcard('prescriptions.*.drug_name')).toBe(true);
+    expect(hasPayloadPathWildcard('prescriptions[0].drug_name')).toBe(false);
+    expect(hasPayloadPathWildcard('patient.name')).toBe(false);
   });
 
   it('grows and shrinks with the array without changing the path', () => {

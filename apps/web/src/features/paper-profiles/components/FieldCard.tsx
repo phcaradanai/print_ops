@@ -74,6 +74,7 @@ function FieldCardImpl({ field, editor, form, selected, inSelection, t }: {
           mono
           className="pp-field-row__key"
           aria-label={t('page.paperProfiles.fieldKey')}
+          aria-describedby={`pp-field-key-hint-${field.id}`}
           placeholder={t('page.paperProfiles.fieldKey')}
           value={field.key}
           onChange={(event) => update({ key: event.target.value })}
@@ -96,6 +97,9 @@ function FieldCardImpl({ field, editor, form, selected, inSelection, t }: {
           <PaperProfileIcon name="close" />
         </IconButton>
       </div>
+      <p id={`pp-field-key-hint-${field.id}`} className="pp-field-row__key-hint">
+        {t(isMachineReadable ? 'page.paperProfiles.arrayKeyHintBarcode' : 'page.paperProfiles.arrayKeyHint')}
+      </p>
       {blockingErrors.length > 0 && (
         <div className="pp-field-row__warning" id={errorId}>
           {blockingErrors.map((issue) => (

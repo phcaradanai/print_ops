@@ -28,6 +28,8 @@ export interface StudioInspectorProps {
   contextLabel: string;
   /** Rendered sections for the current context. */
   children: ReactNode;
+  /** Persistent operator guide shown above the contextual sections. */
+  help?: ReactNode;
   /** Advanced diagnostics (geometry read-out), collapsed by default. */
   advanced?: ReactNode;
   /** Entry points to the dedicated workflows. */
@@ -36,7 +38,7 @@ export interface StudioInspectorProps {
 }
 
 export function StudioInspector({
-  width, onWidthChange, onClose, contextLabel, children, advanced,
+  width, onWidthChange, onClose, contextLabel, children, help, advanced,
   onOpenCalibration, onOpenAcceptance,
 }: StudioInspectorProps) {
   const { t } = useLocale();
@@ -74,6 +76,7 @@ export function StudioInspector({
         </IconButton>
       </div>
       <div className="pp-studio__inspector-body">
+        {help}
         {children}
         {advanced && (
           <details className="pp-studio__disclosure">

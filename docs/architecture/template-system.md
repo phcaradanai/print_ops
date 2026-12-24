@@ -42,6 +42,7 @@ wildcard segment จะฉาย (project) ค่าจากทุกสมา�
 - Field ใน Paper Profile ต้องมี `maxLines > 1` และ `displayWidthMm` หากต้องการให้ข้อความขึ้นหลายบรรทัดและตัดเมื่อเกินจำนวนบรรทัดที่กำหนด
 - ถ้า array ว่างหรือไม่มี field ที่ตรงเลย ระบบใช้ `defaultValue` ของ field นั้นตามปกติ
 - Field แบบ barcode/QR ควรใช้ค่าสเกลาร์ (index ระบุตำแหน่ง) ไม่ควรใช้ wildcard ที่ให้หลายค่า
+- หน้า Paper Profile มีคู่มือ "รับค่าจาก Array แบบ dynamic" ใน inspector (เปิดอัตโนมัติเมื่อยังไม่มีฟิลด์ หรือเมื่อเลือกฟิลด์ที่ใช้ wildcard) และมีคำใบ้รูปแบบ key ใต้ช่อง Key ในรายการ Fields พร้อมสถานะบอกว่าตั้ง W/จำนวนบรรทัดครบแล้วหรือยัง
 
 ## Permission
 

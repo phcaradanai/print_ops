@@ -14,6 +14,11 @@ export const PAYLOAD_PATH_WILDCARD = '*';
 
 const NUMERIC_SEGMENT = /^(?:0|[1-9]\d*)$/;
 
+/** True when a path projects every element of a dynamic array through `[]`, `[*]` or `.*.`. */
+export function hasPayloadPathWildcard(path: string): boolean {
+  return parsePayloadPath(path).includes(PAYLOAD_PATH_WILDCARD);
+}
+
 /** Split a payload path into object keys and numeric array indexes. */
 export function parsePayloadPath(path: string): PayloadPathSegment[] {
   let source = path.trim();

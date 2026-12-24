@@ -455,6 +455,160 @@ html[data-pp-studio='on'] .app-main {
   padding-top: var(--spacing-sm);
 }
 
+/* Operator guide for runtime-sized array fields. A self-contained inspector
+   card: tokens only, wrapping at the 288 px panel, and a live readiness status
+   when the selected field is bound to a wildcard array path. */
+.pp-studio__array-help {
+  min-width: 0;
+  flex: 0 0 auto;
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-paper);
+  overflow-wrap: anywhere;
+}
+
+.pp-studio__array-help > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm);
+  color: var(--neutral-deep);
+  cursor: pointer;
+  list-style: none;
+}
+
+.pp-studio__array-help > summary::-webkit-details-marker {
+  display: none;
+}
+
+.pp-studio__array-help > summary::before {
+  content: '▸';
+  flex: 0 0 auto;
+  color: var(--neutral-text-muted);
+}
+
+.pp-studio__array-help[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.pp-studio__array-help > summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: var(--rounded-md);
+}
+
+.pp-studio__array-help > summary svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: var(--primary);
+}
+
+.pp-studio__array-help-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  padding: 0 var(--spacing-sm) var(--spacing-sm);
+  border-top: var(--pp-hairline);
+  padding-top: var(--spacing-sm);
+  overflow-wrap: anywhere;
+}
+
+.pp-studio__array-help-body p {
+  margin: 0;
+}
+
+.pp-studio__array-help-steps {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  margin: 0;
+  padding-inline-start: var(--spacing-lg);
+  color: var(--neutral-text);
+  font-size: var(--font-label-size);
+  line-height: 1.45;
+}
+
+.pp-studio__array-help code {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: var(--spacing-2xs) 0;
+  padding: 0 var(--spacing-xs);
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-subtle);
+  color: var(--neutral-deep);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  overflow-wrap: anywhere;
+}
+
+.pp-studio__array-status {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-subtle);
+  color: var(--neutral-text);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.pp-studio__array-status.is-ready {
+  border-color: color-mix(in srgb, var(--state-success-text) 34%, var(--neutral-border));
+  background: var(--state-success-surface);
+  color: var(--state-success-text);
+}
+
+.pp-studio__array-status.is-warning {
+  border-color: color-mix(in srgb, var(--state-warning-text) 34%, var(--neutral-border));
+  background: var(--state-warning-surface);
+  color: var(--state-warning-text);
+}
+
+.pp-studio__array-help-example {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.pp-studio__array-help-example pre {
+  max-width: 100%;
+  margin: 0;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-surface);
+  color: var(--neutral-deep);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.pp-studio__array-help-example pre.pp-studio__array-help-result {
+  background: var(--state-info-surface);
+  color: var(--state-info-text);
+}
+
+.pp-studio__array-help-body > .pp-studio__link {
+  align-self: flex-start;
+  padding-inline-start: 0;
+}
+
+.pp-studio .pp-field-row__key-hint {
+  margin: calc(var(--spacing-xs) * -1) 0 0;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .pp-studio__inspector-links {
   display: flex;
   flex-direction: column;

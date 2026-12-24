@@ -31,6 +31,7 @@ import { MarginsSection } from './components/MarginsSection.js';
 import { GeometryInspector } from './components/GeometryInspector.js';
 import { PaperProfileIcon } from './components/PaperProfileIcon.js';
 import { StudioInspector } from './studio/StudioInspector.js';
+import { DynamicArrayHelp } from './studio/DynamicArrayHelp.js';
 import { StudioRail } from './studio/StudioRail.js';
 import { StudioToolbar } from './studio/StudioToolbar.js';
 import { PresetMenu } from './components/PresetMenu.js';
@@ -333,6 +334,14 @@ export function PaperStudio({
             contextLabel={contextLabel}
             onOpenCalibration={onOpenCalibration}
             onOpenAcceptance={onOpenAcceptance}
+            help={(
+              <DynamicArrayHelp
+                fields={editor.ux.dynamicFields}
+                selectedFieldId={editor.state.selectedFieldId}
+                onOpenFields={() => popups.openDrawer('fields')}
+                t={t}
+              />
+            )}
             advanced={selectionCount === 1
               ? <GeometryInspector form={editor.form} field={editor.selectedField} policy={outputPolicy} />
               : undefined}
