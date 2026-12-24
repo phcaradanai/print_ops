@@ -41,6 +41,8 @@ export interface StudioToolbarProps {
   onToggleFocus: () => void;
   /** Right-hand slot for anything the host wants beside Save. */
   actions?: ReactNode;
+  /** Display-only viewport controls, rendered with the view actions. */
+  viewControls?: ReactNode;
 }
 
 const MODES: readonly StudioMode[] = ['design', 'output', 'split'];
@@ -48,7 +50,7 @@ const MODES: readonly StudioMode[] = ['design', 'output', 'split'];
 export function StudioToolbar({
   title, meta, mode, onModeChange, saveStatus, onBack, onSave, canSave,
   onUndo, onRedo, canUndo, canRedo, onOpenCalibration, onOpenAcceptance, onOpenDrawer, onOpenFullPreview,
-  onExport, focusMode, onToggleFocus, actions,
+  onExport, focusMode, onToggleFocus, actions, viewControls,
 }: StudioToolbarProps) {
   const { t } = useLocale();
   // The overflow menu is a <details> disclosure for markup stability, but its
@@ -139,6 +141,7 @@ export function StudioToolbar({
           <PaperProfileIcon name="redo" />
         </IconButton>
         <span className="pp-studio__sep" aria-hidden="true" />
+        {viewControls}
         <IconButton
           variant="ghost" size="sm"
           label={focusMode ? t('studio.focus.exit') : t('studio.focus.enter')}

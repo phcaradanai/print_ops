@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { measureFieldBoxMm, resolveFieldOutputGeometry } from '../model/outputGeometry.js';
+import {
+  canvasViewSizeMm,
+  canvasViewTransformCss,
+  docBoundsToViewBounds,
+  screenDeltaToDocDelta,
+  screenSheetPointToDocMm,
+} from '../model/fieldGeometry.js';
 import { DEFAULT_FORM } from '../model/defaults.js';
 import type { DynamicField, PaperForm } from '../model/types.js';
 
@@ -275,5 +282,47 @@ describe('measureFieldBoxMm', () => {
       qrSizeMm: 18,
     };
     expect(measureFieldBoxMm(qr)).toEqual({ widthMm: 18, heightMm: 18, source: 'declared' });
+  });
+});
+
+describe('canvas view rotation helpers', () => {
+  it('returns transform CSS and swapped sizes across all quarter turns', () => {
+    expect(canvasViewTransformCss(0)).toBeUndefined();
+    expect(canvasViewTransformCss(90)).toBe('rotate(90deg) translateY(-100%)');
+    expect(canvasViewTransformCss(180)).toBe('rotate(180deg) translate(-100%, -100%)');
+    expect(canvasViewTransformCss(270)).toBe('rotate(270deg) translateX(-100%)');
+
+    expect(canvasViewSizeMm(75, 100, 0)).toEqual({ widthMm: 75, heightMm: 100 });
+    expect(canvasViewSizeMm(75, 100, 90)).toEqual({ widthMm: 100, heightMm: 75 });
+    expect(canvasViewSizeMm(75, 100, 180)).toEqual({ widthMm: 75, heightMm: 100 });
+    expect(canvasViewSizeMm(75, 100, 270)).toEqual({ widthMm: 100, heightMm: 75 });
+  });
+
+  it('inverts rotated screen coordinates back to document millimetres', () => {
+    const w = 75;
+    const h = 100;
+    const doc = { x: 10, y: 80 };
+    expect(screenSheetPointToDocMm(doc.x, doc.y, w, h, 0)).toEqual({ xMm: 10, yMm: 80 });
+    expect(screenSheetPointToDocMm(h - doc.y, doc.x, w, h, 90)).toEqual({ xMm: 10, yMm: 80 });
+    expect(screenSheetPointToDocMm(w - doc.x, h - doc.y, w, h, 180)).toEqual({ xMm: 10, yMm: 80 });
+    expect(screenSheetPointToDocMm(doc.y, w - doc.x, w, h, 270)).toEqual({ xMm: 10, yMm: 80 });
+  });
+
+  it('maps screen arrow/drag deltas to document deltas for all quarter turns', () => {
+    expect(screenDeltaToDocDelta(1, 0, 0)).toEqual({ dxMm: 1, dyMm: 0 });
+    expect(screenDeltaToDocDelta(1, 0, 90)).toEqual({ dxMm: 0, dyMm: -1 });
+    expect(screenDeltaToDocDelta(1, 0, 180)).toEqual({ dxMm: -1, dyMm: -0 });
+    expect(screenDeltaToDocDelta(1, 0, 270)).toEqual({ dxMm: -0, dyMm: 1 });
+  });
+
+  it('maps document bounds into the rotated viewport frame for fit commands', () => {
+    const bounds = { xMm: 10, yMm: 20, widthMm: 30, heightMm: 15 };
+    expect(docBoundsToViewBounds(bounds, 75, 100, 0)).toEqual(bounds);
+    expect(docBoundsToViewBounds(bounds, 75, 100, 90))
+      .toEqual({ xMm: 65, yMm: 10, widthMm: 15, heightMm: 30 });
+    expect(docBoundsToViewBounds(bounds, 75, 100, 180))
+      .toEqual({ xMm: 35, yMm: 65, widthMm: 30, heightMm: 15 });
+    expect(docBoundsToViewBounds(bounds, 75, 100, 270))
+      .toEqual({ xMm: 20, yMm: 35, widthMm: 15, heightMm: 30 });
   });
 });

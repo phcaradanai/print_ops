@@ -6,10 +6,13 @@ import { exceedsDragThreshold, isResizeGrip, legacyResizeGrip, resizeGripIntent,
 import { clampGroupDelta, getDesignPaperGeometry, getVisualPaperGeometry, mapPrintablePointToVisual, mapVisualPointToPrintable, nudgePrintablePoint } from '../model/geometry.js';
 import {
   canResizeFieldWidth,
+  docMmToScreenSheetPoint,
   fieldLocalDelta,
   localToVisualDelta,
   resizeGripPatch,
   resizeShiftKeys,
+  screenDeltaToDocDelta,
+  screenSheetPointToDocMm,
   visualToPrintableDelta,
 } from '../model/fieldGeometry.js';
 import { isUsableFieldAnchor, paperRectMm, rebaseAnchorAfterMove, type PlacementRectMm } from '../model/fieldPlacement.js';
@@ -55,6 +58,9 @@ interface ResizeSnapPlan extends SnapTargets {
   sheetTop: number;
   marginLeftMm: number;
   marginTopMm: number;
+  viewRotation: number;
+  docWidthMm: number;
+  docHeightMm: number;
 }
 
 /** One resize drag as it was when the pointer went down. */
@@ -75,6 +81,8 @@ interface ResizeStart {
   geometry: PaperGeometry;
   /** The stored keys this drag has written, so Escape can put exactly those back. */
   touched: Set<string>;
+  /** Display-only viewport turn when the gesture began. */
+  viewRotation: number;
 }
 
 /**
@@ -181,10 +189,22 @@ export function pointerSheetPointMm(
   pointer: CanvasPointerSample,
   sheet: CanvasSheetScreenBox,
   scale: number,
+  viewRotation = 0,
+  docWidthMm?: number,
+  docHeightMm?: number,
 ): CanvasPointMm {
-  return {
+  const screenPoint = {
     xMm: canvasPxToMm(pointer.clientX - sheet.left, scale),
     yMm: canvasPxToMm(pointer.clientY - sheet.top, scale),
+  };
+  const rotation = normaliseFieldRotation(viewRotation);
+  if (rotation !== 0 && docWidthMm !== undefined && docHeightMm !== undefined) {
+    const doc = screenSheetPointToDocMm(screenPoint.xMm, screenPoint.yMm, docWidthMm, docHeightMm, rotation);
+    return { xMm: doc.xMm, yMm: doc.yMm };
+  }
+  return {
+    xMm: screenPoint.xMm,
+    yMm: screenPoint.yMm,
   };
 }
 
@@ -198,10 +218,17 @@ export function sheetPointToClient(
   scale: number,
   xMm: number,
   yMm: number,
+  viewRotation = 0,
+  docWidthMm?: number,
+  docHeightMm?: number,
 ): CanvasPointerSample {
+  const rotation = normaliseFieldRotation(viewRotation);
+  const viewPoint = rotation !== 0 && docWidthMm !== undefined && docHeightMm !== undefined
+    ? docMmToScreenSheetPoint(xMm, yMm, docWidthMm, docHeightMm, rotation)
+    : { sxMm: xMm, syMm: yMm };
   return {
-    clientX: sheet.left + canvasMmToPx(xMm, scale),
-    clientY: sheet.top + canvasMmToPx(yMm, scale),
+    clientX: sheet.left + canvasMmToPx(viewPoint.sxMm, scale),
+    clientY: sheet.top + canvasMmToPx(viewPoint.syMm, scale),
   };
 }
 
@@ -214,8 +241,11 @@ export function pointerGrabOffsetMm(
   sheet: CanvasSheetScreenBox,
   scale: number,
   grabbedMm: CanvasPointMm,
+  viewRotation = 0,
+  docWidthMm?: number,
+  docHeightMm?: number,
 ): CanvasPointMm {
-  const point = pointerSheetPointMm(pointer, sheet, scale);
+  const point = pointerSheetPointMm(pointer, sheet, scale, viewRotation, docWidthMm, docHeightMm);
   return { xMm: point.xMm - grabbedMm.xMm, yMm: point.yMm - grabbedMm.yMm };
 }
 
@@ -225,8 +255,11 @@ export function pointerGrabbedPointMm(
   sheet: CanvasSheetScreenBox,
   scale: number,
   grabMm: CanvasPointMm,
+  viewRotation = 0,
+  docWidthMm?: number,
+  docHeightMm?: number,
 ): CanvasPointMm {
-  const point = pointerSheetPointMm(pointer, sheet, scale);
+  const point = pointerSheetPointMm(pointer, sheet, scale, viewRotation, docWidthMm, docHeightMm);
   return { xMm: point.xMm - grabMm.xMm, yMm: point.yMm - grabMm.yMm };
 }
 
@@ -307,6 +340,7 @@ function snapTargetsFor(
   scale: number,
   excludeIds: ReadonlySet<string>,
   snap: SnapGestureOptions | undefined,
+  viewRotation = 0,
 ): SnapTargets {
   const geometry = getDesignPaperGeometry(form);
   const ids = sheet
@@ -314,7 +348,7 @@ function snapTargetsFor(
       .map((element) => element.dataset['fieldId'])
       .filter((id): id is string => Boolean(id))
     : [];
-  const boxes = measureFieldBoxesOnSheet(sheet, scale, form, ids);
+  const boxes = measureFieldBoxesOnSheet(sheet, scale, form, ids, viewRotation);
   return {
     options: snap?.options,
     paper: paperRectMm(form),
@@ -422,12 +456,14 @@ interface MoveGestureStart {
   snap?: SnapGestureOptions | undefined;
   captureTarget: Element | null;
   pointerId: number | undefined;
+  viewRotation?: number | undefined;
 }
 
 export function useCanvasInteraction(editor: PaperProfileEditor) {
   const [draggingFieldId, setDraggingFieldId] = useState<string | null>(null);
   const activeSheetRef = useRef<HTMLDivElement | null>(null);
   const activeScaleRef = useRef(1);
+  const activeViewRotationRef = useRef(0);
   const dragGeometryRef = useRef<{ design: PaperGeometry; visual: PaperGeometry } | null>(null);
   const dragOffsetRef = useRef({ xMm: 0, yMm: 0 });
   const dragSnapRef = useRef<DragSnapPlan | null>(null);
@@ -476,6 +512,7 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
     gestureRef.current = null;
     setDraggingFieldId(null);
     activeSheetRef.current = null;
+    activeViewRotationRef.current = 0;
     dragGeometryRef.current = null;
     dragSnapRef.current = null;
     anchorRebaseRef.current.clear();
@@ -508,7 +545,15 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
       // pointer is converted through the *visual* margins, never the cell's 0.
       // The conversion is shared with every other pointer device (see
       // `pointerGrabbedPointMm`): touch, pen and mouse cannot drift apart.
-      const grabbed = pointerGrabbedPointMm(event, rect, scale, dragOffsetRef.current);
+      const grabbed = pointerGrabbedPointMm(
+        event,
+        rect,
+        scale,
+        dragOffsetRef.current,
+        activeViewRotationRef.current,
+        visual.widthMm,
+        visual.heightMm,
+      );
       const pointerX = grabbed.xMm - visual.marginLeftMm;
       const pointerY = grabbed.yMm - visual.marginTopMm;
       let visualX = clampMm(pointerX, 0, design.printableWidthMm);
@@ -667,9 +712,11 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
    * so that drag becomes a move instead of doing nothing at all.
    */
   const beginMoveGesture = useCallback(({
-    id, clientX, clientY, sheet, scale, snap, captureTarget, pointerId,
+    id, clientX, clientY, sheet, scale, snap, captureTarget, pointerId, viewRotation: viewRotationInput,
   }: MoveGestureStart) => {
     const { form, ux, selectedFieldIds } = stateRef.current;
+    const viewRotation = normaliseFieldRotation(viewRotationInput);
+    activeViewRotationRef.current = viewRotation;
     const groupIds = selectedFieldIds.length > 1 && selectedFieldIds.includes(id) ? selectedFieldIds : [id];
     const group = ux.dynamicFields.filter((candidate) => groupIds.includes(candidate.id));
     if (group.some((candidate) => candidate.locked)) {
@@ -694,12 +741,15 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
         rect,
         scale,
         { xMm: visual.marginLeftMm + point.xMm, yMm: visual.marginTopMm + point.yMm },
+        viewRotation,
+        visual.widthMm,
+        visual.heightMm,
       );
       const groupSet = new Set(groupIds);
-      const targets = snapTargetsFor(form, sheet, scale, groupSet, snap);
+      const targets = snapTargetsFor(form, sheet, scale, groupSet, snap, viewRotation);
       // The measured boxes are design-canvas millimetres: the visual sheet's
       // margins turn the rendered rectangle into that space, cell frame included.
-      const groupBoxes = measureFieldBoxesOnSheet(sheet, scale, form, groupIds);
+      const groupBoxes = measureFieldBoxesOnSheet(sheet, scale, form, groupIds, viewRotation);
       dragSnapRef.current = {
         ...targets,
         // A group drags by its union box and snaps as one piece; a single field
@@ -751,6 +801,7 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
     sheet: HTMLDivElement | null,
     scale: number,
     snap?: SnapGestureOptions,
+    viewRotation = 0,
   ) => {
     perfBeginCycle();
     // `preventScroll`: focusing the pressed field must never scroll the canvas
@@ -771,6 +822,7 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
       snap,
       captureTarget: event.currentTarget,
       pointerId: event.pointerId,
+      viewRotation,
     });
   }, [beginMoveGesture]);
 
@@ -864,6 +916,7 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
       snap: start.snap,
       captureTarget,
       pointerId: start.pointerId,
+      viewRotation: start.viewRotation,
     });
   }, [beginMoveGesture, publishGuides]);
 
@@ -900,14 +953,27 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
       const plan = resizeSnapRef.current;
       // The same one conversion the drag uses: this delta is screen px ÷ the
       // canvas's effective scale, never a second scale picked up elsewhere.
-      let dxMm = canvasPxToMm(dxPx, start.scale);
-      let dyMm = canvasPxToMm(dyPx, start.scale);
+      const screenDelta = screenDeltaToDocDelta(
+        canvasPxToMm(dxPx, start.scale),
+        canvasPxToMm(dyPx, start.scale),
+        start.viewRotation,
+      );
+      let dxMm = screenDelta.dxMm;
+      let dyMm = screenDelta.dyMm;
       if (plan) {
         // The grip is snapped as a point: whatever the pointer is about to make
         // the field's corner land on, the resize stops on that line.
+        const pointerDoc = pointerSheetPointMm(
+          event,
+          { left: plan.sheetLeft, top: plan.sheetTop },
+          start.scale,
+          start.viewRotation,
+          plan.docWidthMm,
+          plan.docHeightMm,
+        );
         const pointerMm = {
-          xMm: canvasPxToMm(event.clientX - plan.sheetLeft, start.scale) - plan.marginLeftMm,
-          yMm: canvasPxToMm(event.clientY - plan.sheetTop, start.scale) - plan.marginTopMm,
+          xMm: pointerDoc.xMm - plan.marginLeftMm,
+          yMm: pointerDoc.yMm - plan.marginTopMm,
         };
         const snapped = snapPoint(pointerMm, plan);
         publishGuides(snapped.guides);
@@ -977,9 +1043,11 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
     scale: number,
     sheet?: HTMLDivElement | null,
     snap?: SnapGestureOptions,
+    viewRotation = 0,
   ) => {
     event.stopPropagation();
     event.preventDefault();
+    const normalizedViewRotation = normaliseFieldRotation(viewRotation);
     const field = stateRef.current.ux.dynamicFields.find((candidate) => candidate.id === id);
     if (!field || field.locked) return;
     const grip = gripFromElement(event.currentTarget as Element | null) ?? legacyResizeGrip(field.align);
@@ -995,26 +1063,42 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
       clientX: event.clientX,
       clientY: event.clientY,
       scale,
-      heightMm: box.height > 0 ? box.height / scale : 0,
+      // A display-rotated view swaps the wrapper's screen width/height; undo
+      // that swap before reading the field's physical (document) height.
+      heightMm: (normalizedViewRotation % 180 !== 0 ? box.width : box.height) > 0
+        ? (normalizedViewRotation % 180 !== 0 ? box.width : box.height) / scale
+        : 0,
       sheet: sheet ?? null,
       snap,
       captureTarget: event.currentTarget,
       pointerId: event.pointerId,
       geometry: getDesignPaperGeometry(stateRef.current.form),
       touched: new Set<string>(),
+      viewRotation: normalizedViewRotation,
     };
     const form = stateRef.current.form;
     const visual = getVisualPaperGeometry(form);
     if (sheet) {
       const rect = sheet.getBoundingClientRect();
+      const pointerDoc = pointerSheetPointMm(
+        { clientX: event.clientX, clientY: event.clientY },
+        rect,
+        scale,
+        normalizedViewRotation,
+        visual.widthMm,
+        visual.heightMm,
+      );
       resizeSnapRef.current = {
-        ...snapTargetsFor(form, sheet, scale, new Set([id]), snap),
-        startXMm: (event.clientX - rect.left) / scale - visual.marginLeftMm,
-        startYMm: (event.clientY - rect.top) / scale - visual.marginTopMm,
+        ...snapTargetsFor(form, sheet, scale, new Set([id]), snap, normalizedViewRotation),
+        startXMm: pointerDoc.xMm - visual.marginLeftMm,
+        startYMm: pointerDoc.yMm - visual.marginTopMm,
         sheetLeft: rect.left,
         sheetTop: rect.top,
         marginLeftMm: visual.marginLeftMm,
         marginTopMm: visual.marginTopMm,
+        viewRotation: normalizedViewRotation,
+        docWidthMm: visual.widthMm,
+        docHeightMm: visual.heightMm,
       };
     } else {
       resizeSnapRef.current = null;
@@ -1174,6 +1258,7 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
     sheet: HTMLDivElement | null,
     scale: number,
     snap?: SnapGestureOptions,
+    viewRotation = 0,
   ) => {
     event.stopPropagation();
     event.preventDefault();
@@ -1192,6 +1277,9 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
       scale,
       geometry.marginLeftMm + point.xMm,
       geometry.marginTopMm + point.yMm,
+      viewRotation,
+      geometry.widthMm,
+      geometry.heightMm,
     );
     const rotation = normaliseFieldRotation(field.rotation);
     rotateStartRef.current = {

@@ -4,7 +4,7 @@ import './canvas.css';
 import { qrQuietZoneMm, renderBarcodeSvg } from '../../../lib/barcode.js';
 import { DEFAULT_STATIC_BOX_MM, fieldTransformCss, fieldTransformOrigin, fitFontSizePt, formatFieldValue, IMAGE_DATA_URI_PATTERN, isStaticFieldType, MAX_IMAGE_DATA_URI_CHARS, normaliseFieldRotation, PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, staticBoxMm, type PaperLayoutDiagnostic, type QuarterTurn } from '@printerops/shared';
 import { useLocale } from '../../../i18n/index.js';
-import { alignAnchorOffsetPercent } from '../model/fieldGeometry.js';
+import { alignAnchorOffsetPercent, canvasViewSizeMm, canvasViewTransformCss, screenDeltaToDocDelta } from '../model/fieldGeometry.js';
 import { PRINTED_FIELD_LAYER_CLASS, measureFieldBoxes } from '../model/canvasFieldDom.js';
 import { gripStyle, legacyResizeGrip, pressIsFieldInterior, RESIZE_GRIPS, resizeGripCursor, resizeGripStyle, ROTATE_GRIP_CORNER } from '../model/gesture.js';
 import type { SnapGuideMm } from '../model/snapping.js';
@@ -64,18 +64,72 @@ export function canvasRulerTickPlan(effectiveScale: number): { majorMm: number; 
   return { majorMm, minorMm: rulerMinorStepMm(majorMm, safeScale) };
 }
 
+/**
+ * Display-only viewport turn for the live sheet.
+ *
+ * The inner sheet keeps its native width/height, document millimetres and
+ * printed output; only its CSS presentation is turned inside a frame sized to
+ * the swapped viewport footprint. At 0° no wrapper is rendered at all.
+ */
+export function CanvasViewRotator({
+  widthMm,
+  heightMm,
+  scale,
+  viewRotation = 0,
+  children,
+}: {
+  widthMm: number;
+  heightMm: number;
+  scale: number;
+  viewRotation?: QuarterTurn;
+  children: ReactNode;
+}) {
+  const rotation = normaliseFieldRotation(viewRotation);
+  if (rotation === 0) return <>{children}</>;
+  const view = canvasViewSizeMm(widthMm, heightMm, rotation);
+  return (
+    <div
+      className="pp-canvas-view-frame"
+      data-canvas-view-rotation={rotation}
+      style={{
+        position: 'relative',
+        width: view.widthMm * scale,
+        height: view.heightMm * scale,
+        flexShrink: 0,
+      }}
+    >
+      <div
+        className="pp-canvas-view-rotator"
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width: widthMm * scale,
+          height: heightMm * scale,
+          transformOrigin: 'left top',
+          transform: canvasViewTransformCss(rotation),
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function RulerSheet({
   form,
   scale,
   showRulers,
   unit,
   zoom = 1,
+  viewRotation = 0,
   children,
 }: {
   form: PaperForm;
   scale: number;
   showRulers: boolean;
   unit: 'mm' | 'cm' | 'px';
+  viewRotation?: QuarterTurn;
   /**
    * Viewport multiplier the containing CSS transform applies to everything
    * inside the canvas. Ruler chrome divides by it, so the strip stays the
@@ -89,7 +143,8 @@ export function RulerSheet({
   // The design view is always upright; rotation/flip apply only at print time.
   // The ruler frames the SHEET (the media), so a tiling's cells line up with it.
   const { widthMm, heightMm } = getVisualPaperGeometry(form);
-  const frame = { width: widthMm, height: heightMm };
+  const view = canvasViewSizeMm(widthMm, heightMm, viewRotation);
+  const frame = { width: view.widthMm, height: view.heightMm };
   const pvW = frame.width * scale;
   const pvH = frame.height * scale;
   const safeZoom = zoom > 0 ? zoom : 1;
@@ -539,6 +594,8 @@ export interface CanvasFieldProps {
   rotateHandleLabel?: string;
   /** Tooltip of the lock badge, translated by the canvas. */
   lockLabel?: string;
+  /** Display-only canvas viewport turn, used to map arrow-key nudges to the document. */
+  viewRotation?: QuarterTurn;
 }
 
 /**
@@ -589,6 +646,7 @@ export const CanvasField = memo(function CanvasField({
   onRotateStart,
   rotateHandleLabel,
   lockLabel,
+  viewRotation = 0,
 }: CanvasFieldProps) {
   perfBump('CanvasField');
   if (canvasFieldRenderCounts) {
@@ -666,7 +724,8 @@ export const CanvasField = memo(function CanvasField({
                 : null;
         if (!delta) return;
         event.preventDefault();
-        onNudge(field.id, delta[0], delta[1]);
+        const documentDelta = screenDeltaToDocDelta(delta[0], delta[1], viewRotation);
+        onNudge(field.id, documentDelta.dxMm, documentDelta.dyMm);
       } : undefined}
       className="pp-canvas-field"
       style={{
@@ -812,6 +871,7 @@ export function PaperCanvas({
   artworkFitMode,
   showDimensions = false,
   layoutDiagnostic = null,
+  viewRotation = 0,
 }: {
   form: PaperForm;
   ux: UxOptions;
@@ -846,6 +906,8 @@ export function PaperCanvas({
    * and not only a number in the inspector.
    */
   layoutDiagnostic?: PaperLayoutDiagnostic | null;
+  /** Display-only canvas viewport turn; does not change the stored field or print output. */
+  viewRotation?: QuarterTurn;
 }) {
   const __ppRenderStart = perfBegin('PaperCanvas');
   const { t } = useLocale();
@@ -1138,6 +1200,7 @@ export function PaperCanvas({
             onRotateStart={onFieldRotatePointerDown ? handleFieldRotateStart : undefined}
             rotateHandleLabel={t('page.paperProfiles.rotateFieldHint')}
             lockLabel={t('page.paperProfiles.fieldLockedHint')}
+            viewRotation={normaliseFieldRotation(viewRotation)}
           />
         ))}
 
@@ -1283,10 +1346,19 @@ export { measureFieldBoxes } from '../model/canvasFieldDom.js';
 export function measureSelectionBoundsMm(
   sheet: HTMLElement | null,
   scale: number,
-  geometry: { marginLeftMm: number; marginTopMm: number },
+  geometry: { marginLeftMm: number; marginTopMm: number; widthMm?: number; heightMm?: number },
   ids: string[],
+  viewRotation = 0,
 ): CanvasViewportBounds | null {
-  const boxes = measureFieldBoxes(sheet, scale, geometry, ids);
+  const boxes = measureFieldBoxes(
+    sheet,
+    scale,
+    geometry,
+    ids,
+    viewRotation,
+    geometry.widthMm,
+    geometry.heightMm,
+  );
   if (boxes.length === 0) return null;
   const left = Math.min(...boxes.map((box) => box.left)) + geometry.marginLeftMm;
   const top = Math.min(...boxes.map((box) => box.top)) + geometry.marginTopMm;

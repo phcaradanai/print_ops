@@ -35,6 +35,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from 'react';
+import { normaliseFieldRotation, type QuarterTurn } from '@printerops/shared';
 import { cancelCanvasPointerGesture } from './useCanvasInteraction.js';
 
 /** Zoom multiplier limits, on top of the editor's own fit scale. */
@@ -118,6 +119,12 @@ export interface CanvasViewportOptions {
   enabled?: boolean;
   /** Publish the zoom percentage to the studio status bar. */
   reportReadout?: boolean;
+  /**
+   * Display-only viewport rotation. Callers pass the already-swapped effective
+   * view size in `widthMm` / `heightMm`; this value makes a turn re-centre the
+   * sheet just like a paper-size change, without touching document geometry.
+   */
+  viewRotation?: QuarterTurn | number;
 }
 
 export interface CanvasViewport {
@@ -365,6 +372,7 @@ const ZERO_RECT: CanvasViewportRect = { left: 0, top: 0, width: 0, height: 0 };
 
 export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewport {
   const { viewportRef, enabled = true, reportReadout = true } = options;
+  const viewRotation = normaliseFieldRotation(options.viewRotation);
   const [zoom, setZoomState] = useState(1);
   const [pan, setPanState] = useState<CanvasViewportPoint>({ x: 0, y: 0 });
   const [spaceDown, setSpaceDown] = useState(false);
@@ -380,6 +388,7 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
   const gestureRef = useRef<{ startPan: CanvasViewportPoint; startX: number; startY: number } | null>(null);
   const centeredRef = useRef(false);
   const signatureRef = useRef('');
+  const lastViewRotationRef = useRef<QuarterTurn>(viewRotation);
   /**
    * True while the view is still the automatic whole-page fit.
    *
@@ -799,14 +808,16 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
   // The automatic-fit flag is the question that was actually meant.
   useLayoutEffect(() => {
     if (!enabled) return;
-    const signature = `${options.baseScale}:${options.widthMm}:${options.heightMm}:${options.sheetOffsetPx ?? 0}`;
-    if (signatureRef.current === signature && centeredRef.current) return;
-    if (!autoFitRef.current) {
+    const viewRotationChanged = viewRotation !== lastViewRotationRef.current;
+    const signature = `${options.baseScale}:${options.widthMm}:${options.heightMm}:${options.sheetOffsetPx ?? 0}:${viewRotation}`;
+    if (!viewRotationChanged && signatureRef.current === signature && centeredRef.current) return;
+    if (!viewRotationChanged && !autoFitRef.current) {
       signatureRef.current = signature;
       return;
     }
     if (centerInViewport()) {
       signatureRef.current = signature;
+      lastViewRotationRef.current = viewRotation;
       centeredRef.current = true;
     }
   });

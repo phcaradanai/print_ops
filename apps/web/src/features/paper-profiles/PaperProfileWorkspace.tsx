@@ -39,6 +39,7 @@ const DEFAULT_CANVAS_OPTIONS: CanvasOptions = {
   alignmentGuides: false,
   dimensions: true,
   gridSpacingMm: 10,
+  viewRotation: 0,
   // Alignment and snapping are on by default, except the grid: a 10 mm grid line
   // is a design aid, not a constraint a label should start with.
   ...DEFAULT_SNAP_OPTIONS,
@@ -144,10 +145,11 @@ export default function PaperProfileWorkspace() {
   const onImported = useCallback(async (profile: Parameters<typeof editor.startEditing>[0], duplicate: boolean) => {
     persistence.refresh();
     editor.startEditing(profile);
+    setCanvasOptions({ viewRotation: 0 });
     setStage('editor');
     popups.closeDrawer();
     showNotice(duplicate ? t('page.paperProfiles.importDuplicate') : t('page.paperProfiles.importSuccess'));
-  }, [editor.startEditing, persistence.refresh, popups.closeDrawer, showNotice, t]);
+  }, [editor.startEditing, persistence.refresh, popups.closeDrawer, setCanvasOptions, showNotice, t]);
   const importDesign = useImportDesign(
     editor.state.editingProfileId,
     {
@@ -192,12 +194,14 @@ export default function PaperProfileWorkspace() {
 
   const openCreate = useCallback(() => {
     editor.resetEditor();
+    setCanvasOptions({ viewRotation: 0 });
     setStage('editor');
-  }, [editor.resetEditor]);
+  }, [editor.resetEditor, setCanvasOptions]);
   const openProfile = useCallback((profile: PaperProfile) => {
     editor.startEditing(profile);
+    setCanvasOptions({ viewRotation: 0 });
     setStage('editor');
-  }, [editor.startEditing]);
+  }, [editor.startEditing, setCanvasOptions]);
   const returnToLibrary = useCallback(() => {
     if (hasUnsavedChanges) {
       setDiscardPromptOpen(true);

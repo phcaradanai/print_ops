@@ -1,4 +1,4 @@
-import { fieldTransformCss, fieldTransformOrigin, normaliseFieldRotation, PRINT_LINE_HEIGHT, staticBoxMm } from '@printerops/shared';
+import { fieldTransformCss, fieldTransformOrigin, normaliseFieldRotation, PRINT_LINE_HEIGHT, staticBoxMm, type QuarterTurn } from '@printerops/shared';
 import type { PaperGeometry } from '@printerops/shared';
 import { DEFAULT_BARCODE_HEIGHT_MM, DEFAULT_BARCODE_WIDTH_MM, DEFAULT_QR_SIZE_MM } from './defaults.js';
 import { clampFontSize, mapPrintablePointToVisual, mapVisualPointToPrintable } from './geometry.js';
@@ -101,6 +101,91 @@ export function fieldLocalDelta(
     case 270: return { dxMm: -dyMm, dyMm: dxMm };
     default: return { dxMm, dyMm };
   }
+}
+
+// ── Display-only canvas view rotation ───────────────────────────────
+//
+// The operator can turn the viewport a quarter at a time to make a tall or
+// sideways label easier to lay out. This is a pure screen-space view choice:
+// the document millimetres, field rotation and print output never change.
+
+/** CSS transform that rotates a widthMm × heightMm sheet clockwise into its view frame. */
+export function canvasViewTransformCss(viewRotation?: number): string | undefined {
+  const rotation: QuarterTurn = normaliseFieldRotation(viewRotation);
+  if (rotation === 90) return 'rotate(90deg) translateY(-100%)';
+  if (rotation === 180) return 'rotate(180deg) translate(-100%, -100%)';
+  if (rotation === 270) return 'rotate(270deg) translateX(-100%)';
+  return undefined;
+}
+
+/** Bounding size (millimetres) of the sheet after the display-only view turn. */
+export function canvasViewSizeMm(
+  widthMm: number,
+  heightMm: number,
+  viewRotation?: number,
+): { widthMm: number; heightMm: number } {
+  return normaliseFieldRotation(viewRotation) % 180 !== 0
+    ? { widthMm: heightMm, heightMm: widthMm }
+    : { widthMm, heightMm };
+}
+
+/** Forward map: a document-relative sheet point -> its position in the rotated view frame. */
+export function docMmToScreenSheetPoint(
+  xMm: number,
+  yMm: number,
+  docWidthMm: number,
+  docHeightMm: number,
+  viewRotation?: number,
+): { sxMm: number; syMm: number } {
+  const rotation = normaliseFieldRotation(viewRotation);
+  if (rotation === 90) return { sxMm: docHeightMm - yMm, syMm: xMm };
+  if (rotation === 180) return { sxMm: docWidthMm - xMm, syMm: docHeightMm - yMm };
+  if (rotation === 270) return { sxMm: yMm, syMm: docWidthMm - xMm };
+  return { sxMm: xMm, syMm: yMm };
+}
+
+/** Inverse map: a point in the rotated view frame -> document millimetres. */
+export function screenSheetPointToDocMm(
+  sxMm: number,
+  syMm: number,
+  docWidthMm: number,
+  docHeightMm: number,
+  viewRotation?: number,
+): { xMm: number; yMm: number } {
+  const rotation = normaliseFieldRotation(viewRotation);
+  if (rotation === 90) return { xMm: syMm, yMm: docHeightMm - sxMm };
+  if (rotation === 180) return { xMm: docWidthMm - sxMm, yMm: docHeightMm - syMm };
+  if (rotation === 270) return { xMm: docWidthMm - syMm, yMm: sxMm };
+  return { xMm: sxMm, yMm: syMm };
+}
+
+/** Convert an on-screen pointer delta to a delta in the unrotated document. */
+export function screenDeltaToDocDelta(
+  dxMm: number,
+  dyMm: number,
+  viewRotation?: number,
+): { dxMm: number; dyMm: number } {
+  return fieldLocalDelta(viewRotation, dxMm, dyMm);
+}
+
+/** Map a document-space bounds rectangle into the rotated viewport's coordinates for fit commands. */
+export function docBoundsToViewBounds(
+  bounds: { xMm: number; yMm: number; widthMm: number; heightMm: number },
+  docWidthMm: number,
+  docHeightMm: number,
+  viewRotation?: number,
+): { xMm: number; yMm: number; widthMm: number; heightMm: number } {
+  const rotation = normaliseFieldRotation(viewRotation);
+  if (rotation === 90) {
+    return { xMm: docHeightMm - bounds.yMm - bounds.heightMm, yMm: bounds.xMm, widthMm: bounds.heightMm, heightMm: bounds.widthMm };
+  }
+  if (rotation === 180) {
+    return { xMm: docWidthMm - bounds.xMm - bounds.widthMm, yMm: docHeightMm - bounds.yMm - bounds.heightMm, widthMm: bounds.widthMm, heightMm: bounds.heightMm };
+  }
+  if (rotation === 270) {
+    return { xMm: bounds.yMm, yMm: docWidthMm - bounds.xMm - bounds.widthMm, widthMm: bounds.heightMm, heightMm: bounds.widthMm };
+  }
+  return bounds;
 }
 
 /**

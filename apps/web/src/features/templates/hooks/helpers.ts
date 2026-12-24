@@ -58,11 +58,19 @@ export function buildSample(
   if (mode === 'profile') {
     if (!profile) return {};
     for (const field of profile.fields ?? []) {
-      if (field.key) payload = writePayloadPath(payload, field.key, field.defaultValue ?? field.label ?? field.key);
+      if (field.key) payload = writePayloadPath(payload, field.key, field.defaultValue || field.label || field.key);
     }
     return payload;
   }
-  for (const key of placeholdersOf(content)) payload = writePayloadPath(payload, key, defaultSampleFor(key));
+  const fieldsByKey = new Map((profile?.fields ?? []).filter((field) => field.key).map((field) => [field.key, field]));
+  for (const key of placeholdersOf(content)) {
+    const field = fieldsByKey.get(key);
+    payload = writePayloadPath(
+      payload,
+      key,
+      field ? (field.defaultValue || field.label || defaultSampleFor(key)) : defaultSampleFor(key),
+    );
+  }
   for (const extra of ['label', 'barcode', 'date', 'time', 'seq', 'hn_masked']) {
     if (!(extra in payload)) payload = writePayloadPath(payload, extra, defaultSampleFor(extra));
   }

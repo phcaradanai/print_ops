@@ -34,6 +34,7 @@ import { StudioInspector } from './studio/StudioInspector.js';
 import { StudioRail } from './studio/StudioRail.js';
 import { StudioToolbar } from './studio/StudioToolbar.js';
 import { PresetMenu } from './components/PresetMenu.js';
+import { CanvasViewControls } from './components/CanvasToolbar.js';
 import { getStudioZoomCommands, canvasZoomLimits, useStudioZoomReadout } from './hooks/useCanvasViewport.js';
 import {
   INSPECTOR_MIN_PX, RAIL_MIN_PX, clampSplit, type StudioMode,
@@ -257,6 +258,7 @@ export function PaperStudio({
         onExport={() => persistence.exportAll()}
         focusMode={focusMode}
         onToggleFocus={() => setFocusMode((value) => !value)}
+        viewControls={<CanvasViewControls options={options} setOptions={setOptions} t={t} />}
         actions={<PresetMenu editor={editor} popups={popups} t={t} />}
       />
 
@@ -361,7 +363,13 @@ export function PaperStudio({
                   // profile millimetres off.
                   const visual = getVisualPaperGeometry(editor.form);
                   const scale = sheet.getBoundingClientRect().width / Math.max(1, visual.widthMm);
-                  return measureFieldBoxesOnSheet(sheet, scale, editor.form, editor.selectedFieldIds);
+                  return measureFieldBoxesOnSheet(
+                    sheet,
+                    scale,
+                    editor.form,
+                    editor.selectedFieldIds,
+                    options.viewRotation ?? 0,
+                  );
                 }}
               />
             )}

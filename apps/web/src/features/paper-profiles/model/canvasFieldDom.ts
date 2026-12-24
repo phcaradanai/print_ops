@@ -10,7 +10,9 @@
  * aligned field box, and a turned field's inner rect is its turned footprint (a
  * quarter turn is axis-aligned, so the rect is exact).
  */
+import { normaliseFieldRotation } from '@printerops/shared';
 import type { FieldBox } from './align.js';
+import { screenSheetPointToDocMm } from './fieldGeometry.js';
 import { getVisualPaperGeometry } from './geometry.js';
 
 export const PRINTED_FIELD_LAYER_CLASS = 'pp-canvas-field__content';
@@ -33,15 +35,49 @@ export function printedFieldElement(fieldElement: HTMLElement): HTMLElement {
 export function measureFieldBoxes(
   sheet: HTMLElement | null,
   scale: number,
-  geometry: { marginLeftMm: number; marginTopMm: number },
+  geometry: { marginLeftMm: number; marginTopMm: number; widthMm?: number; heightMm?: number },
   ids: string[],
+  viewRotation = 0,
+  docWidthMm = geometry.widthMm,
+  docHeightMm = geometry.heightMm,
 ): FieldBox[] {
   if (!sheet || scale <= 0) return [];
   const origin = sheet.getBoundingClientRect();
+  const rotation = normaliseFieldRotation(viewRotation);
   return ids.flatMap((id) => {
     const element = sheet.querySelector<HTMLElement>(`[data-field-id="${CSS.escape(id)}"]`);
     if (!element) return [];
     const rect = printedFieldElement(element).getBoundingClientRect();
+    if (rotation !== 0) {
+      // The sheet is turned by a display-only CSS viewport transform. Its
+      // rendered bounding box is in the rotated view frame, so both opposite
+      // corners are mapped back through the inverse quarter turn before the
+      // margins are removed. The result is the same design-canvas millimetre
+      // box the upright canvas reports.
+      const widthMm = docWidthMm ?? (rotation % 180 !== 0 ? origin.height : origin.width) / scale;
+      const heightMm = docHeightMm ?? (rotation % 180 !== 0 ? origin.width : origin.height) / scale;
+      const first = screenSheetPointToDocMm(
+        (rect.left - origin.left) / scale,
+        (rect.top - origin.top) / scale,
+        widthMm,
+        heightMm,
+        rotation,
+      );
+      const second = screenSheetPointToDocMm(
+        (rect.right - origin.left) / scale,
+        (rect.bottom - origin.top) / scale,
+        widthMm,
+        heightMm,
+        rotation,
+      );
+      return [{
+        id,
+        left: Math.min(first.xMm, second.xMm) - geometry.marginLeftMm,
+        top: Math.min(first.yMm, second.yMm) - geometry.marginTopMm,
+        width: Math.abs(second.xMm - first.xMm),
+        height: Math.abs(second.yMm - first.yMm),
+      }];
+    }
     return [{
       id,
       left: (rect.left - origin.left) / scale - geometry.marginLeftMm,
@@ -69,7 +105,16 @@ export function measureFieldBoxesOnSheet(
   scale: number,
   form: Parameters<typeof getVisualPaperGeometry>[0],
   ids: string[],
+  viewRotation = 0,
 ): FieldBox[] {
   const visual = getVisualPaperGeometry(form);
-  return measureFieldBoxes(sheet, scale, { marginLeftMm: visual.marginLeftMm, marginTopMm: visual.marginTopMm }, ids);
+  return measureFieldBoxes(
+    sheet,
+    scale,
+    { marginLeftMm: visual.marginLeftMm, marginTopMm: visual.marginTopMm, widthMm: visual.widthMm, heightMm: visual.heightMm },
+    ids,
+    viewRotation,
+    visual.widthMm,
+    visual.heightMm,
+  );
 }

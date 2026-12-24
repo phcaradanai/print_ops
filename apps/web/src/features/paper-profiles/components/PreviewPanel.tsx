@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject, useState, useEffect } from 'react';
-import type { PaperLayoutDiagnostic } from '@printerops/shared';
+import { normaliseFieldRotation, type PaperLayoutDiagnostic } from '@printerops/shared';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import type { PaperProfilePopups } from '../hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from '../hooks/useCanvasInteraction.js';
@@ -8,9 +8,10 @@ import { actualSizePercent, CSS_PX_PER_MM, getDesignPaperGeometry, getVisualPape
 import { paperRectMm } from '../model/fieldPlacement.js';
 import { displayValue, toPixels } from '../model/units.js';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection.js';
-import { CanvasToolbar, type CanvasOptions } from './CanvasToolbar.js';
-import { RULER_THICKNESS_PX, measureSelectionBoundsMm, PaperCanvas, RulerSheet } from './PaperCanvas.js';
+import { CanvasToolbar, CanvasViewControls, type CanvasOptions } from './CanvasToolbar.js';
+import { CanvasViewRotator, RULER_THICKNESS_PX, measureSelectionBoundsMm, PaperCanvas, RulerSheet } from './PaperCanvas.js';
 import { measureFieldBoxesOnSheet } from '../model/canvasFieldDom.js';
+import { canvasViewSizeMm, docBoundsToViewBounds } from '../model/fieldGeometry.js';
 import { IconButton } from './editorPrimitives.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
@@ -33,6 +34,8 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   // The canvas, its rulers and the viewport fit frame the sheet (the media), so
   // an active tiling shows every cell with its gaps around the design surface.
   const geometry = getVisualPaperGeometry(form);
+  const viewRotation = normaliseFieldRotation(options.viewRotation);
+  const viewSize = canvasViewSizeMm(geometry.widthMm, geometry.heightMm, viewRotation);
   const marquee = useMarqueeSelection(sheetRef, editor.selectedFieldIds, editor.setSelection);
   // Right-click menu: pointer position plus the field it belongs to.
   const [fieldMenu, setFieldMenu] = useState<{ x: number; y: number; fieldId: string } | null>(null);
@@ -82,16 +85,23 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   const effectiveScaleRef = useRef(scale);
   const viewport = useCanvasViewport({
     baseScale: scale,
-    widthMm: geometry.widthMm,
-    heightMm: geometry.heightMm,
+    widthMm: viewSize.widthMm,
+    heightMm: viewSize.heightMm,
     viewportRef,
     sheetOffsetPx: options.rulers ? RULER_THICKNESS_PX : 0,
-    getSelectionBounds: () => measureSelectionBoundsMm(
-      sheetRef.current,
-      effectiveScaleRef.current,
-      geometry,
-      editor.selectedFieldIds,
-    ),
+    viewRotation,
+    getSelectionBounds: () => {
+      const bounds = measureSelectionBoundsMm(
+        sheetRef.current,
+        effectiveScaleRef.current,
+        geometry,
+        editor.selectedFieldIds,
+        viewRotation,
+      );
+      return bounds
+        ? docBoundsToViewBounds(bounds, geometry.widthMm, geometry.heightMm, viewRotation)
+        : null;
+    },
     // The expanded dialog mounts its own viewport on the same sheet; two window
     // key listeners would both act on a single '+' / '0' / 'Shift+1' press.
     enabled: !popups.fullPreviewOpen,
@@ -120,12 +130,12 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
         // The sheet is the media, so the rendered boxes are converted through its
         // own (visual) margins; a tiled profile's cell has zero margins and using
         // those shifted every measured box, snap and align by the sheet margin.
-        return measureFieldBoxesOnSheet(sheet, effectiveScaleRef.current, form, ids)
+        return measureFieldBoxesOnSheet(sheet, effectiveScaleRef.current, form, ids, viewRotation)
           .map((box) => ({ id: box.id, rect: { xMm: box.left, yMm: box.top, widthMm: box.width, heightMm: box.height } }));
       },
     });
     return () => editor.setSnapRuntime(null);
-  }, [editor, form, options]);
+  }, [editor, form, options, viewRotation]);
   // Profiling hook: React commits every mutation before layout effects run, so
   // this closes the selection cycle after the last DOM write of the commit.
   useLayoutEffect(() => {
@@ -140,7 +150,16 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   const __ppTree = (
     <div className="pp-preview-panel">
       <div className="pp-preview-panel__body">
-        <CanvasToolbar editor={editor} options={options} setOptions={setOptions} onExpand={popups.openFullPreview} t={t} />
+        <CanvasToolbar editor={editor} options={options} setOptions={setOptions} onExpand={popups.openFullPreview}
+          selectedField={editor.selectedField}
+          onRotateField={() => {
+            const selected = editor.selectedField;
+            if (!selected || selected.locked) return;
+            editor.updateField(selected.id, {
+              rotation: normaliseFieldRotation((selected.rotation ?? 0) + 90),
+            });
+          }}
+          t={t} />
         <div className="pp-preview-header">
           <div><span className="pp-preview-header__title">{t('page.paperProfiles.labelCanvas')}</span>
             <span className="pp-preview-header__subtitle">{t('page.paperProfiles.canvasDragHint')}</span></div>
@@ -170,6 +189,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
                 disabledReason={t('studio.status.selectionNone')}
                 onClick={() => viewport.zoomToSelection()} />
             </div>
+            <CanvasViewControls options={options} setOptions={setOptions} t={t} />
           </div>
         </div>
         <div className="pp-preview-stage"
@@ -199,6 +219,9 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
           <div className="pp-preview-stage__meta">
             <span>{t('page.paperProfiles.previewCanvas')}</span>
             <span>{form.orientation === 'portrait' ? t('page.paperProfiles.portrait') : t('page.paperProfiles.landscape')}</span>
+            {viewRotation !== 0 && (
+              <span>{t('page.paperProfiles.viewRotationBadge').replace('{deg}', String(viewRotation))}</span>
+            )}
           </div>
           {ux.dynamicFields.length === 0 && <p className="pp-canvas-empty">{t('page.paperProfiles.canvasEmptyHint')}</p>}
           {/* `touch-action: none` on the viewport itself is the guarantee that a
@@ -219,14 +242,17 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
               data-canvas-zoom={viewport.zoom}
               style={{ transform: `translate(${viewport.pan.x}px, ${viewport.pan.y}px) scale(${viewport.zoom})` }}>
               <RulerSheet form={form} scale={scale} zoom={viewport.zoom}
-                showRulers={options.rulers} unit={ux.displayUnit}>
-                <PaperCanvas form={form} ux={ux} scale={scale} sheetRef={sheetRef}
-                  selectedFieldId={editor.state.selectedFieldId}
-                  selectedFieldIds={editor.selectedFieldIds}
-                  onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale, snapGesture)}
-                  onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, effectiveScale, sheetRef.current, snapGesture)}
-                  onFieldRotatePointerDown={(event, id) => interaction.startRotate(event, id, sheetRef.current, effectiveScale, snapGesture)}
-                  rotationPreview={interaction.rotationPreview}
+                showRulers={options.rulers} unit={ux.displayUnit} viewRotation={viewRotation}>
+                <CanvasViewRotator widthMm={geometry.widthMm} heightMm={geometry.heightMm}
+                  scale={scale} viewRotation={viewRotation}>
+                  <PaperCanvas form={form} ux={ux} scale={scale} sheetRef={sheetRef}
+                    viewRotation={viewRotation}
+                    selectedFieldId={editor.state.selectedFieldId}
+                    selectedFieldIds={editor.selectedFieldIds}
+                    onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale, snapGesture, viewRotation)}
+                    onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, effectiveScale, sheetRef.current, snapGesture, viewRotation)}
+                    onFieldRotatePointerDown={(event, id) => interaction.startRotate(event, id, sheetRef.current, effectiveScale, snapGesture, viewRotation)}
+                    rotationPreview={interaction.rotationPreview}
                   onFieldSelect={(id, event) => {
                     // Modifier clicks already toggled the selection on pointerdown; a
                     // plain click on a member of a group keeps the group, as in Figma.
@@ -259,7 +285,8 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
                   snapGuides={interaction.snapGuides}
                   showDimensions={options.dimensions} gridIntervalMm={options.gridSpacingMm}
                   artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode}
-                  layoutDiagnostic={layoutDiagnostic} />
+                    layoutDiagnostic={layoutDiagnostic} />
+                </CanvasViewRotator>
               </RulerSheet>
             </div>
           </div>

@@ -1,6 +1,7 @@
-import { normalizeRotation, renderTransformCss, resolveRenderTransform } from '@printerops/shared';
+import { normalizeRotation, normaliseFieldRotation, renderTransformCss, resolveRenderTransform, type QuarterTurn } from '@printerops/shared';
 import { Button } from '../../../components/ui/index.js';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
+import type { DynamicField } from '../model/types.js';
 import type { SnapOptions } from '../model/snapping.js';
 import { IconButton } from './editorPrimitives.js';
 import type { Translate } from './types.js';
@@ -22,13 +23,48 @@ export interface CanvasOptions extends Partial<SnapOptions> {
   alignmentGuides: boolean;
   dimensions: boolean;
   gridSpacingMm: number;
+  /** Display-only canvas viewport turn (0/90/180/270). Never persisted to the profile. */
+  viewRotation?: QuarterTurn;
 }
 
-export function CanvasToolbar({ editor, options, setOptions, onExpand, t }: {
+/** The one viewport-rotation control, shared by the Studio canvas and expanded preview. */
+export function CanvasViewControls({
+  options,
+  setOptions,
+  t,
+}: {
+  options: Pick<CanvasOptions, 'viewRotation'>;
+  setOptions: (patch: Partial<CanvasOptions>) => void;
+  t: Translate;
+}) {
+  const viewRotation = normaliseFieldRotation(options.viewRotation);
+  const turn = (direction: 1 | -1) => setOptions({
+    viewRotation: normaliseFieldRotation(viewRotation + direction * 90),
+  });
+  return (
+    <div className="pp-canvas-view-rotate" role="group" aria-label={t('page.paperProfiles.canvasViewControls')}>
+      <IconButton icon={<PaperProfileIcon name="rotate-ccw" />}
+        label={t('page.paperProfiles.rotateViewCcw')}
+        onClick={() => turn(-1)} />
+      <button type="button"
+        className={`pp-canvas-view-rotate__value${viewRotation !== 0 ? ' is-rotated' : ''}`}
+        title={t('page.paperProfiles.resetViewRotation')}
+        aria-label={`${t('page.paperProfiles.canvasViewControls')}: ${viewRotation}°`}
+        onClick={() => setOptions({ viewRotation: 0 })}>{viewRotation}°</button>
+      <IconButton icon={<PaperProfileIcon name="rotate-cw" />}
+        label={t('page.paperProfiles.rotateViewCw')}
+        onClick={() => turn(1)} />
+    </div>
+  );
+}
+
+export function CanvasToolbar({ editor, options, setOptions, onExpand, selectedField, onRotateField, t }: {
   editor: Pick<PaperProfileEditor, 'form' | 'patchForm'>;
   options: CanvasOptions;
   setOptions: (patch: Partial<CanvasOptions>) => void;
   onExpand: () => void;
+  selectedField?: DynamicField | null;
+  onRotateField?: () => void;
   t: Translate;
 }) {
   const grid = options.verticalGrid || options.horizontalGrid;
@@ -44,6 +80,25 @@ export function CanvasToolbar({ editor, options, setOptions, onExpand, t }: {
         onClick={() => setOptions({ rulers: !options.rulers })} />
       <IconButton icon={<PaperProfileIcon name="dimensions" />} label={t('page.paperProfiles.showFieldDimensions')} active={options.dimensions}
         onClick={() => setOptions({ dimensions: !options.dimensions })} />
+      {onRotateField && (
+        <>
+          <span className="pp-canvas-toolbar__divider" aria-hidden="true" />
+          <IconButton
+            icon={<PaperProfileIcon name="rotate-cw" />}
+            label={t('page.paperProfiles.rotateFieldCw')}
+            active={Boolean(selectedField?.rotation)}
+            disabled={!selectedField || Boolean(selectedField.locked)}
+            disabledReason={
+              !selectedField
+                ? t('page.paperProfiles.rotateFieldDisabledNoSelection')
+                : selectedField.locked
+                  ? t('page.paperProfiles.rotateFieldDisabledLocked')
+                  : undefined
+            }
+            onClick={onRotateField}
+          />
+        </>
+      )}
       {/* Rotate/flip the paper as it sits in the printer; the design above stays upright. */}
       <span className="pp-canvas-toolbar__divider" aria-hidden="true" />
       <IconButton icon={<PaperProfileIcon name="rotate-ccw" />} label={t('page.paperProfiles.rotatePaperLeft')} onClick={() => rotateBy(-90)} />

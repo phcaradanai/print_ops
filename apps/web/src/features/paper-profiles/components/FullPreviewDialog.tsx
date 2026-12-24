@@ -1,4 +1,5 @@
 import { memo, useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { normaliseFieldRotation } from '@printerops/shared';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import type { PaperProfilePopups } from '../hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from '../hooks/useCanvasInteraction.js';
@@ -6,8 +7,9 @@ import { CANVAS_ZOOM_STEP, useCanvasViewport } from '../hooks/useCanvasViewport.
 import { actualSizePercent, clampGridSpacing, CSS_PX_PER_MM, getVisualPaperGeometry } from '../model/geometry.js';
 import { displayValue } from '../model/units.js';
 import { getFieldInspectorState } from '../state/selectors.js';
-import { type CanvasOptions } from './CanvasToolbar.js';
+import { CanvasViewControls, type CanvasOptions } from './CanvasToolbar.js';
 import {
+  CanvasViewRotator,
   FieldBarcodePreview,
   FieldTypeControls,
   measureSelectionBoundsMm,
@@ -15,6 +17,7 @@ import {
   RULER_THICKNESS_PX,
   RulerSheet,
 } from './PaperCanvas.js';
+import { canvasViewSizeMm, docBoundsToViewBounds } from '../model/fieldGeometry.js';
 import { Button, IconButton as SharedIconButton, Input, Textarea } from '../../../components/ui/index.js';
 import { applySampleData } from '../model/sampleData.js';
 import type { DynamicField } from '../model/types.js';
@@ -57,6 +60,8 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
   const sheetRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const paper = getVisualPaperGeometry(editor.form);
+  const viewRotation = normaliseFieldRotation(options.viewRotation);
+  const viewSize = canvasViewSizeMm(paper.widthMm, paper.heightMm, viewRotation);
   // Preview-only: a pasted job payload replaces the sample values; nothing is saved.
   const [sampleJson, setSampleJson] = useState('');
   const sample = useMemo(() => applySampleData(editor.ux.dynamicFields, sampleJson), [editor.ux.dynamicFields, sampleJson]);
@@ -65,16 +70,23 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
   // paper is larger than the stage.
   const viewport = useCanvasViewport({
     baseScale: CSS_PX_PER_MM,
-    widthMm: paper.widthMm,
-    heightMm: paper.heightMm,
+    widthMm: viewSize.widthMm,
+    heightMm: viewSize.heightMm,
     viewportRef: stageRef,
     sheetOffsetPx: options.rulers ? RULER_THICKNESS_PX : 0,
-    getSelectionBounds: () => measureSelectionBoundsMm(
-      sheetRef.current,
-      viewport.effectiveScale,
-      paper,
-      editor.selectedFieldIds,
-    ),
+    viewRotation,
+    getSelectionBounds: () => {
+      const bounds = measureSelectionBoundsMm(
+        sheetRef.current,
+        viewport.effectiveScale,
+        paper,
+        editor.selectedFieldIds,
+        viewRotation,
+      );
+      return bounds
+        ? docBoundsToViewBounds(bounds, paper.widthMm, paper.heightMm, viewRotation)
+        : null;
+    },
     // The studio status bar belongs to the canvas behind the modal.
     reportReadout: false,
   });
@@ -124,6 +136,7 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
                 disabledReason={t('studio.status.selectionNone')}
                 onClick={() => viewport.zoomToSelection()} />
             </div>
+            <CanvasViewControls options={options} setOptions={setOptions} t={t} />
             <IconButton icon={<PaperProfileIcon name="vertical-grid" />} label={t('page.paperProfiles.toggleVerticalGrid')}
               onClick={() => setOptions({ verticalGrid: !options.verticalGrid })} active={options.verticalGrid} />
             <IconButton icon={<PaperProfileIcon name="horizontal-grid" />} label={t('page.paperProfiles.toggleHorizontalGrid')}
@@ -163,19 +176,23 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
                 data-canvas-zoom={viewport.zoom}
                 style={{ transform: `translate(${viewport.pan.x}px, ${viewport.pan.y}px) scale(${viewport.zoom})` }}>
                 <RulerSheet form={editor.form} scale={CSS_PX_PER_MM} zoom={viewport.zoom}
-                  showRulers={options.rulers} unit={editor.ux.displayUnit}>
-                  <PaperCanvas form={editor.form} ux={{ ...editor.ux, dynamicFields: sample.fields }} scale={CSS_PX_PER_MM} sheetRef={sheetRef}
-                    selectedFieldId={selectedFieldId}
-                    selectedFieldIds={editor.selectedFieldIds}
-                    onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, viewport.effectiveScale, snapGesture)}
-                    onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, viewport.effectiveScale, sheetRef.current, snapGesture)}
-                    onFieldRotatePointerDown={(event, id) => interaction.startRotate(event, id, sheetRef.current, viewport.effectiveScale, snapGesture)}
-                    rotationPreview={interaction.rotationPreview}
-                    onFieldSelect={editor.selectField} onFieldNudge={editor.nudgeField}
-                    showVerticalGrid={options.verticalGrid} showHorizontalGrid={options.horizontalGrid}
-                    showAlignmentGuides={options.alignmentGuides} snapGuides={interaction.snapGuides}
-                    showDimensions={options.dimensions}
-                    gridIntervalMm={options.gridSpacingMm} artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode} />
+                  showRulers={options.rulers} unit={editor.ux.displayUnit} viewRotation={viewRotation}>
+                  <CanvasViewRotator widthMm={paper.widthMm} heightMm={paper.heightMm}
+                    scale={CSS_PX_PER_MM} viewRotation={viewRotation}>
+                    <PaperCanvas form={editor.form} ux={{ ...editor.ux, dynamicFields: sample.fields }} scale={CSS_PX_PER_MM} sheetRef={sheetRef}
+                      viewRotation={viewRotation}
+                      selectedFieldId={selectedFieldId}
+                      selectedFieldIds={editor.selectedFieldIds}
+                      onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, viewport.effectiveScale, snapGesture, viewRotation)}
+                      onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, viewport.effectiveScale, sheetRef.current, snapGesture, viewRotation)}
+                      onFieldRotatePointerDown={(event, id) => interaction.startRotate(event, id, sheetRef.current, viewport.effectiveScale, snapGesture, viewRotation)}
+                      rotationPreview={interaction.rotationPreview}
+                      onFieldSelect={editor.selectField} onFieldNudge={editor.nudgeField}
+                      showVerticalGrid={options.verticalGrid} showHorizontalGrid={options.horizontalGrid}
+                      showAlignmentGuides={options.alignmentGuides} snapGuides={interaction.snapGuides}
+                      showDimensions={options.dimensions}
+                      gridIntervalMm={options.gridSpacingMm} artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode} />
+                  </CanvasViewRotator>
                 </RulerSheet>
               </div>
             </div>

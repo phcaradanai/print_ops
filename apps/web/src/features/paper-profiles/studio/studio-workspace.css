@@ -170,6 +170,22 @@ html[data-pp-studio='on'] .app-main {
   background: var(--neutral-border);
 }
 
+/* Viewport rotation lives beside the view actions in the single Studio toolbar
+   (the legacy canvas header that carries it outside the Studio is hidden here). */
+.pp-studio__bar .pp-canvas-view-rotate {
+  gap: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.pp-studio__bar .pp-canvas-view-rotate__value {
+  min-width: 3.4ch;
+  min-height: 28px;
+  padding: 0 var(--spacing-xs);
+  font-size: var(--font-label-size);
+}
+
 .pp-studio__menu {
   position: relative;
 }
