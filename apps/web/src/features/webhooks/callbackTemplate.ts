@@ -1,4 +1,5 @@
 import { ACCEPTANCE_CALLBACK_SYSTEM_FIELDS, CALLBACK_ENVELOPE_SYSTEM_FIELDS, type AcceptanceCallbackSystemField } from '@printerops/domain';
+import { readPayloadPath } from '@printerops/shared';
 
 /**
  * Client-side mirror of the acceptance-callback template resolver in
@@ -18,8 +19,8 @@ import { ACCEPTANCE_CALLBACK_SYSTEM_FIELDS, CALLBACK_ENVELOPE_SYSTEM_FIELDS, typ
  * left literal, exactly as resolveTemplate does.
  */
 
-const FIELD_PATH = /^\$\.(?:[A-Za-z0-9_]+\.)*[A-Za-z0-9_]+$/;
-const SYSTEM_FIELD_PATH = /^\$\$\.(?:[A-Za-z0-9_]+\.)*[A-Za-z0-9_]+$/;
+const FIELD_PATH = /^\$\.[A-Za-z0-9_]+(?:\[[0-9]+\]|\.[A-Za-z0-9_]+)*$/;
+const SYSTEM_FIELD_PATH = /^\$\$\.[A-Za-z0-9_]+(?:\[[0-9]+\]|\.[A-Za-z0-9_]+)*$/;
 
 /** `$$.field` tokens offered to the operator: intake-response fields first,
  *  then the full v2 envelope vocabulary (deduplicated, insertion-ordered). */
@@ -75,13 +76,7 @@ export const SAMPLE_INTAKE_PAYLOAD: Record<string, unknown> = {
 };
 
 function fieldValue(source: Record<string, unknown>, path: string): unknown {
-  const clean = path.startsWith('$.') ? path.slice(2) : path;
-  return clean.split('.').reduce<unknown>((current, part) => {
-    if (current && typeof current === 'object' && part in current) {
-      return (current as Record<string, unknown>)[part];
-    }
-    return undefined;
-  }, source);
+  return readPayloadPath(source, path);
 }
 
 export interface TemplateResolutionSources {

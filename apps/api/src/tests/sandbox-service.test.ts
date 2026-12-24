@@ -288,6 +288,35 @@ describe('SandboxService', () => {
     expect(result.renderedPayload).toBe('Patient: John HN: HN001');
   });
 
+  it('handles object-array-object payloads in sandbox rendering and field analysis', async () => {
+    await templateRepo.create({
+      templateCode: 'NESTED_ARRAY',
+      name: 'Nested Array Fields',
+      engine: 'RAW_TEXT',
+      content: 'Patient: {{patient.name}} Drug: {{prescriptions[0].drug_name}} Dose: {{prescriptions[0].dose}}',
+      paperProfileId: (await paperRepo.findAll())[0]!.id,
+      status: 'PUBLISHED',
+      createdBy: 'seed',
+    });
+
+    const svc = makeService();
+    const result = await svc.run({
+      templateCode: 'NESTED_ARRAY',
+      samplePayload: {
+        patient: { name: 'Somchai' },
+        prescriptions: [{ drug_name: 'Paracetamol', dose: '500 mg' }],
+      },
+    });
+
+    expect(result.allFieldsResolved).toBe(true);
+    expect(result.resolvedFields).toEqual([
+      'patient.name',
+      'prescriptions[0].drug_name',
+      'prescriptions[0].dose',
+    ]);
+    expect(result.renderedPayload).toBe('Patient: Somchai Drug: Paracetamol Dose: 500 mg');
+  });
+
   it('sends test print when testPrint option is set', async () => {
     // Create a printer first
     await printerRepo.create({

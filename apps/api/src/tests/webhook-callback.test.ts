@@ -72,6 +72,30 @@ describe('WebhookCallbackService', () => {
     expect(body['id']).toBe('REQ-9');
   });
 
+  it('resolves callback tokens inside arrays of objects', async () => {
+    let body: Record<string, unknown> = {};
+    const svc = new WebhookCallbackService(logger, async (_u, b) => { body = b as Record<string, unknown>; }, () => {});
+    await svc.send({
+      endpoint: endpoint({
+        callbackTransport: 'HTTP',
+        callbackUrl: 'https://h/cb',
+        callbackPayloadTemplate: {
+          drug: '$.prescriptions[0].drug_name',
+          code: '$.prescriptions.0.code',
+          whole: '$.prescriptions',
+        },
+      }),
+      intakePayload: {
+        request_id: 'REQ-10',
+        prescriptions: [{ drug_name: 'Paracetamol', code: 'A01' }],
+      },
+      result: ACCEPTED,
+    });
+    expect(body['drug']).toBe('Paracetamol');
+    expect(body['code']).toBe('A01');
+    expect(body['whole']).toEqual([{ drug_name: 'Paracetamol', code: 'A01' }]);
+  });
+
   it('interpolates a $.field token inside a templated NATS subject', async () => {
     const published: Array<[string, unknown]> = [];
     const nats: NatsPublisher = (subject, payload) => { published.push([subject, payload]); };

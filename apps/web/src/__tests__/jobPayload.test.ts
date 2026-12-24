@@ -253,6 +253,39 @@ describe('jobPayload utilities', () => {
     expect(filteredByKeyFilters.filteredJobs.map((j) => j.id)).toEqual(['rx_1']);
   });
 
+  it('flattens object-array-object payloads with indexed paths and keeps arrays of scalars intact', () => {
+    const job: FilterableJob = {
+      id: 'rx_array',
+      status: 'SUCCESS',
+      printerId: 'p1',
+      payload: {
+        patient: { hn: '123456' },
+        prescriptions: [
+          { drug_name: 'Paracetamol', qty: 10 },
+          { drug_name: 'Amoxicillin', qty: 20 },
+        ],
+        tags: ['STAT', 'WARD-A'],
+      },
+      createdAt: '2026-11-17T08:00:00.000Z',
+    };
+
+    expect(extractJobPayload(job)).toEqual({
+      'patient.hn': '123456',
+      'prescriptions.0.drug_name': 'Paracetamol',
+      'prescriptions.0.qty': '10',
+      'prescriptions.1.drug_name': 'Amoxicillin',
+      'prescriptions.1.qty': '20',
+      tags: '["STAT","WARD-A"]',
+    });
+
+    const filtered = filterAndGroupJobs([job], {
+      status: 'ALL',
+      search: 'prescriptions.1.drug_name = Amoxicillin',
+      now: NOW,
+    });
+    expect(filtered.filteredJobs.map((j) => j.id)).toEqual(['rx_array']);
+  });
+
   it('supports Thai keys, Thai values, and operator-mapped Thai labels across search, key filters, and grouping', () => {
     const thaiJobs: FilterableJob[] = [
       {

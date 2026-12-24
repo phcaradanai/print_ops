@@ -166,11 +166,34 @@ export function extractJobPayload(job: JobPayloadCarrier): Record<string, string
   }
 
   const out: Record<string, string> = {};
+  const visitArray = (list: unknown[], prefix: string, depth: number) => {
+    for (const [index, item] of list.entries()) {
+      const fullKey = `${prefix}.${index}`;
+      const nested = asRecord(item);
+      if (nested && Object.keys(nested).length > 0) {
+        visit(nested, fullKey, depth + 1);
+        continue;
+      }
+      if (Array.isArray(item) && item.length > 0 && depth < 6) {
+        visitArray(item, fullKey, depth + 1);
+        continue;
+      }
+      const formatted = formatPayloadValue(item);
+      if (formatted !== undefined) out[fullKey] = formatted;
+    }
+  };
   const visit = (record: Record<string, unknown>, prefix: string, depth: number) => {
     for (const [key, raw] of Object.entries(record)) {
       if (INTERNAL_KEYS.has(key)) continue;
       if (SENSITIVE_KEY_PATTERN.test(key)) continue;
       const fullKey = prefix ? `${prefix}.${key}` : key;
+      if (
+        Array.isArray(raw) && raw.length > 0 && depth < 6
+        && raw.some((item) => asRecord(item) !== undefined || Array.isArray(item))
+      ) {
+        visitArray(raw, fullKey, depth);
+        continue;
+      }
       const nested = asRecord(raw);
       if (nested && depth < 6 && Object.keys(nested).length > 0) {
         visit(nested, fullKey, depth + 1);

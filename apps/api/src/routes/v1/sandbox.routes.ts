@@ -82,7 +82,7 @@ export async function sandboxRoutes(
       if (body.content.includes('<script')) warnings.push('HTML script tags are not allowed');
       if (body.content.includes('eval(')) warnings.push('Raw JavaScript eval is not allowed');
       const fields = [...new Set(
-        [...body.content.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g)].map((m) => m[1] ?? ''),
+        [...body.content.matchAll(/\{\{\s*([a-zA-Z0-9_.\-\[\]]+)\s*\}\}/g)].map((m) => m[1] ?? ''),
       )];
       return { valid: warnings.length === 0, warnings, fields };
     },

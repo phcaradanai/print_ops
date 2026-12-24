@@ -31,6 +31,7 @@ import {
   type LabelRectMm,
 } from './label-geometry.js';
 import { isMultiColumnEnabled } from './paper-layout.js';
+import { readPayloadPath } from './payload-path.js';
 import { PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, withPrintFontFace } from './rendering.js';
 
 export type LabelFieldType =
@@ -297,17 +298,9 @@ function machineReadableContent(
   };
 }
 
-function valueAt(values: Record<string, unknown>, path: string): unknown {
-  return path.split('.').reduce<unknown>((current, part) => (
-    current && typeof current === 'object' && part in current
-      ? (current as Record<string, unknown>)[part]
-      : undefined
-  ), values);
-}
-
 /** The value a field prints when the job supplies none. */
 function fieldText(field: LabelDesignField, values: Record<string, unknown>): string {
-  const supplied = field.key ? valueAt(values, field.key) : undefined;
+  const supplied = field.key ? readPayloadPath(values, field.key) : undefined;
   if (supplied !== undefined && supplied !== null) return String(supplied);
   if (field.defaultValue) return field.defaultValue;
   const label = field.label || field.key || field.id;

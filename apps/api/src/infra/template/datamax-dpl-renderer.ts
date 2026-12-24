@@ -10,7 +10,7 @@ import {
   millimetersToIntegerDots,
   resolvePaperProfileGeometry,
 } from '@printerops/domain';
-import { millimetersToRoundedDots, normaliseFieldRotation } from '@printerops/shared';
+import { millimetersToRoundedDots, normaliseFieldRotation, readPayloadPath } from '@printerops/shared';
 
 const CR = '\r';
 const STX = '\x02';
@@ -30,7 +30,7 @@ function dotsToDplUnits(dots: number, dpi: number): number {
   return millimetersToDplUnits((dots * 25.4) / dpi);
 }
 
-const TOKEN_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.-]+)(?:\s*:\s*[a-zA-Z0-9_-]+)?|([a-zA-Z0-9_.-]+))\s*\}\}/g;
+const TOKEN_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]]+)(?:\s*:\s*[a-zA-Z0-9_-]+)?|([a-zA-Z0-9_.\-\[\]]+))\s*\}\}/g;
 
 export interface DatamaxDplRenderResult {
   dpl: string;
@@ -43,15 +43,6 @@ export interface DatamaxDplFieldRecord {
   record: string;
   rowDots: number;
   columnDots: number;
-}
-
-function valueAt(payload: Record<string, unknown>, field: string): unknown {
-  return field.split('.').reduce<unknown>((current, part) => {
-    if (current && typeof current === 'object' && part in current) {
-      return (current as Record<string, unknown>)[part];
-    }
-    return undefined;
-  }, payload);
 }
 
 function pad(value: number, width: number): string {
@@ -366,7 +357,7 @@ export function renderDatamaxDpl(
       warnings.push(`Datamax DPL does not print ${field.type} field '${key}'; use an HTML template to print it`);
       continue;
     }
-    const raw = valueAt(payload, key);
+    const raw = readPayloadPath(payload, key);
     if (raw == null || raw === '') {
       warnings.push(`Missing field: ${key}`);
       continue;

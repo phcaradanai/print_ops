@@ -1,5 +1,5 @@
 import type { WebhookEndpoint, WebhookCallbackAttemptRepositoryPort, CallbackAttemptTrigger, CallbackTransport } from '@printerops/domain';
-import { generateId } from '@printerops/shared';
+import { generateId, readPayloadPath } from '@printerops/shared';
 import { buildCallbackEnvelope, CALLBACK_ENVELOPE_VERSION } from './callback-payload.js';
 
 /**
@@ -120,9 +120,9 @@ export interface CallbackSendResult {
   nats?: CallbackTransportResult;
 }
 
-const FIELD_PATH = /^\$\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/;
-/** Matches `$.field` / `$.a.b` tokens embedded anywhere in a template string. */
-const EMBEDDED_FIELD = /\$\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*/g;
+const FIELD_PATH = /^\$\.[A-Za-z0-9_]+(?:\[[0-9]+\]|\.[A-Za-z0-9_]+)*$/;
+/** Matches `$.field` / `$.a.b` / `$.items[0].name` tokens embedded anywhere in a template string. */
+const EMBEDDED_FIELD = /\$\.[A-Za-z0-9_]+(?:\[[0-9]+\]|\.[A-Za-z0-9_]+)*/g;
 /**
  * `$$.field` — a payload-template reference to what PrintOps produced (the
  * intake response), as opposed to `$.field`, which is what the caller sent.
@@ -141,7 +141,7 @@ const EMBEDDED_FIELD = /\$\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*/g;
  * are resolved at accept time and persisted with the job, and widening them is
  * a separate decision.
  */
-const SYSTEM_FIELD_PATH = /^\$\$\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/;
+const SYSTEM_FIELD_PATH = /^\$\$\.[A-Za-z0-9_]+(?:\[[0-9]+\]|\.[A-Za-z0-9_]+)*$/;
 
 /**
  * Resolve a destination template (`$.reply_to`, `results/$.tenant`, or a plain
@@ -163,13 +163,7 @@ export function resolveCallbackDestination(
 }
 
 function fieldValue(payload: Record<string, unknown>, path: string): unknown {
-  const clean = path.startsWith('$.') ? path.slice(2) : path;
-  return clean.split('.').reduce<unknown>((current, part) => {
-    if (current && typeof current === 'object' && part in current) {
-      return (current as Record<string, unknown>)[part];
-    }
-    return undefined;
-  }, payload);
+  return readPayloadPath(payload, path);
 }
 
 /** Resolve every `$.field` token inside a template string against the payload. */

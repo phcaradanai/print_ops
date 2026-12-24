@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { localPreview } from './helpers.js';
+import { buildSample, localPreview } from './helpers.js';
 
 describe('local template preview transform frame', () => {
   it('uses the shared transformed bounds for a rectangular quarter turn', () => {
@@ -33,5 +33,25 @@ describe('local template preview transform frame', () => {
 
   it('escapes sample values in an HTML preview, like the print render', () => {
     expect(localPreview('<p>{{name}}</p>', 'HTML', { name: 'A&B <b>x</b>' })).toBe('<p>A&amp;B &lt;b&gt;x&lt;/b&gt;</p>');
+  });
+
+  it('previews nested objects and object arrays with dot or bracket indexes', () => {
+    const sample = {
+      patient: { name: 'Somchai' },
+      prescriptions: [{ drug_name: 'Paracetamol' }, { drug_name: 'Amoxicillin' }],
+    };
+    expect(localPreview(
+      '<p>{{patient.name}}|{{prescriptions[0].drug_name}}|{{prescriptions.1.drug_name}}</p>',
+      'HTML',
+      sample,
+    )).toContain('<p>Somchai|Paracetamol|Amoxicillin</p>');
+  });
+
+  it('builds nested profile samples where dotted field keys are read', () => {
+    const sample = buildSample('profile', '{{patient.name}}', {
+      id: 'p', code: 'P', name: 'P',
+      fields: [{ key: 'patient.name', label: 'Name', defaultValue: 'Somchai', type: 'text' }],
+    });
+    expect(sample).toEqual({ patient: { name: 'Somchai' } });
   });
 });

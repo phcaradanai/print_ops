@@ -76,6 +76,22 @@ describe('Datamax native DPL renderer', () => {
     expect(record.slice(11, 15)).toBe('0051');
   });
 
+  it('renders a barcode read from an object inside an array', () => {
+    const base = profile();
+    const nested = {
+      ...base.fields[0]!,
+      id: 'prescription-barcode',
+      key: 'prescriptions[0].code',
+    };
+    const result = renderDatamaxDpl(
+      '{{barcode:prescriptions[0].code}}',
+      { prescriptions: [{ code: '12345678' }] },
+      profile({ fields: [nested] }),
+    );
+    expect(result.warnings).toEqual([]);
+    expect(barcodeRecord(result.dpl)).toMatch(/C12345678$/);
+  });
+
   it('centers the rendered footprint after a quarter-turn and rejects an impossible fit', () => {
     const rotated = renderDatamaxDpl(
       '{{barcode:barcode}}',

@@ -1,12 +1,5 @@
 import type { DynamicField } from './types.js';
-
-/** Looks up a dotted key the way the server's valueAt() does ("patient.hn"). */
-function valueAt(data: unknown, key: string): unknown {
-  return key.split('.').reduce<unknown>(
-    (current, part) => (current && typeof current === 'object' ? (current as Record<string, unknown>)[part] : undefined),
-    data,
-  );
-}
+import { readPayloadPath } from '@printerops/shared';
 
 /**
  * Preview-only: shows each field with the value a real job payload would give it.
@@ -23,7 +16,7 @@ export function applySampleData(fields: DynamicField[], json: string): { fields:
   if (!data || typeof data !== 'object' || Array.isArray(data)) return { fields, error: true };
   return {
     fields: fields.map((field) => {
-      const value = valueAt(data, field.key);
+      const value = readPayloadPath(data, field.key);
       return value == null || typeof value === 'object' ? field : { ...field, defaultValue: String(value) };
     }),
     error: false,

@@ -119,6 +119,18 @@ describe('resolveCallbackTemplate', () => {
     expect(resolveCallbackTemplate({ d: '$.nested.deep' }, sources)).toEqual({ d: 'value' });
   });
 
+  it('resolves paths through arrays of objects with bracket or dot indexes', () => {
+    const payload = {
+      prescriptions: [
+        { drug_name: 'Paracetamol', items: [{ code: 'A' }] },
+      ],
+    };
+    expect(resolveCallbackTemplate({
+      first: '$.prescriptions[0].drug_name',
+      second: '$.prescriptions.0.items.0.code',
+    }, { payload, result: {} })).toEqual({ first: 'Paracetamol', second: 'A' });
+  });
+
   it('drops a key whose token names nothing, matching what the receiver sees', () => {
     const preview = previewCallbackTemplate('{"gone": "$.absent"}', sources);
     expect(preview.ok && JSON.parse(preview.json)).toEqual({});

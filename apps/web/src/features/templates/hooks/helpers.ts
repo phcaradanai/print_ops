@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { qrQuietZoneMm, renderBarcodeSvg, type BarcodeKind, type BarcodeSymbology } from '../../../lib/barcode.js';
 import type { PaperProfileOption, SampleMode } from '../model/types.js';
-import { getOrientedPaperGeometry, resolveRenderTransform, resolveRenderTransformFrame, wrapHtmlWithRenderTransform } from '@printerops/shared';
+import { getOrientedPaperGeometry, readPayloadPath, resolveRenderTransform, resolveRenderTransformFrame, wrapHtmlWithRenderTransform, writePayloadPath } from '@printerops/shared';
 
 export const ENGINES = ['RAW_TEXT', 'DPL', 'ZPL', 'HTML', 'JSON_LAYOUT', 'TSPL', 'EPL', 'PDF_LIKE_PREVIEW'] as const;
 
@@ -25,7 +25,7 @@ export const ENGINE_ICON: Record<typeof ENGINES[number], TemplateIconName> = {
 const DEFAULT_BARCODE_HEIGHT_MM = 12;
 const DEFAULT_BARCODE_WIDTH_MM = 28;
 const DEFAULT_QR_SIZE_MM = 20;
-const COMBINED_PREVIEW_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.-]+)|([a-zA-Z0-9_.-]+))\s*\}\}/g;
+const COMBINED_PREVIEW_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]]+)|([a-zA-Z0-9_.\-\[\]]+))\s*\}\}/g;
 
 export function placeholdersOf(content: string): string[] {
   return Array.from(new Set(
@@ -54,17 +54,17 @@ export function buildSample(
   profile?: PaperProfileOption,
 ): Record<string, unknown> {
   if (mode === 'empty') return {};
-  const payload: Record<string, unknown> = {};
+  let payload: Record<string, unknown> = {};
   if (mode === 'profile') {
     if (!profile) return {};
     for (const field of profile.fields ?? []) {
-      if (field.key) payload[field.key] = field.defaultValue ?? field.label ?? field.key;
+      if (field.key) payload = writePayloadPath(payload, field.key, field.defaultValue ?? field.label ?? field.key);
     }
     return payload;
   }
-  for (const key of placeholdersOf(content)) payload[key] = defaultSampleFor(key);
+  for (const key of placeholdersOf(content)) payload = writePayloadPath(payload, key, defaultSampleFor(key));
   for (const extra of ['label', 'barcode', 'date', 'time', 'seq', 'hn_masked']) {
-    if (!(extra in payload)) payload[extra] = defaultSampleFor(extra);
+    if (!(extra in payload)) payload = writePayloadPath(payload, extra, defaultSampleFor(extra));
   }
   return payload;
 }
@@ -87,7 +87,7 @@ export function localPreview(
   function resolveToken(explicitKind: BarcodeKind | undefined, key: string): { html: string; raw: boolean } {
     const field = profile?.fields.find((f) => f.key === key);
     const kind = explicitKind ?? (field?.type === 'barcode' || field?.type === 'qrcode' ? field.type : undefined);
-    const value = sample[key];
+    const value = readPayloadPath(sample, key);
     if (kind) {
       if (value == null) return { html: `[${kind}: ${key}]`, raw: false };
       const svg = renderBarcodeSvg(String(value), kind, field?.barcodeSymbology);

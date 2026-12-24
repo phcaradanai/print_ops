@@ -136,4 +136,46 @@ describe('HTML rendering transforms', () => {
     const out = await new SimpleTemplateRenderer().renderPrintPayload(template, { patient: {}, ward: '7A' }, paper);
     expect(out.renderedPrintPayload).toContain('<p>HN-DEFAULT|7A</p>');
   });
+
+  it('renders object-array-object payload fields with bracket and dotted indexes', async () => {
+    const renderer = new SimpleTemplateRenderer();
+    const payload = {
+      patient: { name: 'Somchai' },
+      prescriptions: [
+        { drug_name: 'Paracetamol', code: '1234567890' },
+        { drug_name: 'Amoxicillin', code: '9876543210' },
+      ],
+    };
+    const template = {
+      ...makeTemplate(),
+      content: '<p>{{patient.name}}|{{prescriptions[0].drug_name}}|{{prescriptions.1.drug_name}}|{{qrcode:prescriptions[0].code}}</p>',
+    };
+    const print = await renderer.renderPrintPayload(template, payload, makePaper({ rotation: 0 }));
+    expect(print.renderedPrintPayload).toContain('<p>Somchai|Paracetamol|Amoxicillin|');
+    expect(print.renderedPrintPayload).toContain('data:image/svg+xml;base64,');
+    expect(print.warnings).toEqual([]);
+
+    const preview = await renderer.renderPreview(template, payload, makePaper({ rotation: 0 }));
+    expect(preview.renderedPreview).toContain('Somchai');
+    expect(preview.renderedPreview).toContain('Paracetamol');
+  });
+
+  it('applies field formats and defaults inside arrays without mutating the payload', async () => {
+    const base = { label: '', defaultValue: '', xMm: 0, yMm: 0, fontSize: 10, bold: false, color: '#000000', align: 'left' as const };
+    const paper = makePaper({ rotation: 0, fields: [
+      { ...base, id: 'd', key: 'prescriptions[0].date', type: 'date', dateFormat: 'DD/MM/BBBB' },
+      { ...base, id: 'n', key: 'prescriptions[0].total', type: 'number', decimals: 2, thousands: true, suffix: ' ฿' },
+      { ...base, id: 't', key: 'prescriptions[0].note', type: 'text', defaultValue: 'TAKE AFTER MEAL' },
+    ] });
+    const payload = { prescriptions: [{ date: '2026-11-12', total: 1234.5, note: '' }] };
+    const template = {
+      ...makeTemplate(),
+      content: '<p>{{prescriptions[0].date}}|{{prescriptions[0].total}}|{{prescriptions[0].note}}</p>',
+    };
+    const { renderedPrintPayload } = await new SimpleTemplateRenderer().renderPrintPayload(template, payload, paper);
+    expect(renderedPrintPayload).toContain('<p>12/11/2569|1,234.50 ฿|TAKE AFTER MEAL</p>');
+    expect(payload.prescriptions[0]!.date).toBe('2026-11-12');
+    expect(payload.prescriptions[0]!.total).toBe(1234.5);
+    expect(payload.prescriptions[0]!.note).toBe('');
+  });
 });

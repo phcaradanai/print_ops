@@ -14,7 +14,7 @@ import {
   formatRenderWarning,
   paperProfileForCell,
 } from '@printerops/domain';
-import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, hasFieldFormat, labelSymbolHtml, normaliseFieldRotation, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, type LabelGeometry } from '@printerops/shared';
+import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, hasFieldFormat, labelSymbolHtml, normaliseFieldRotation, readPayloadPath, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, writePayloadPath, type LabelGeometry } from '@printerops/shared';
 import { qrGeometry, renderBarcodeDataUri, renderZplQrGraphic } from './barcode-renderer.js';
 import { renderDatamaxDpl } from './datamax-dpl-renderer.js';
 
@@ -23,8 +23,9 @@ type CompiledTemplate = {
   content: string;
 };
 
-/** Plain `{{field}}` substitution — unchanged from before barcode/QR support. */
-const FIELD_PATTERN = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+/** `{{field}}` substitution. Keys can address nested objects and array items:
+ *  `patient.hn`, `prescriptions[0].drug_name` or `prescriptions.0.drug_name`. */
+const FIELD_PATTERN = /\{\{\s*([a-zA-Z0-9_.\-\[\]]+)\s*\}\}/g;
 
 /**
  * Matches EITHER an explicit `{{barcode:key}}` / `{{qrcode:key}}` (optionally
@@ -34,7 +35,7 @@ const FIELD_PATTERN = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
  * form only), [3]=symbology (explicit form only), [4]=key (plain form only).
  */
 const COMBINED_PATTERN =
-  /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.-]+)(?:\s*:\s*([a-zA-Z0-9_-]+))?|([a-zA-Z0-9_.-]+))\s*\}\}/g;
+  /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]]+)(?:\s*:\s*([a-zA-Z0-9_-]+))?|([a-zA-Z0-9_.\-\[\]]+))\s*\}\}/g;
 
 const DEFAULT_BARCODE_WIDTH_MM = 28;
 
@@ -90,24 +91,15 @@ function extractFields(content: string): string[] {
   return Array.from(new Set(Array.from(content.matchAll(FIELD_PATTERN)).map((m) => m[1] ?? '')));
 }
 
-function valueAt(payload: Record<string, unknown>, field: string): unknown {
-  return field.split('.').reduce<unknown>((current, part) => {
-    if (current && typeof current === 'object' && part in current) {
-      return (current as Record<string, unknown>)[part];
-    }
-    return undefined;
-  }, payload);
-}
-
 /** Fills keys the caller omitted (or sent empty) with the paper-profile field's defaultValue. */
 function withFieldDefaults(payload: Record<string, unknown>, paperProfile?: PaperProfile): Record<string, unknown> {
   let merged = payload;
   for (const f of paperProfile?.fields ?? []) {
     const key = f.key?.trim();
     if (!key || !f.defaultValue) continue;
-    const v = valueAt(merged, key);
-    // setAt writes "patient.hn" where valueAt reads it; a flat "patient.hn" key was never found.
-    if (v == null || v === '') merged = setAt(merged, key, f.defaultValue);
+    const v = readPayloadPath(merged, key);
+    // Write the default where the path reads it, including inside object arrays.
+    if (v == null || v === '') merged = writePayloadPath(merged, key, f.defaultValue);
   }
   return withFieldFormats(merged, paperProfile);
 }
@@ -118,21 +110,11 @@ function withFieldFormats(payload: Record<string, unknown>, paperProfile?: Paper
   for (const f of paperProfile?.fields ?? []) {
     const key = f.key?.trim();
     if (!key || !hasFieldFormat(f)) continue;
-    const v = valueAt(out, key);
+    const v = readPayloadPath(out, key);
     if (v == null || v === '' || typeof v === 'object') continue;
-    out = setAt(out, key, formatFieldValue(f, String(v)));
+    out = writePayloadPath(out, key, formatFieldValue(f, String(v)));
   }
   return out;
-}
-
-/** Copy-on-write set at a dotted path, so the caller's payload is never mutated. */
-function setAt(payload: Record<string, unknown>, path: string, value: unknown): Record<string, unknown> {
-  if (!path.includes('.')) return { ...payload, [path]: value };
-  const [head, ...rest] = path.split('.');
-  const child = payload[head!];
-  // Never overwrite a scalar the template may print on its own ({{patient}}).
-  if (child != null && (typeof child !== 'object' || Array.isArray(child))) return payload;
-  return { ...payload, [head!]: setAt((child ?? {}) as Record<string, unknown>, rest.join('.'), value) };
 }
 
 /**
@@ -147,7 +129,7 @@ function valueText(engine: string, value: unknown): string {
 function renderContent(content: string, payload: Record<string, unknown>, engine: string): { rendered: string; warnings: string[] } {
   const warnings: string[] = [];
   const rendered = content.replace(FIELD_PATTERN, (_raw, field: string) => {
-    const value = valueAt(payload, field);
+    const value = readPayloadPath(payload, field);
     if (value == null) {
       warnings.push(`Missing field: ${field}`);
       return '';
@@ -239,7 +221,7 @@ async function resolveBarcodeImages(
   const results = new Map<string, { dataUri?: string; quietZoneMm?: number; warning?: string }>();
   await Promise.all(
     Array.from(tokens.values()).map(async (tok) => {
-      const value = valueAt(payload, tok.key);
+      const value = readPayloadPath(payload, tok.key);
       if (value == null || value === '') {
         results.set(tok.raw, { warning: `Missing field: ${tok.key}` });
         return;
@@ -401,13 +383,13 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
           heightMm: tok.heightMm,
           sizeMm: tok.sizeMm,
           quietZoneMm: img.quietZoneMm,
-        }, tok.widthMm, String(valueAt(payload, tok.key)));
+        }, tok.widthMm, String(readPayloadPath(payload, tok.key)));
       });
     } else if (template.engine === 'ZPL') {
       // Zebra printers decode ^BC/^BQ natively — emit the real command so it
       // prints as an actual scannable barcode, not the raw text value.
       rendered = this.substituteRaw(template.content, payload, tokens, template.engine, (tok) => {
-        const value = valueAt(payload, tok.key);
+        const value = readPayloadPath(payload, tok.key);
         if (value == null) {
           warnings.push(`Missing field: ${tok.key}`);
           return '';
@@ -421,7 +403,7 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
       // command exactly as they would with a plain {{field}}; RAW_TEXT/
       // JSON_LAYOUT have no barcode capability to target at all.
       rendered = this.substituteRaw(template.content, payload, tokens, template.engine, (tok) => {
-        const value = valueAt(payload, tok.key);
+        const value = readPayloadPath(payload, tok.key);
         if (value == null) {
           warnings.push(`Missing field: ${tok.key}`);
           return '';
@@ -462,7 +444,7 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
     return content.replace(COMBINED_PATTERN, (raw, _kind, _explicitKey, _symbology, plainKey: string | undefined) => {
       const tok = tokens.get(raw);
       if (tok) return onToken(tok);
-      const value = plainKey ? valueAt(payload, plainKey) : undefined;
+      const value = plainKey ? readPayloadPath(payload, plainKey) : undefined;
       return value == null ? '' : valueText(engine, value);
     });
   }
@@ -499,7 +481,7 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
             heightMm: tok.heightMm,
             sizeMm: tok.sizeMm,
             quietZoneMm: img.quietZoneMm,
-          }, tok.widthMm, String(valueAt(payload, tok.key))) : '';
+          }, tok.widthMm, String(readPayloadPath(payload, tok.key))) : '';
         });
     } else if (tokens.size === 0) {
       body = escapeHtml(renderContent(template.content, payload, template.engine).rendered);
@@ -516,10 +498,10 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
             heightMm: tok.heightMm,
             sizeMm: tok.sizeMm,
             quietZoneMm: img.quietZoneMm,
-          }, tok.widthMm, String(valueAt(payload, tok.key))) : `<span class="tpl-preview-missing">[${escapeHtml(tok.kind)}: ${escapeHtml(tok.key)}]</span>`;
+          }, tok.widthMm, String(readPayloadPath(payload, tok.key))) : `<span class="tpl-preview-missing">[${escapeHtml(tok.kind)}: ${escapeHtml(tok.key)}]</span>`;
         } else {
           const plainKey = m[4];
-          const value = plainKey ? valueAt(payload, plainKey) : undefined;
+          const value = plainKey ? readPayloadPath(payload, plainKey) : undefined;
           body += escapeHtml(value == null ? '' : String(value));
         }
         lastIndex = idx + m[0].length;

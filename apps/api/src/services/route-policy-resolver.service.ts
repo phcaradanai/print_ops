@@ -1,5 +1,5 @@
 import type { JobPriority, WebhookRoutePolicy } from '@printerops/domain';
-import { ValidationError } from '@printerops/shared';
+import { readPayloadPath, ValidationError } from '@printerops/shared';
 
 export interface ResolvedRoute {
   printerCode: string;
@@ -9,13 +9,7 @@ export interface ResolvedRoute {
 }
 
 function fieldValue(payload: Record<string, unknown>, path: string): unknown {
-  const clean = path.startsWith('$.') ? path.slice(2) : path;
-  return clean.split('.').reduce<unknown>((current, part) => {
-    if (current && typeof current === 'object' && part in current) {
-      return (current as Record<string, unknown>)[part];
-    }
-    return undefined;
-  }, payload);
+  return readPayloadPath(payload, path);
 }
 
 function resolveMapping(mapping: Record<string, unknown>, payload: Record<string, unknown>, key: string): string {
