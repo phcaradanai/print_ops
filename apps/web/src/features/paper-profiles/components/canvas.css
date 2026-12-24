@@ -158,7 +158,7 @@
   /* Below the resize grips: on a field shorter than ~12 mm the rotation grip's
      box and the `e` grip's box can meet, and the resize must win that sliver —
      the operator aiming at an edge midpoint is resizing, not turning. */
-  z-index: 5;
+  z-index: var(--layer-canvas-handle);
 }
 
 /* Pressed: the grip is holding the field while the pointer orbits the anchor. */
@@ -185,7 +185,7 @@
   border-radius: 2px;
   background: var(--neutral-surface);
   touch-action: none;
-  z-index: 6;
+  z-index: var(--layer-canvas-handle);
 }
 
 .paper-profiles-page .pp-resize-grip:hover {
@@ -209,13 +209,13 @@
   background: var(--state-warning-surface);
   color: var(--state-warning-text);
   pointer-events: none;
-  z-index: 7;
+  z-index: var(--layer-canvas-overlay);
 }
 
 /* Field context menu: fixed so it is not clipped by the viewport scroller. */
 .pp-field-menu {
   position: fixed;
-  z-index: var(--studio-z-overlay, 20);
+  z-index: var(--layer-popover);
   display: flex;
   min-width: 12rem;
   flex-direction: column;
@@ -275,7 +275,7 @@
  */
 .pp-canvas-layout-warning {
   position: absolute;
-  z-index: 4;
+  z-index: var(--layer-canvas-overlay);
   box-sizing: border-box;
   pointer-events: none;
   border-inline-start: 2px solid var(--state-danger-text);
@@ -321,7 +321,7 @@
  */
 .pp-canvas-field-overflow {
   position: absolute;
-  z-index: 5;
+  z-index: var(--layer-canvas-overlay);
   box-sizing: border-box;
   pointer-events: none;
   border: 1px dashed var(--state-danger-text);
@@ -336,7 +336,7 @@
   box-sizing: border-box;
   border: 1px dashed var(--pp-canvas-outline);
   pointer-events: none;
-  z-index: 0;
+  z-index: var(--layer-canvas);
 }
 
 /* The first cell is the design surface: the fields the operator edits live here
@@ -356,7 +356,7 @@
     transparent 2px 5px
   );
   pointer-events: none;
-  z-index: 0;
+  z-index: var(--layer-canvas);
 }
 
 /* Inline width/height carry the real overflow; these are the floor. */
@@ -497,7 +497,7 @@
  */
 .pp-canvas-snap-guide {
   position: absolute;
-  z-index: 5;
+  z-index: var(--layer-canvas-overlay);
   pointer-events: none;
 }
 

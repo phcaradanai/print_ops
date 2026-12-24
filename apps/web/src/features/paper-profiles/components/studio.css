@@ -23,7 +23,6 @@
 .studio-shell {
   --studio-rail-width: 16rem;
   --studio-inspector-width: 24rem;
-  --studio-z-overlay: 20;
   --studio-bar-gap: var(--spacing-sm);
   display: flex;
   min-width: 0;
@@ -523,7 +522,7 @@
   .studio-shell__inspector {
     position: absolute;
     inset-block: 0;
-    z-index: var(--studio-z-overlay);
+    z-index: var(--layer-panel);
     width: min(var(--studio-inspector-width), 86vw);
     max-width: 100%;
     box-shadow: var(--shadow-floating);

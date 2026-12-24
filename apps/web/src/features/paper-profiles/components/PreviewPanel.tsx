@@ -9,9 +9,8 @@ import { paperRectMm } from '../model/fieldPlacement.js';
 import { displayValue, toPixels } from '../model/units.js';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection.js';
 import { CanvasToolbar, type CanvasOptions } from './CanvasToolbar.js';
-import { RULER_THICKNESS_PX, measureFieldBoxes, measureSelectionBoundsMm, PaperCanvas, RulerSheet } from './PaperCanvas.js';
+import { RULER_THICKNESS_PX, measureSelectionBoundsMm, PaperCanvas, RulerSheet } from './PaperCanvas.js';
 import { measureFieldBoxesOnSheet } from '../model/canvasFieldDom.js';
-import { PropertiesPanel } from './PropertiesPanel.js';
 import { IconButton } from './editorPrimitives.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
@@ -37,18 +36,36 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   const marquee = useMarqueeSelection(sheetRef, editor.selectedFieldIds, editor.setSelection);
   // Right-click menu: pointer position plus the field it belongs to.
   const [fieldMenu, setFieldMenu] = useState<{ x: number; y: number; fieldId: string } | null>(null);
+  const fieldMenuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!fieldMenu) return;
     const close = () => setFieldMenu(null);
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') close();
     };
+    // A viewport reflow or scroll invalidates a pointer-anchored menu: close it
+    // rather than leave it hovering over a field that moved beneath it.
     window.addEventListener('pointerdown', close);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, true);
     return () => {
       window.removeEventListener('pointerdown', close);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', close);
+      window.removeEventListener('scroll', close, true);
     };
+  }, [fieldMenu]);
+  // Keep the fixed menu inside the viewport. The pointer can be at the last
+  // pixel of a 390px screen, where an unclamped 12rem menu would be mostly cut
+  // off; the adjusted position is measured from the rendered sheet.
+  useLayoutEffect(() => {
+    if (!fieldMenu || !fieldMenuRef.current) return;
+    const rect = fieldMenuRef.current.getBoundingClientRect();
+    const margin = 8;
+    const x = Math.max(margin, Math.min(fieldMenu.x, window.innerWidth - rect.width - margin));
+    const y = Math.max(margin, Math.min(fieldMenu.y, window.innerHeight - rect.height - margin));
+    if (x !== fieldMenu.x || y !== fieldMenu.y) setFieldMenu({ ...fieldMenu, x, y });
   }, [fieldMenu]);
   // Fit within the panel's ~560px box, but never scale past true physical
   // size — see CSS_PX_PER_MM for why an uncapped auto-fit isn't safe to use
@@ -123,6 +140,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   const __ppTree = (
     <div className="pp-preview-panel">
       <div className="pp-preview-panel__body">
+        <CanvasToolbar editor={editor} options={options} setOptions={setOptions} onExpand={popups.openFullPreview} t={t} />
         <div className="pp-preview-header">
           <div><span className="pp-preview-header__title">{t('page.paperProfiles.labelCanvas')}</span>
             <span className="pp-preview-header__subtitle">{t('page.paperProfiles.canvasDragHint')}</span></div>
@@ -154,7 +172,6 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
             </div>
           </div>
         </div>
-        <CanvasToolbar editor={editor} options={options} setOptions={setOptions} onExpand={popups.openFullPreview} t={t} />
         <div className="pp-preview-stage"
           onContextMenu={(event) => {
             const target = event.target as HTMLElement | null;
@@ -261,13 +278,11 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
           <span>{t('page.paperProfiles.quickScale')}: {effectiveScale.toFixed(2)}x ({actualSizePercent(effectiveScale)}% {t('page.paperProfiles.actualSize')})</span>
           <span>{t('page.paperProfiles.quickFields')}: {ux.dynamicFields.length}</span>
         </div>
-        <PropertiesPanel editor={editor} t={t}
-          snapOptions={options} onSnapOptionsChange={setOptions}
-          measureSelection={() => measureFieldBoxes(sheetRef.current, effectiveScale, geometry, editor.selectedFieldIds)} />
       </div>
 
       {fieldMenu && (
         <div
+          ref={fieldMenuRef}
           className="pp-field-menu"
           role="menu"
           aria-label={t('page.paperProfiles.fieldMenu')}

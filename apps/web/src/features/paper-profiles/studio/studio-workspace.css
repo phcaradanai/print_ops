@@ -82,7 +82,7 @@ html[data-pp-studio='on'] .app-main {
   border-radius: var(--rounded-md);
   background: transparent;
   color: var(--neutral-text-muted);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -107,8 +107,9 @@ html[data-pp-studio='on'] .app-main {
 
 .pp-studio__doc-name {
   overflow: hidden;
-  max-width: 34ch;
-  font-size: var(--font-size-body);
+  min-width: 0;
+  max-width: none;
+  font-size: var(--font-body-size);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -118,7 +119,7 @@ html[data-pp-studio='on'] .app-main {
   overflow: hidden;
   max-width: 34ch;
   color: var(--neutral-text-muted);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -143,7 +144,7 @@ html[data-pp-studio='on'] .app-main {
   border-radius: calc(var(--rounded-md) - 2px);
   background: transparent;
   color: var(--neutral-text-muted);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   white-space: nowrap;
   cursor: pointer;
 }
@@ -193,7 +194,7 @@ html[data-pp-studio='on'] .app-main {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  z-index: 30;
+  z-index: var(--layer-popover);
   display: flex;
   min-width: 14rem;
   flex-direction: column;
@@ -210,7 +211,7 @@ html[data-pp-studio='on'] .app-main {
   border-radius: var(--rounded-sm);
   background: transparent;
   color: var(--neutral-text);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   text-align: start;
   cursor: pointer;
 }
@@ -258,7 +259,7 @@ html[data-pp-studio='on'] .app-main {
   overflow: hidden;
   border-bottom: var(--pp-hairline);
   color: var(--neutral-text-muted);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
@@ -291,14 +292,14 @@ html[data-pp-studio='on'] .app-main {
 .pp-studio__layer {
   display: flex;
   width: 100%;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--spacing-xs);
   padding: 5px var(--spacing-xs);
   border: 0;
   border-radius: var(--rounded-sm);
   background: transparent;
   color: var(--neutral-text);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   text-align: start;
   cursor: pointer;
 }
@@ -317,11 +318,13 @@ html[data-pp-studio='on'] .app-main {
   width: 16px;
   height: 16px;
   flex: 0 0 auto;
+  margin-top: 1px;
   place-items: center;
+  line-height: 1;
   border-radius: 3px;
   background: var(--neutral-subtle);
   color: var(--neutral-text-muted);
-  font-size: var(--font-size-caption, var(--font-size-label));
+  font-size: var(--font-mono-size, var(--font-label-size));
   font-weight: 700;
 }
 
@@ -343,7 +346,7 @@ html[data-pp-studio='on'] .app-main {
 .pp-studio__empty {
   padding: var(--spacing-md) var(--spacing-sm);
   color: var(--neutral-text-muted);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   overflow-wrap: anywhere;
 }
 
@@ -351,7 +354,7 @@ html[data-pp-studio='on'] .app-main {
   position: absolute;
   top: 0;
   bottom: 0;
-  z-index: 4;
+  z-index: var(--layer-panel);
   width: 5px;
   cursor: col-resize;
 }
@@ -374,7 +377,7 @@ html[data-pp-studio='on'] .app-main {
   flex: 1 1 auto;
   flex-direction: column;
   gap: var(--spacing-md);
-  padding: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-sm) var(--spacing-lg);
   overflow: auto;
 }
 
@@ -394,7 +397,7 @@ html[data-pp-studio='on'] .app-main {
 .pp-studio__disclosure > summary {
   margin: 0;
   color: var(--neutral-text-muted);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -420,7 +423,7 @@ html[data-pp-studio='on'] .app-main {
   border-radius: var(--rounded-sm);
   background: var(--neutral-surface);
   color: var(--neutral-text);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
 }
 
 .pp-studio__disclosure {
@@ -523,10 +526,11 @@ html[data-pp-studio='on'] .app-main {
 .pp-studio__reopen {
   position: absolute;
   top: 50%;
-  z-index: 6;
+  z-index: var(--layer-panel);
   display: grid;
   width: 16px;
   height: 44px;
+  padding: 0;
   place-items: center;
   border: var(--pp-hairline);
   border-radius: var(--rounded-sm);
@@ -614,7 +618,7 @@ html[data-pp-studio='on'] .app-main {
   position: absolute;
   right: var(--spacing-md);
   bottom: var(--spacing-md);
-  z-index: 6;
+  z-index: var(--layer-panel);
   padding: 0;
   border: 0;
   background: transparent;
@@ -633,13 +637,6 @@ html[data-pp-studio='on'] .app-main {
 
 .pp-studio .pp-preview-stage__meta,
 .pp-studio .pp-preview-quick-info {
-  display: none;
-}
-
-/* The inspector is a panel, not something painted on top of the paper: the
-   canvas panel must not carry a second copy of it. */
-.pp-studio .pp-preview-panel .pp-props,
-.pp-studio .pp-preview-stage .pp-props {
   display: none;
 }
 
@@ -674,7 +671,7 @@ html[data-pp-studio='on'] .app-main {
   position: absolute;
   right: var(--spacing-md);
   bottom: var(--spacing-md);
-  z-index: 6;
+  z-index: var(--layer-panel);
   display: flex;
   align-items: center;
   gap: 2px;
@@ -687,7 +684,7 @@ html[data-pp-studio='on'] .app-main {
 
 .pp-studio .pp-canvas-zoom__value {
   min-width: 3.5rem;
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   font-variant-numeric: tabular-nums;
 }
 
@@ -725,7 +722,7 @@ html[data-pp-studio='on'] .app-main {
 .pp-studio .pp-form-section__title {
   margin: 0 0 var(--spacing-2xs);
   color: var(--neutral-text-muted);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -753,7 +750,7 @@ html[data-pp-studio='on'] .app-main {
   border-top: var(--pp-hairline);
   background: var(--neutral-surface);
   color: var(--neutral-text-muted);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
@@ -816,9 +813,6 @@ html[data-pp-studio='on'] .app-main {
     width: 15rem !important;
   }
 
-  .pp-studio__doc-name {
-    max-width: 18ch;
-  }
 }
 
 /* Phone: three columns do not fit, so the panels become drawers over the canvas.
@@ -830,17 +824,24 @@ html[data-pp-studio='on'] .app-main {
     position: absolute;
     top: 0;
     bottom: 0;
-    z-index: 12;
-    width: min(20rem, 86vw) !important;
+    z-index: var(--layer-panel);
     box-shadow: 0 8px 24px color-mix(in srgb, var(--neutral-text) 18%, transparent);
   }
 
+  /* Two drawers may be open at once (the desktop default is both). On a phone
+     they share the width instead of stacking: the inspector used to cover 82 %
+     of the rail, leaving a sliver of unreadable layer names and no canvas. */
   .pp-studio__rail {
     left: 0;
+    width: min(8.5rem, 34vw) !important;
   }
 
   .pp-studio__inspector {
     right: 0;
+    /* Fill what the rail does not use, capped at the desktop width. At 390 px
+       this removes the 7 px canvas sliver that showed fragments of label text
+       between the two panels; above ~456 px a real canvas strip appears. */
+    width: min(20rem, calc(100% - min(8.5rem, 34vw))) !important;
   }
 
   .pp-studio__resize {
@@ -864,7 +865,7 @@ html[data-pp-studio='on'] .app-main {
 .pp-studio-dialog {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: var(--layer-dialog);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -985,7 +986,7 @@ html[data-pp-studio='on'] .app-main {
   position: absolute;
   bottom: calc(var(--pp-status-height) + var(--spacing-sm));
   left: 50%;
-  z-index: 20;
+  z-index: var(--layer-toast);
   display: flex;
   max-width: min(40rem, 80vw);
   align-items: center;
@@ -996,7 +997,7 @@ html[data-pp-studio='on'] .app-main {
   background: var(--neutral-surface);
   box-shadow: var(--shadow-lg);
   color: var(--neutral-text);
-  font-size: var(--font-size-label);
+  font-size: var(--font-label-size);
   transform: translateX(-50%);
   overflow-wrap: anywhere;
 }
@@ -1190,12 +1191,10 @@ html[data-pp-studio='on'] .app-main {
    state at every width. The canvas keeps its share: the fit fix above hands it the
    79 px the phantom first fit was throwing away. */
 .pp-studio__layer-name {
-  display: -webkit-box;
-  overflow: hidden;
-  overflow-wrap: break-word;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
+  display: block;
+  overflow: visible;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
   white-space: normal;
   text-overflow: clip;
 }
@@ -1223,11 +1222,6 @@ html[data-pp-studio='on'] .app-main {
 .pp-studio .pp-props select,
 .pp-studio .pp-form-panel select {
   text-overflow: clip;
-}
-
-/* Layer names get a tooltip instead of a mid-word cut. */
-.pp-studio__layer-name {
-  max-width: 100%;
 }
 
 /* Geometry notes are whole sentences ("ความกว้างมาจากการวัดข้อความที่จะพิมพ์" — "the
@@ -1297,4 +1291,152 @@ html[data-pp-studio='on'] .app-main {
   height: auto !important;
   min-height: 0 !important;
   max-height: none !important;
+}
+
+
+/* ── Responsive studio chrome ────────────────────────────────── */
+
+/* The document title must never be guillotined by a fixed character cap. Below
+   1200 px the title wraps and the secondary meta line yields: the profile name
+   is the identity, the dimensions are repeated in the status bar. */
+@media (max-width: 1200px) {
+  .pp-studio__bar {
+    height: auto;
+    min-height: var(--pp-bar-height);
+    flex: 0 0 auto;
+    padding-block: 4px;
+  }
+
+  .pp-studio__doc-name {
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    line-height: 1.2;
+  }
+
+  .pp-studio__doc-meta {
+    display: none;
+  }
+}
+
+/* Phone / narrow tablet: the toolbar is three rows rather than a single
+   390 px line that silently clipped Save and Presets. Nothing is hidden from
+   pointer or keyboard users; the rows simply wrap. */
+@media (max-width: 720px) {
+  .pp-studio__bar {
+    height: auto;
+    min-height: var(--pp-bar-height);
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 4px var(--spacing-sm);
+    padding: 4px var(--spacing-sm);
+  }
+
+  .pp-studio__bar-start {
+    width: 100%;
+    flex: 1 1 100%;
+    overflow: visible;
+  }
+
+  .pp-studio__modes {
+    margin-inline: 0;
+  }
+
+  .pp-studio__bar-end {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+  }
+
+  /* The status line wraps at narrow widths. Its buttons are status-bar scale,
+     not touch-primary controls: the page-wide 44 px floor made the zoom cluster
+     44 px tall inside a 26 px bar, so it overflowed the bar vertically as well. */
+  .pp-studio__status {
+    height: auto;
+    min-height: var(--pp-status-height);
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding-block: 2px;
+  }
+
+  .pp-studio__status button,
+  .pp-studio__status .pp-studio__zoom button {
+    width: 22px;
+    height: 20px;
+    min-width: 0;
+    min-height: 20px;
+  }
+
+  .pp-studio__status .pp-studio__zoom {
+    height: 20px;
+  }
+
+  .pp-studio__status .pp-studio__status-toggle {
+    display: inline-flex;
+    width: auto;
+    height: 20px;
+    min-height: 20px;
+    align-items: center;
+    padding-block: 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .pp-studio__modes {
+    flex: 1 1 100%;
+  }
+
+  .pp-studio__status {
+    gap: 2px var(--spacing-sm);
+  }
+
+  .pp-studio__zoom-value {
+    min-width: 3rem;
+  }
+}
+
+/* The status bar keeps status-bar scale controls at every width where the page-wide
+   touch rule would otherwise blow its 26 px row apart. */
+@media (max-width: 1024px) {
+  .pp-studio__status {
+    height: auto;
+    min-height: var(--pp-status-height);
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    row-gap: 2px;
+    padding-block: 2px;
+  }
+
+  .pp-studio__status button,
+  .pp-studio__status .pp-studio__zoom button {
+    width: 22px;
+    height: 20px;
+    min-width: 0;
+    min-height: 20px;
+  }
+
+  .pp-studio__status .pp-studio__zoom { height: 20px; }
+
+  .pp-studio__status .pp-studio__status-toggle {
+    display: inline-flex;
+    width: auto;
+    height: 20px;
+    min-height: 20px;
+    align-items: center;
+    padding-block: 0;
+  }
+}
+
+/* Linked/actual output may be larger than a narrow Split View pane. Let the pane
+   scroll and keep the sheet at its physical aspect ratio; max-width: 100% used to
+   squeeze only the width, which distorted the paper at an extreme divider drag. */
+.pp-studio .print-preview__stage {
+  overflow: auto;
+}
+
+.pp-studio .print-preview__paper {
+  max-width: none;
+  max-height: none;
 }

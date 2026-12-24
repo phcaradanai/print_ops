@@ -9,7 +9,7 @@
 .paper-profiles-page .pp-page-header--editor {
   position: sticky;
   top: calc(var(--spacing-sm) * -1);
-  z-index: 35;
+  z-index: var(--layer-sticky);
   align-items: center;
   min-height: 4.5rem;
   margin: calc(var(--spacing-sm) * -1) 0 var(--spacing-lg);
@@ -187,7 +187,7 @@
 
 .paper-profiles-page .pp-canvas-toolbar {
   position: relative;
-  z-index: 8;
+  z-index: var(--layer-canvas-overlay);
   display: flex;
   flex: 0 0 auto;
   align-items: center;
@@ -233,7 +233,7 @@
 .paper-profiles-page .pp-preview-stage__meta {
   position: sticky;
   top: 0;
-  z-index: 4;
+  z-index: var(--layer-canvas-overlay);
   display: flex;
   flex-shrink: 0;
   width: fit-content;
@@ -280,7 +280,7 @@
 .paper-profiles-page .pp-command-bar {
   position: sticky;
   top: 0;
-  z-index: 15;
+  z-index: var(--layer-sticky);
   display: grid !important;
   flex: 0 0 auto;
   grid-template-columns: minmax(0, 1fr);
@@ -368,10 +368,6 @@
 .paper-profiles-page .pp-field-row.is-selected {
   background: var(--state-info-surface) !important;
   box-shadow: inset 3px 0 0 var(--primary-strong), 0 0 0 2px rgba(37, 99, 235, 0.12);
-}
-
-.paper-profiles-page .ui-drawer-layer {
-  z-index: 70;
 }
 
 .paper-profiles-page .ui-drawer {
@@ -621,10 +617,8 @@
 .paper-profiles-page .pp-props__header--field strong {
   order: -1;
   flex: 1 1 100%;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+  display: block;
+  overflow: visible;
   white-space: normal;
   overflow-wrap: anywhere;
   text-overflow: clip;
@@ -653,12 +647,12 @@
  * (`gripStyle`), so the handle is fully outside the printed box — a press on the
  * field's leading edge or lower-left corner is a move, not a resize. The old
  * 10 px handle plus a 6 px `::before` inset covered 22 × 22 px of the field. */
-.paper-profiles-page .pp-resize-handle { border: 1.5px solid var(--primary); border-radius: 2px; background: var(--neutral-surface); z-index: 5; }
+.paper-profiles-page .pp-resize-handle { border: 1.5px solid var(--primary); border-radius: 2px; background: var(--neutral-surface); z-index: var(--layer-canvas-handle); }
 .paper-profiles-page .pp-resize-handle--right { cursor: nwse-resize; }
 .paper-profiles-page .pp-resize-handle--left { cursor: nesw-resize; }
 
 /* Figma-style marquee: drag on empty canvas space to select fields. */
-.paper-profiles-page .pp-marquee { border: 1px solid var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); pointer-events: none; z-index: 20; }
+.paper-profiles-page .pp-marquee { border: 1px solid var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); pointer-events: none; z-index: var(--layer-canvas-marquee); }
 
 /* The Studio shell fills the editor page. It needs a definite height: without one,
    its 100% resolves to content height, the page scrolls, and the sheet slides under

@@ -105,9 +105,12 @@ describe('D3 — the field name gets room beside five actions', () => {
     }
   });
 
-  it('wraps the name to two lines in the 288 px inspector', () => {
+  it('wraps the full name in the 288 px inspector without clamping it', () => {
     const rule = block(editorCss, '.paper-profiles-page .pp-props__header--field strong {');
-    expect(rule).toContain('-webkit-line-clamp: 2');
+    // The old two-line clamp truncated a three-line field name by 20 px. The
+    // header wraps to as many lines as the name needs and the actions follow.
+    expect(rule).not.toContain('-webkit-line-clamp');
+    expect(rule).toContain('overflow: visible');
     expect(rule).toContain('flex: 1 1 100%');
     expect(rule).toContain('white-space: normal');
     expect(block(editorCss, '.paper-profiles-page .pp-props__header--field {')).toContain('flex-wrap: wrap');

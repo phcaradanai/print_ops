@@ -440,7 +440,17 @@ async function capture(page: Page, viewport: { width: number; height: number }, 
   expect(evidence.topbar.visible, `${name}: the shell top bar stays visible`).toBe(true);
   expect(evidence.page.scrolls, `${name}: the page does not scroll`).toBe(false);
   expect(evidence.editorToolbar.visibleToolbarCount, `${name}: exactly one toolbar inside the editor`).toBe(1);
-  expect(evidence.editorToolbar.height, `${name}: the editor toolbar keeps its 44 px height`).toBe(44);
+  // 44 px on one row; on narrow viewports the bar wraps rather than clipping its
+  // actions (UI audit fix), so assert the contract: at least one 44 px row, never
+  // more than two rows, and never clipped.
+  expect(evidence.editorToolbar.height, `${name}: the editor toolbar is at least one 44 px row`).toBeGreaterThanOrEqual(44);
+  expect(evidence.editorToolbar.height, `${name}: the editor toolbar never exceeds two rows`).toBeLessThanOrEqual(88);
+  expect(evidence.editorToolbar.box, `${name}: the editor toolbar has a box`).not.toBeNull();
+  expect(evidence.editorToolbar.box!.x, `${name}: the editor toolbar starts inside the viewport`).toBeGreaterThanOrEqual(0);
+  expect(
+    evidence.editorToolbar.box!.x + evidence.editorToolbar.box!.w,
+    `${name}: the editor toolbar ends inside the viewport (wrapped, not clipped)`
+  ).toBeLessThanOrEqual(viewport.width + 1);
   expect(evidence.status.visible, `${name}: the status bar is present`).toBe(true);
   expect(evidence.status.height, `${name}: the status bar keeps its 26 px height`).toBe(26);
   for (const pane of evidence.panes) {

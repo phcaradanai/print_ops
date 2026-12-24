@@ -213,12 +213,16 @@ describe('D5 — the rail shows ordinary layer names whole', () => {
     expect(RAIL_MIN_PX).toBeLessThan(RAIL_MAX_PX);
   });
 
-  it('wraps a longer name onto two lines instead of ellipsizing it', () => {
+  it('wraps a longer name without clamping or ellipsizing it', () => {
     const names = blocks(STUDIO_CSS, '.pp-studio__layer-name');
     expect(names.length).toBeGreaterThan(0);
-    expect(names.join('\n')).toContain('-webkit-line-clamp: 2');
+    // A layer name is operator-authored data, so it may take as many lines as
+    // it needs: the two-line clamp cut the end of realistic long names (and the
+    // Thai string in the audit fixture) with no way to read it.
+    expect(names.join('\n')).not.toContain('-webkit-line-clamp');
+    expect(names.join('\n')).toContain('overflow: visible');
     expect(names.join('\n')).toContain('white-space: normal');
-    expect(names.join('\n')).toContain('overflow-wrap: break-word');
+    expect(names.join('\n')).toContain('overflow-wrap: anywhere');
     expect(names.join('\n')).toContain('text-overflow: clip');
   });
 

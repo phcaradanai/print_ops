@@ -45,6 +45,29 @@
   --control-height-standard: 38px;
   --control-height-touch: 44px;
 
+  /* -- layering contract ------------------------------------------------------
+     One ordered scale for every floating surface in the product. A component
+     chooses a layer by role, never by a number: if two surfaces overlap, the
+     relationship is wrong or one of them belongs in a portal, not a bigger
+     z-index. The canvas sub-layers are ordered within the sheet's own stacking
+     context (cells and artwork < guides < fields < handles < overlays); panel
+     chrome starts at 20 so a drawer always clears the canvas, popovers clear the
+     panels, dialogs clear the popovers, and toasts clear everything because a
+     transient message must never be hidden by the surface that caused it. */
+  --layer-canvas: 0;
+  --layer-canvas-guide: 1;
+  --layer-canvas-field: 2;
+  --layer-canvas-handle: 3;
+  --layer-canvas-overlay: 4;
+  --layer-canvas-marquee: 5;
+  --layer-panel: 20;
+  --layer-sticky: 25;
+  --layer-popover: 40;
+  --layer-tooltip: 50;
+  --layer-dialog: 60;
+  --layer-dialog-content: 61;
+  --layer-toast: 70;
+
   /* Device / service condition. Distinct from job status (statusColors.ts),
      which must render the server's literal string. Three pages each carried
      their own disagreeing copy of this map before it moved here. */
@@ -179,7 +202,7 @@ body {
   position: fixed;
   top: var(--spacing-sm);
   left: var(--spacing-sm);
-  z-index: 101;
+  z-index: calc(var(--layer-toast) + 1);
   padding: var(--spacing-sm) var(--spacing-md);
   border-radius: var(--rounded-sm);
   background: var(--neutral-deep);
@@ -1311,7 +1334,7 @@ body {
 .paper-preview-modal {
   position: fixed;
   inset: 0;
-  z-index: 200;
+  z-index: var(--layer-dialog);
   padding: 1rem;
   background: rgba(17, 24, 39, 0.72);
   display: grid;
@@ -1642,7 +1665,7 @@ body {
 
 .paper-preview-modal__alignment {
   position: relative;
-  z-index: 2;
+  z-index: var(--layer-canvas-overlay);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -1705,6 +1728,11 @@ body {
   .paper-preview-modal__controls {
     border-top: 1px solid var(--neutral-border-strong);
     border-left: 0;
+    overflow-y: auto;
+  }
+
+  .paper-preview-modal__field-list {
+    overflow: visible;
   }
 
   .paper-preview-modal__toolstrip {
@@ -2152,16 +2180,7 @@ body {
      the header height changes, this is the one place to change with it. */
   --pp-editor-offset: 200px;
   --pp-panel-min-h: min(620px, calc(100vh - 220px));
-  /* Local layering scale. Nothing in this page may invent a z-index outside it:
-     the FE-02A clipping defects were caused by overflow ancestors, not by
-     insufficient z-index, and raising numbers hides that. */
-  --pp-z-canvas-guide: 3;
-  --pp-z-canvas-field: 4;
-  --pp-z-sticky-bar: 12;
-  --pp-z-menu: 20;
-  --pp-z-note: 50;
-  --pp-z-drawer-backdrop: 99;
-  --pp-z-drawer: 100;
+  /* Layering is product-wide: see the --layer-* contract in :root. */
   --pp-space-1: 0.25rem;
   --pp-space-2: 0.5rem;
   --pp-space-3: 0.75rem;
@@ -2206,7 +2225,8 @@ body {
   position: fixed;
   top: var(--spacing-lg);
   left: 50%;
-  z-index: var(--pp-z-note);
+  z-index: var(--layer-toast);
+  pointer-events: none;
   display: inline-flex;
   align-items: center;
   gap: var(--spacing-sm);
@@ -2368,7 +2388,7 @@ body {
 .pp-command-bar {
   position: sticky;
   top: 0;
-  z-index: 12;
+  z-index: var(--layer-sticky);
   display: flex;
   align-items: center;
   gap: var(--pp-space-2);
@@ -2452,15 +2472,19 @@ body {
 }
 
 .pp-presets-menu {
-  position: fixed;
-  top: 4rem;
+  /* Anchored to the trigger, not to the viewport: the old fixed top/right pair
+     detached the sheet from its button and made it overlap the toolbar it was
+     opened from. The toolbar does not clip, so no portal is needed. */
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
   left: auto;
-  right: 0.75rem;
-  z-index: 20;
+  z-index: var(--layer-popover);
   display: grid;
   grid-template-columns: repeat(2, minmax(170px, 1fr));
   gap: var(--pp-space-1);
   width: min(520px, calc(100vw - 2rem));
+  max-width: calc(100vw - 1rem);
   padding: var(--pp-space-2);
   border: 1px solid var(--neutral-border);
   border-radius: var(--rounded-md, 6px);
@@ -2713,7 +2737,7 @@ body {
   position: absolute;
   top: calc(100% + 5px);
   left: 0;
-  z-index: 8;
+  z-index: var(--layer-canvas-overlay);
   padding: 0.2rem 0.35rem;
   border-radius: var(--rounded-sm, 4px);
   background: var(--neutral-inverse);
@@ -2851,12 +2875,8 @@ body {
   }
 
   .pp-presets-menu {
-    position: fixed;
-    top: auto;
-    right: 0.75rem;
-    bottom: 0.75rem;
     grid-template-columns: 1fr;
-    width: min(360px, calc(100vw - 1.5rem));
+    width: min(360px, calc(100vw - 1rem));
   }
 
   .pp-library-filter select {

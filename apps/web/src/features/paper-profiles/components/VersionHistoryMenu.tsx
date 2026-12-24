@@ -37,7 +37,7 @@ export function VersionHistoryMenu({ editor, t, onRestored }: { editor: PaperPro
       <IconButton icon={<span aria-hidden="true">⟲</span>} label={t('page.paperProfiles.versionHistory')} active={open} onClick={toggle} />
       {open && (
         <div role="dialog" aria-label={t('page.paperProfiles.versionHistory')} className="ui-card"
-          style={{ position: 'absolute', right: 0, top: '100%', zIndex: 30, width: 320, maxHeight: 360, overflow: 'auto', padding: '0.5rem', background: 'var(--neutral-surface, #fff)', boxShadow: '0 8px 24px rgb(0 0 0 / 0.15)' }}>
+          style={{ position: 'absolute', right: 0, top: '100%', zIndex: 'var(--layer-popover)', width: 320, maxHeight: 360, overflow: 'auto', padding: '0.5rem', background: 'var(--neutral-surface, #fff)', boxShadow: '0 8px 24px rgb(0 0 0 / 0.15)' }}>
           {dirty && <p style={{ margin: '0 0 0.5rem' }}><small>{t('page.paperProfiles.versionSaveFirst')}</small></p>}
           {error && <p role="alert" style={{ margin: 0, color: 'var(--state-danger-text)' }}><small>{error}</small></p>}
           {versions.length === 0 && !error && <p style={{ margin: 0 }}><small>{t('page.paperProfiles.versionNone')}</small></p>}

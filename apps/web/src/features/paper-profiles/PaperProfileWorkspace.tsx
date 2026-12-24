@@ -29,7 +29,7 @@ import { statusDotsLabel, statusSizeLabel } from './model/statusLabels.js';
 import { countAffectedElements, effectiveScalePercent } from './model/outputPolicy.js';
 import { PageLayout } from '../../components/PageLayout.js';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard.js';
-import { Button, Inline } from '../../components/ui/index.js';
+import { Button, Inline, useModalFocusTrap } from '../../components/ui/index.js';
 import { TransferIcon } from '../../components/TransferIcon.js';
 
 const DEFAULT_CANVAS_OPTIONS: CanvasOptions = {
@@ -77,6 +77,16 @@ export default function PaperProfileWorkspace() {
   const [discardPromptOpen, setDiscardPromptOpen] = useState(false);
   const popups = usePaperProfilePopups(editor.state.editingProfileId);
   const interaction = useCanvasInteraction(editor);
+  // Calibration / physical acceptance is a modal destination, not a section in
+  // the inspector column. It shares the product's focus-trap primitive so Escape,
+  // Tab containment and focus restoration behave like every other dialog; the
+  // backdrop close is the outer surface's own handler below.
+  const secondaryPanelRef = useRef<HTMLDivElement>(null);
+  const closeSecondaryPanel = useCallback(() => setSecondaryPanel(null), []);
+  useModalFocusTrap(secondaryPanel !== null, secondaryPanelRef, closeSecondaryPanel);
+  const secondaryTitle = secondaryPanel === 'acceptance'
+    ? t('studio.inspector.acceptance')
+    : t('page.paperProfiles.calibrationTitle');
   // The canvas viewport owns zoom; the status bar reads it through a tiny store so
   // zooming never re-renders the document tree.
   const zoomReadout = useStudioZoomReadout();
@@ -267,11 +277,19 @@ export default function PaperProfileWorkspace() {
         />
       )}
       {stage === 'editor' && secondaryPanel && (
-        <div className="pp-studio-dialog" role="dialog" aria-modal="true" aria-label={t('page.paperProfiles.calibrationTitle')}>
-          <div className="pp-studio-dialog__panel">
+        <div
+          className="pp-studio-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-label={secondaryTitle}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) closeSecondaryPanel();
+          }}
+        >
+          <div ref={secondaryPanelRef} className="pp-studio-dialog__panel" tabIndex={-1}>
             <div className="pp-studio-dialog__head">
-              <span>{t('page.paperProfiles.calibrationTitle')}</span>
-              <button type="button" onClick={() => setSecondaryPanel(null)} aria-label={t('common.close')}>
+              <span>{secondaryTitle}</span>
+              <button type="button" onClick={closeSecondaryPanel} aria-label={t('common.close')}>
                 <PaperProfileIcon name="close" />
               </button>
             </div>

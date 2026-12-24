@@ -251,14 +251,14 @@
 }
 
 @media (max-width: 900px) {
+  /* Stay anchored to the toolbar trigger. The old fixed bottom sheet detached
+     from its button, covered the status bar and could push its last preset out
+     of reach at 390 px. */
   .paper-profiles-page .pp-presets-menu {
-    position: fixed;
-    top: auto;
-    right: 1rem;
-    bottom: 1rem;
-    left: 1rem;
-    width: auto;
-    max-height: min(68vh, 520px);
+    right: 0;
+    left: auto;
+    width: min(22rem, calc(100vw - 2rem));
+    max-height: min(60vh, 32rem);
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

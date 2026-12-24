@@ -8,7 +8,7 @@
  * inspector. Nothing else is allowed to grow a header.
  */
 
-import type { ReactNode } from 'react';
+import { useCallback, useEffect, useRef, type ReactNode } from 'react';
 import { useLocale } from '../../../i18n/index.js';
 import { Button, IconButton, Text } from '../../../components/ui/index.js';
 import { PaperProfileIcon } from '../components/PaperProfileIcon.js';
@@ -51,6 +51,42 @@ export function StudioToolbar({
   onExport, focusMode, onToggleFocus, actions,
 }: StudioToolbarProps) {
   const { t } = useLocale();
+  // The overflow menu is a <details> disclosure for markup stability, but its
+  // dismissal is controlled here: a native disclosure stays open after an
+  // action, Escape or a click elsewhere, which left the sheet painted over the
+  // inspector and allowed two popovers (this one and Presets) to be open at
+  // once. Every dismissal path now closes it.
+  const menuRef = useRef<HTMLDetailsElement>(null);
+  const closeMenu = useCallback((restoreFocus = false) => {
+    const menu = menuRef.current;
+    if (!menu?.open) return;
+    menu.open = false;
+    if (restoreFocus) {
+      requestAnimationFrame(() => menu.querySelector<HTMLElement>('summary')?.focus());
+    }
+  }, []);
+  useEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!menu.open) return;
+      if (event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!menu.open || event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu(true);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [closeMenu]);
+  // A mode switch is a document-level action that leaves the menu meaningless.
+  useEffect(() => { closeMenu(); }, [mode, closeMenu]);
   const modeLabel = (value: StudioMode) => (value === 'design'
     ? t('studio.mode.design')
     : value === 'output' ? t('studio.mode.preview') : t('studio.mode.split'));
@@ -111,11 +147,11 @@ export function StudioToolbar({
         >
           <PaperProfileIcon name="expand" />
         </IconButton>
-        <details className="pp-studio__menu">
+        <details className="pp-studio__menu" ref={menuRef}>
           <summary aria-label={t('studio.menu.label')} title={t('studio.menu.label')}>
             <PaperProfileIcon name="grid" />
           </summary>
-          <div className="pp-studio__menu-sheet" role="menu">
+          <div className="pp-studio__menu-sheet" role="menu" onClick={() => closeMenu()}>
             <button type="button" role="menuitem" onClick={() => onOpenDrawer('fields')}>
               {t('page.paperProfiles.fieldsTitle')}
             </button>

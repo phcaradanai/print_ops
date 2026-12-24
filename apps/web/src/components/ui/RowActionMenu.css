@@ -13,7 +13,7 @@
 }
 
 .ui-row-action-menu__popover {
-  z-index: 100;
+  z-index: var(--layer-popover);
   display: flex;
   min-width: 13rem;
   max-width: min(19rem, calc(100vw - 1rem));

@@ -703,7 +703,7 @@ export const CanvasField = memo(function CanvasField({
         outline: 'none',
         transform: wrapperTransform,
         transformOrigin: wrapperOrigin,
-        zIndex: 4,
+        zIndex: 'var(--layer-canvas-field)',
       }}
     >
       <span
@@ -1021,7 +1021,7 @@ export function PaperCanvas({
           position: 'absolute', inset: 0, display: 'grid', placeItems: 'center',
           fontSize: geometry.widthMm * scale * 0.08, color: ux.fontColor,
           opacity: ux.watermarkOpacity / 100, transform: 'rotate(-30deg)',
-          fontWeight: 700, pointerEvents: 'none', zIndex: 0,
+          fontWeight: 700, pointerEvents: 'none', zIndex: 'var(--layer-canvas)',
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
         }}>
           {ux.watermarkText}
@@ -1032,7 +1032,7 @@ export function PaperCanvas({
         position: 'absolute', left: pvML, top: pvMT, width: pvPrintW, height: pvPrintH,
         // Outline, not border: a border moves every absolutely placed field 1px
         // off the anchor the printer uses.
-        outline: '1px dashed var(--pp-canvas-outline)', outlineOffset: -1, zIndex: 1,
+        outline: '1px dashed var(--pp-canvas-outline)', outlineOffset: -1, zIndex: 'var(--layer-canvas-guide)',
       }}>
         {/* Tiling overlay: one outline per label cell and one band per gap, so
             the repeats, the die-cut gaps and the printable boundary are visible. */}
@@ -1072,7 +1072,7 @@ export function PaperCanvas({
             position: 'absolute', left: x * scale, top: 0,
             width: 0, height: '100%',
             borderLeft: '1px solid var(--pp-canvas-grid)',
-            pointerEvents: 'none', zIndex: 0,
+            pointerEvents: 'none', zIndex: 'var(--layer-canvas)',
           }} />
         ))}
         {gridLinesHorizontal.map((y) => (
@@ -1080,7 +1080,7 @@ export function PaperCanvas({
             position: 'absolute', left: 0, top: y * scale,
             height: 0, width: '100%',
             borderTop: '1px solid var(--pp-canvas-grid)',
-            pointerEvents: 'none', zIndex: 0,
+            pointerEvents: 'none', zIndex: 'var(--layer-canvas)',
           }} />
         ))}
 
@@ -1090,7 +1090,7 @@ export function PaperCanvas({
             position: 'absolute', left: guideX, top: 0,
             width: 0, height: '100%',
             borderLeft: '1px dashed var(--pp-canvas-guide)',
-            pointerEvents: 'none', zIndex: 3,
+            pointerEvents: 'none', zIndex: 'var(--layer-canvas-guide)',
           }} />
         )}
         {showAlignmentGuides && guideY !== null && (
@@ -1098,7 +1098,7 @@ export function PaperCanvas({
             position: 'absolute', left: 0, top: guideY,
             height: 0, width: '100%',
             borderTop: '1px dashed var(--pp-canvas-guide)',
-            pointerEvents: 'none', zIndex: 3,
+            pointerEvents: 'none', zIndex: 'var(--layer-canvas-guide)',
           }} />
         )}
 
@@ -1221,7 +1221,7 @@ export function PaperCanvas({
               height: pvPrintH,
               objectFit: artworkFitMode === 'stretch' ? 'fill' : artworkFitMode === 'cover' ? 'cover' : 'contain',
               pointerEvents: 'none' as const,
-              zIndex: 0,
+              zIndex: 'var(--layer-canvas)',
               opacity: 0.35,
             }}
           />
@@ -1234,7 +1234,7 @@ export function PaperCanvas({
             color: 'var(--neutral-surface)',
             fontSize: '0.75rem',
             pointerEvents: 'none',
-            zIndex: 1,
+            zIndex: 'var(--layer-canvas-guide)',
             borderBottomRightRadius: 2,
           }}>
             {t('page.paperProfiles.referenceArtworkOnly')}
@@ -1250,7 +1250,7 @@ export function PaperCanvas({
           ...(m.side === 'left' ? { left: 0, top: 0, bottom: 0, width: m.d } : {}),
           ...(m.side === 'right' ? { right: 0, top: 0, bottom: 0, width: m.d } : {}),
           background: '#f38ba8', border: '1px solid #f38ba8', opacity: 0.12,
-          pointerEvents: 'none', zIndex: 1,
+          pointerEvents: 'none', zIndex: 'var(--layer-canvas-guide)',
         }} />
       ))}
     </div>
