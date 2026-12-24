@@ -37,6 +37,7 @@ const DEFAULT_CANVAS_OPTIONS: CanvasOptions = {
   alignmentGuides: false,
   dimensions: true,
   gridSpacingMm: 10,
+  viewRotation: 0,
 };
 
 export default function PaperProfileWorkspace() {
@@ -167,12 +168,14 @@ export default function PaperProfileWorkspace() {
 
   const openCreate = useCallback(() => {
     editor.resetEditor();
+    setCanvasOptions({ viewRotation: 0 });
     setStage('editor');
-  }, [editor.resetEditor]);
+  }, [editor.resetEditor, setCanvasOptions]);
   const openProfile = useCallback((profile: PaperProfile) => {
     editor.startEditing(profile);
+    setCanvasOptions({ viewRotation: 0 });
     setStage('editor');
-  }, [editor.startEditing]);
+  }, [editor.startEditing, setCanvasOptions]);
   const returnToLibrary = useCallback(() => {
     if (hasUnsavedChanges) {
       setDiscardPromptOpen(true);
@@ -262,6 +265,11 @@ export default function PaperProfileWorkspace() {
                 {editor.form.widthMm} × {editor.form.heightMm} mm · {editor.form.dpi} DPI
               </span>
             </Inline>
+          }
+          insertTools={
+            <Button variant="secondary" size="sm" onClick={() => editor.addField()}>
+              <PaperProfileIcon name="plus" /> {t('page.paperProfiles.addField')}
+            </Button>
           }
           layers={
             <StudioLayersPanel

@@ -5,6 +5,7 @@ import {
   getOrientedPaperGeometry,
   IMAGE_DATA_URI_PATTERN,
   isStaticFieldType,
+  isValidFieldRotation,
   MAX_IMAGE_DATA_URI_CHARS,
   maxFieldContentMm,
   maxFieldSymbolSizeMm,
@@ -279,6 +280,14 @@ function checkFields(body: Record<string, unknown>): PaperProfileIssue[] {
       issues.push({ field: `fields.${fieldId}.displayWidthMm`, message: 'displayWidthMm must be a finite number greater than zero' });
       return;
     }
+    const fieldRotation = field['rotation'];
+    if (fieldRotation !== undefined && !isValidFieldRotation(fieldRotation)) {
+      issues.push({
+        field: `fields.${fieldId}.rotation`,
+        message: 'field rotation must be 0, 90, 180, or 270',
+      });
+      return;
+    }
 
     const size = fieldSizeMm(field, type);
     if (!size) {
@@ -291,6 +300,7 @@ function checkFields(body: Record<string, unknown>): PaperProfileIssue[] {
       widthMm: size.widthMm,
       heightMm: size.heightMm,
       align: field['align'] === 'center' ? 'center' : field['align'] === 'right' ? 'right' : 'left',
+      ...(fieldRotation ? { rotation: fieldRotation } : {}),
     };
     if (!fieldContentFitsPaper(geometry, transform, { ...box, widthMm: 0, heightMm: 0 })) {
       issues.push({

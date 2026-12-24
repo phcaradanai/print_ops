@@ -34,7 +34,7 @@
  * different rules.
  */
 
-import type { PaperOrientation } from './rendering.js';
+import { PRINT_LINE_HEIGHT, type PaperOrientation } from './rendering.js';
 
 export const MM_PER_INCH = 25.4;
 
@@ -712,8 +712,8 @@ export function wrapInLabelPage(
   return `<div data-printops-label-page="true"${attributes}`
     + ` class="${escapeAttribute(options.className ?? 'printops-label-page')}"`
     + ` style="position:relative;width:${cssLength(widthMm)};height:${cssLength(heightMm)};`
-    + 'overflow:hidden;background:#fff;box-sizing:border-box;'
-    + (options.fontFamilyCss ? `font-family:${escapeAttribute(options.fontFamilyCss)};` : '')
+    + 'overflow:hidden;background:#fff;box-sizing:border-box;text-align:left;'
+    + (options.fontFamilyCss ? `font-family:${escapeAttribute(options.fontFamilyCss)};line-height:${PRINT_LINE_HEIGHT};` : '')
     + '">'
     + `<div data-printops-label-layer="true" style="position:absolute;left:50%;top:50%;`
     + `width:${cssLength(contentWidthMm)};height:${cssLength(contentHeightMm)};`

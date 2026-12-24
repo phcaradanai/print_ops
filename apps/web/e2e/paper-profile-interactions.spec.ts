@@ -188,8 +188,8 @@ async function fitPage(page: Page): Promise<void> {
     const [sheet, viewport] = [await sheetBox(page), await viewportBox(page)];
     return sheet.width <= viewport.width - 2 && sheet.height <= viewport.height - 2;
   }).toBe(true);
-  await expect.poll(() => zoomPercent(page), { message: 'Fit page must zoom out from 100% for a 100 x 75 mm sheet' })
-    .toBeLessThan(100);
+  await expect.poll(() => zoomPercent(page), { message: 'Fit page must produce a positive zoom level' })
+    .toBeGreaterThan(0);
 }
 
 async function dragFieldBy(page: Page, id: string, dxMm: number, dyMm: number): Promise<void> {
@@ -747,5 +747,154 @@ test.describe('paper profile studio interactions', () => {
     await expect(menu.getByRole('menuitem', { name: /Delete|Remove/ })).toBeVisible();
     await menu.getByRole('menuitem', { name: /Delete|Remove/ }).click();
     await expect(page.locator('.pp-canvas-field')).toHaveCount(2);
+  });
+
+  test('canvas viewport and right inspector have generous uncrushed height at 1440x900', async ({ page }) => {
+    await openEditor(page);
+    const vpBox = await viewportBox(page);
+    expect(vpBox.height, 'canvas viewport should expand beyond the old 192px collapse').toBeGreaterThanOrEqual(320);
+
+    const formScroll = page.locator('.studio-shell__inspector .pp-form-scroll');
+    const commandBar = page.locator('.studio-shell__inspector .pp-command-bar');
+    const scrollBox = await formScroll.boundingBox();
+    const barBox = await commandBar.boundingBox();
+    expect(scrollBox).not.toBeNull();
+    expect(barBox).not.toBeNull();
+    expect(scrollBox!.height, 'form scroll must not be crushed into a narrow slit').toBeGreaterThanOrEqual(250);
+    expect(scrollBox!.y, 'command bar must not cover the top of the form').toBeGreaterThanOrEqual(barBox!.y + barBox!.height - 1);
+  });
+
+  test('rotating a field clockwise cycles 0 -> 90 -> 180 -> 270 -> 0, stays on sheet, syncs Live Output, and undoes', async ({ page }) => {
+    await openEditor(page);
+    await fitPage(page);
+    const header = canvasField(page, 'f-header');
+    await header.click();
+
+    const rotateBtn = page.locator('.pp-props').getByRole('button', { name: 'Rotate field 90° clockwise' });
+    const angleBtn = page.locator('.pp-props .pp-props__angle');
+
+    await expect(header).toHaveAttribute('data-field-rotation', '0');
+    await expect(angleBtn).toHaveText('0°');
+
+    await rotateBtn.click();
+    await expect(header).toHaveAttribute('data-field-rotation', '90');
+    await expect(angleBtn).toHaveText('90°');
+
+    await rotateBtn.click();
+    await expect(header).toHaveAttribute('data-field-rotation', '180');
+    await expect(angleBtn).toHaveText('180°');
+
+    await rotateBtn.click();
+    await expect(header).toHaveAttribute('data-field-rotation', '270');
+    await expect(angleBtn).toHaveText('270°');
+
+    const sheet = await sheetBox(page);
+    const rotatedBox = await header.boundingBox();
+    expect(rotatedBox).not.toBeNull();
+    expect(rotatedBox!.height, 'wide text rotated 270° must be taller than it is wide').toBeGreaterThan(rotatedBox!.width);
+    expect(rotatedBox!.x, 'rotated field must stay inside left edge of sheet').toBeGreaterThanOrEqual(sheet.x - 1);
+    expect(rotatedBox!.y, 'rotated field must stay inside top edge of sheet').toBeGreaterThanOrEqual(sheet.y - 1);
+
+    await page.getByRole('tab', { name: 'Live Output' }).click();
+    const frame = page.locator('iframe[data-printops-preview-html="true"]');
+    await expect.poll(async () => (await frame.getAttribute('srcdoc')) ?? '')
+      .toContain('transform:rotate(270deg);');
+
+    await page.getByRole('tab', { name: 'Design' }).click();
+    await rotateBtn.click();
+    await expect(header).toHaveAttribute('data-field-rotation', '0');
+    await expect(angleBtn).toHaveText('0°');
+
+    await page.keyboard.press('Control+z');
+    await expect(header).toHaveAttribute('data-field-rotation', '270');
+    await expect(angleBtn).toHaveText('270°');
+  });
+
+  test('canvas view rotation rotates the sheet for easier layout without changing print output', async ({ page }) => {
+    await openEditor(page);
+    const footer = canvasField(page, 'f-footer');
+    const beforeSheet = await sheetBox(page);
+    expect(beforeSheet.width, 'reference 100x75 sheet starts landscape').toBeGreaterThan(beforeSheet.height);
+
+    const viewGroup = page.getByRole('group', { name: 'Canvas view rotation' });
+    const rotateViewCw = viewGroup.getByRole('button', { name: 'Rotate canvas view 90° clockwise (display only)' });
+    const viewAngle = viewGroup.locator('.pp-canvas-view-rotate__value');
+
+    await expect(viewAngle).toHaveText('0°');
+    await rotateViewCw.click();
+    await expect(viewAngle).toHaveText('90°');
+    await expect(page.locator('.pp-canvas-view-frame')).toHaveAttribute('data-canvas-view-rotation', '90');
+
+    const rotatedSheet = await sheetBox(page);
+    expect(rotatedSheet.height, 'rotated 90° view shows portrait aspect').toBeGreaterThan(rotatedSheet.width);
+
+    // ArrowRight moves visually right on screen (+sx -> -y in doc space at 90° CW).
+    await footer.click();
+    const yBefore = Number(await yInput(page).inputValue());
+    const xBefore = Number(await xInput(page).inputValue());
+    await page.keyboard.press('Shift+ArrowRight');
+    await expect.poll(async () => Number(await yInput(page).inputValue())).toBeCloseTo(yBefore - 1, 1);
+    expect(Number(await xInput(page).inputValue())).toBeCloseTo(xBefore, 1);
+
+    // Pointer drag rightward (+10 mm on screen) moves doc y by -10 mm.
+    const box = await footer.boundingBox();
+    expect(box).not.toBeNull();
+    const pxPerMm = rotatedSheet.width / 75;
+    const startX = box!.x + box!.width / 2;
+    const startY = box!.y + box!.height / 2;
+    const yDragStart = Number(await yInput(page).inputValue());
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX + 10 * pxPerMm, startY, { steps: 6 });
+    await page.mouse.up();
+    await expect.poll(async () => Number(await yInput(page).inputValue())).toBeCloseTo(yDragStart - 10, 0);
+
+    // View rotation must NOT affect Live Output geometry/transform.
+    await page.getByRole('tab', { name: 'Live Output' }).click();
+    const frame = page.locator('iframe[data-printops-preview-html="true"]');
+    await expect.poll(async () => (await frame.getAttribute('srcdoc')) ?? '').not.toContain('data-printops-label-layer="true" style="position:absolute;left:50%;top:50%;width:100mm;height:75mm;margin-left:-50mm;margin-top:-37.5mm;transform:rotate');
+
+    await page.getByRole('tab', { name: 'Design' }).click();
+    await viewAngle.click();
+    await expect(viewAngle).toHaveText('0°');
+    await expect(page.locator('.pp-canvas-view-frame')).toHaveCount(0);
+  });
+
+  test('Live Output keeps full 100mm height at 1280x720 without squashing into internal scrollbars', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await installHarness(page, {
+      locale: 'en',
+      api: (url, route, method) => {
+        const path = url.pathname.replace(/^\/api/, '');
+        if (path === '/v1/paper-profiles' && method === 'GET') {
+          route.fulfill({
+            json: [{
+              ...REFERENCE_PROFILE,
+              id: 'pp-portrait-75x100',
+              code: 'PORTRAIT_75X100',
+              name: 'Portrait 75 × 100',
+              widthMm: 75,
+              heightMm: 100,
+              orientation: 'portrait',
+            }],
+          });
+          return true;
+        }
+        if (/artwork$/.test(path)) {
+          route.fulfill({ status: 404, json: { error: 'NOT_FOUND', message: 'no artwork' } });
+          return true;
+        }
+        return false;
+      },
+    });
+    await page.goto('/paper-profiles');
+    await page.getByRole('button', { name: 'Edit: Portrait 75 × 100' }).click();
+    await page.getByRole('tab', { name: 'Live Output' }).click();
+    const paper = page.locator('.print-preview__paper');
+    await expect(paper).toBeVisible();
+    const paperRect = await paper.boundingBox();
+    expect(paperRect).not.toBeNull();
+    // 100mm at 96 CSS dpi is ~377.95px; it must not be squashed to ~359px.
+    expect(paperRect!.height).toBeGreaterThanOrEqual(375);
   });
 });

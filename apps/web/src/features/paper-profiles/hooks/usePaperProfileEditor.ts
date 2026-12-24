@@ -1,3 +1,4 @@
+import { rotatedFieldOffsetRect, rotateFieldClockwise } from '@printerops/shared';
 import { copyFieldsToClipboard, readFieldsFromClipboard } from '../model/clipboard.js';
 import { useCallback, useMemo, useReducer } from 'react';
 import { DEFAULT_FORM, DEFAULT_UX } from '../model/defaults.js';
@@ -5,7 +6,8 @@ import {
   centerFieldAnchorHorizontal,
   centerFieldAnchorVertical,
 } from '../model/fieldGeometry.js';
-import { clampGroupDelta, getDesignPaperGeometry, nudgePrintablePoint } from '../model/geometry.js';
+import { clampGroupDelta, getDesignPaperGeometry, mapPrintablePointToVisual, mapVisualPointToPrintable, nudgePrintablePoint } from '../model/geometry.js';
+import { measureFieldBoxMm } from '../model/outputGeometry.js';
 import type { FieldMove } from '../model/align.js';
 import type { DynamicField, PaperForm, PaperProfile, PaperProfileUx } from '../model/types.js';
 import { editorReducer } from '../state/editorReducer.js';
@@ -106,6 +108,41 @@ export function usePaperProfileEditor() {
     dispatch({ type: 'UPDATE_FIELDS', patches: ids.map((fid) => ({ id: fid, patch: { locked: lock || undefined } })) });
     dispatch({ type: 'BREAK_HISTORY' });
   }, [groupOf, state.ux.dynamicFields]);
+  /** Rotates the field (or its unlocked selection) clockwise in 90° steps. */
+  const rotateField = useCallback((id: string, deltaDegrees = 90) => {
+    const steps = Math.round(deltaDegrees / 90);
+    const ids = groupOf(id);
+    const geometry = getDesignPaperGeometry(state.form);
+    const patches = state.ux.dynamicFields
+      .filter((candidate) => ids.includes(candidate.id) && !candidate.locked)
+      .map((field) => {
+        const next = rotateFieldClockwise(field.rotation, steps);
+        const box = measureFieldBoxMm(field);
+        const oldRect = rotatedFieldOffsetRect(box.widthMm, box.heightMm, field.align, field.rotation);
+        const newRect = rotatedFieldOffsetRect(box.widthMm, box.heightMm, field.align, next);
+        const visual = mapPrintablePointToVisual(field.xMm, field.yMm, geometry);
+        const visualLeft = visual.xMm + oldRect.offsetXMm;
+        const visualTop = visual.yMm + oldRect.offsetYMm;
+        const clampedLeft = Math.max(0, Math.min(Math.max(0, geometry.printableWidthMm - newRect.widthMm), visualLeft));
+        const clampedTop = Math.max(0, Math.min(Math.max(0, geometry.printableHeightMm - newRect.heightMm), visualTop));
+        const printable = mapVisualPointToPrintable(
+          clampedLeft - newRect.offsetXMm,
+          clampedTop - newRect.offsetYMm,
+          geometry,
+        );
+        return {
+          id: field.id,
+          patch: {
+            rotation: next === 0 ? undefined : next,
+            xMm: Number(printable.xMm.toFixed(1)),
+            yMm: Number(printable.yMm.toFixed(1)),
+          },
+        };
+      });
+    if (patches.length === 0) return;
+    dispatch({ type: 'UPDATE_FIELDS', patches });
+    dispatch({ type: 'BREAK_HISTORY' });
+  }, [groupOf, state.form, state.ux.dynamicFields]);
   /** Brings the field (or its selection) to the front or sends it to the back. */
   const reorderFields = useCallback((id: string, to: 'front' | 'back') => {
     dispatch({ type: 'REORDER_FIELDS', ids: groupOf(id), to });
@@ -180,6 +217,7 @@ export function usePaperProfileEditor() {
     pasteFields,
     reorderFields,
     toggleLock,
+    rotateField,
     deleteFields,
     toggleFieldSelection,
     setSelection,
@@ -204,7 +242,7 @@ export function usePaperProfileEditor() {
     saveFailed: (error: string) => dispatch({ type: 'SAVE_FAILED', error }),
     dismissSaveError: () => dispatch({ type: 'DISMISS_SAVE_ERROR' }),
   }), [
-    addField, applyPreset, breakHistory, centerField, copySelection, deleteField, deleteFields, duplicateField, moveFields, pasteFields, reorderFields, toggleLock, nudgeField, redo, setSelection, toggleFieldSelection, undo, updateFields, patchForm, patchUx,
+    addField, applyPreset, breakHistory, centerField, copySelection, deleteField, deleteFields, duplicateField, moveFields, pasteFields, reorderFields, rotateField, toggleLock, nudgeField, redo, setSelection, toggleFieldSelection, undo, updateFields, patchForm, patchUx,
     resetEditor, selectField, setAllSections, setSection, startEditing, state, updateField,
   ]);
 }

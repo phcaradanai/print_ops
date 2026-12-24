@@ -1,13 +1,15 @@
 import { useLayoutEffect, useRef, type RefObject, useState, useEffect } from 'react';
+import { normalizeFieldRotation, rotateFieldClockwise } from '@printerops/shared';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import type { PaperProfilePopups } from '../hooks/usePaperProfilePopups.js';
 import type { useCanvasInteraction } from '../hooks/useCanvasInteraction.js';
 import { CANVAS_ZOOM_STEP, useCanvasViewport } from '../hooks/useCanvasViewport.js';
+import { canvasViewSizeMm } from '../model/fieldGeometry.js';
 import { actualSizePercent, CSS_PX_PER_MM, getDesignPaperGeometry } from '../model/geometry.js';
 import { displayValue, toPixels } from '../model/units.js';
 import { useMarqueeSelection } from '../hooks/useMarqueeSelection.js';
 import { CanvasToolbar, type CanvasOptions } from './CanvasToolbar.js';
-import { RULER_THICKNESS_PX, measureFieldBoxes, measureSelectionBoundsMm, PaperCanvas, RulerSheet } from './PaperCanvas.js';
+import { CanvasViewRotator, RULER_THICKNESS_PX, measureFieldBoxes, measureSelectionBoundsMm, PaperCanvas, RulerSheet } from './PaperCanvas.js';
 import { PropertiesPanel } from './PropertiesPanel.js';
 import { IconButton } from './editorPrimitives.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
@@ -27,6 +29,8 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   const __ppRenderStart = perfBegin('PreviewPanel');
   const { form, ux } = editor;
   const geometry = getDesignPaperGeometry(form);
+  const viewRotation = normalizeFieldRotation(options.viewRotation);
+  const viewSize = canvasViewSizeMm(geometry.widthMm, geometry.heightMm, viewRotation);
   const marquee = useMarqueeSelection(sheetRef, editor.selectedFieldIds, editor.setSelection);
   // Right-click menu: pointer position plus the field it belongs to.
   const [fieldMenu, setFieldMenu] = useState<{ x: number; y: number; fieldId: string } | null>(null);
@@ -58,8 +62,9 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   const effectiveScaleRef = useRef(scale);
   const viewport = useCanvasViewport({
     baseScale: scale,
-    widthMm: geometry.widthMm,
-    heightMm: geometry.heightMm,
+    widthMm: viewSize.widthMm,
+    heightMm: viewSize.heightMm,
+    viewRotation,
     viewportRef,
     sheetOffsetPx: options.rulers ? RULER_THICKNESS_PX : 0,
     getSelectionBounds: () => measureSelectionBoundsMm(
@@ -114,9 +119,32 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
                 disabledReason={t('studio.status.selectionNone')}
                 onClick={() => viewport.zoomToSelection()} />
             </div>
+            <div className="pp-canvas-view-rotate" role="group" aria-label={t('page.paperProfiles.canvasViewControls')}>
+              <IconButton icon={<PaperProfileIcon name="rotate-ccw" />}
+                label={t('page.paperProfiles.rotateViewCcw')}
+                onClick={() => setOptions({ viewRotation: rotateFieldClockwise(viewRotation, -1) })} />
+              <button type="button"
+                className={`pp-canvas-view-rotate__value${viewRotation !== 0 ? ' is-rotated' : ''}`}
+                title={t('page.paperProfiles.resetViewRotation')}
+                aria-label={`${t('page.paperProfiles.canvasViewControls')}: ${viewRotation}°`}
+                onClick={() => setOptions({ viewRotation: 0 })}>{viewRotation}°</button>
+              <IconButton icon={<PaperProfileIcon name="rotate-cw" />}
+                label={t('page.paperProfiles.rotateViewCw')}
+                onClick={() => setOptions({ viewRotation: rotateFieldClockwise(viewRotation, 1) })} />
+            </div>
           </div>
         </div>
-        <CanvasToolbar editor={editor} options={options} setOptions={setOptions} onExpand={popups.openFullPreview} t={t} />
+        <CanvasToolbar
+          editor={editor}
+          options={options}
+          setOptions={setOptions}
+          onExpand={popups.openFullPreview}
+          selectedField={editor.selectedField}
+          onRotateField={() => {
+            if (editor.state.selectedFieldId) editor.rotateField(editor.state.selectedFieldId, 90);
+          }}
+          t={t}
+        />
         <div className="pp-preview-stage"
           onContextMenu={(event) => {
             const target = event.target as HTMLElement | null;
@@ -144,6 +172,9 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
           <div className="pp-preview-stage__meta">
             <span>{t('page.paperProfiles.previewCanvas')}</span>
             <span>{form.orientation === 'portrait' ? t('page.paperProfiles.portrait') : t('page.paperProfiles.landscape')}</span>
+            {viewRotation !== 0 && (
+              <span>{t('page.paperProfiles.viewRotationBadge').replace('{deg}', String(viewRotation))}</span>
+            )}
           </div>
           {ux.dynamicFields.length === 0 && <p className="pp-canvas-empty">{t('page.paperProfiles.canvasEmptyHint')}</p>}
           <div ref={viewportRef}
@@ -157,43 +188,48 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
               data-canvas-zoom={viewport.zoom}
               style={{ transform: `translate(${viewport.pan.x}px, ${viewport.pan.y}px) scale(${viewport.zoom})` }}>
               <RulerSheet form={form} scale={scale} zoom={viewport.zoom}
-                showRulers={options.rulers} unit={ux.displayUnit}>
-                <PaperCanvas form={form} ux={ux} scale={scale} sheetRef={sheetRef}
-                  selectedFieldId={editor.state.selectedFieldId}
-                  selectedFieldIds={editor.selectedFieldIds}
-                  onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale)}
-                  onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, effectiveScale)}
-                  onFieldSelect={(id, event) => {
-                    // Modifier clicks already toggled the selection on pointerdown; a
-                    // plain click on a member of a group keeps the group, as in Figma.
-                    if (event && (event.shiftKey || event.metaKey || event.ctrlKey)) return;
-                    if (editor.selectedFieldIds.length > 1 && editor.selectedFieldIds.includes(id)) return;
-                    if (editor.state.selectedFieldId !== id || editor.selectedFieldIds.length !== 1) editor.selectField(id);
-                    // Reveal the field's inspector card only when it is actually out
-                    // of view, and only after React has committed the selection. The
-                    // unguarded smooth scrollIntoView forced a synchronous layout of
-                    // the whole 250-card inspector inside the pointer event, on every
-                    // click, even when the card was already visible.
-                    requestAnimationFrame(() => {
-                      const __ppRevealStart = perfBegin('scrollIntoView');
-                      const card = document.getElementById(`paper-field-${id}`);
-                      if (card) {
-                        const scroller = card.closest<HTMLElement>('.pp-form-scroll');
-                        const cardRect = card.getBoundingClientRect();
-                        const viewRect = scroller ? scroller.getBoundingClientRect() : null;
-                        const visible = viewRect !== null
-                          && cardRect.top >= viewRect.top
-                          && cardRect.bottom <= viewRect.bottom;
-                        if (!visible) card.scrollIntoView({ block: 'nearest' });
-                      }
-                      perfSpan('scrollIntoView', __ppRevealStart);
-                    });
-                  }}
-                  onFieldNudge={editor.nudgeField}
-                  showVerticalGrid={options.verticalGrid} showHorizontalGrid={options.horizontalGrid}
-                  showAlignmentGuides={Boolean(editor.state.selectedFieldId)}
-                  showDimensions={options.dimensions} gridIntervalMm={options.gridSpacingMm}
-                  artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode} />
+                showRulers={options.rulers} unit={ux.displayUnit} viewRotation={viewRotation}>
+                <CanvasViewRotator widthMm={geometry.widthMm} heightMm={geometry.heightMm}
+                  scale={scale} viewRotation={viewRotation}>
+                  <PaperCanvas form={form} ux={ux} scale={scale} sheetRef={sheetRef}
+                    viewRotation={viewRotation}
+                    selectedFieldId={editor.state.selectedFieldId}
+                    selectedFieldIds={editor.selectedFieldIds}
+                    onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale, viewRotation)}
+                    onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, effectiveScale, viewRotation)}
+                    onFieldRotate={(id) => editor.rotateField(id, 90)}
+                    onFieldSelect={(id, event) => {
+                      // Modifier clicks already toggled the selection on pointerdown; a
+                      // plain click on a member of a group keeps the group, as in Figma.
+                      if (event && (event.shiftKey || event.metaKey || event.ctrlKey)) return;
+                      if (editor.selectedFieldIds.length > 1 && editor.selectedFieldIds.includes(id)) return;
+                      if (editor.state.selectedFieldId !== id || editor.selectedFieldIds.length !== 1) editor.selectField(id);
+                      // Reveal the field's inspector card only when it is actually out
+                      // of view, and only after React has committed the selection. The
+                      // unguarded smooth scrollIntoView forced a synchronous layout of
+                      // the whole 250-card inspector inside the pointer event, on every
+                      // click, even when the card was already visible.
+                      requestAnimationFrame(() => {
+                        const __ppRevealStart = perfBegin('scrollIntoView');
+                        const card = document.getElementById(`paper-field-${id}`);
+                        if (card) {
+                          const scroller = card.closest<HTMLElement>('.studio-shell__inspector') ?? card.closest<HTMLElement>('.pp-form-scroll');
+                          const cardRect = card.getBoundingClientRect();
+                          const viewRect = scroller ? scroller.getBoundingClientRect() : null;
+                          const visible = viewRect !== null
+                            && cardRect.top >= viewRect.top
+                            && cardRect.bottom <= viewRect.bottom;
+                          if (!visible) card.scrollIntoView({ block: 'nearest' });
+                        }
+                        perfSpan('scrollIntoView', __ppRevealStart);
+                      });
+                    }}
+                    onFieldNudge={editor.nudgeField}
+                    showVerticalGrid={options.verticalGrid} showHorizontalGrid={options.horizontalGrid}
+                    showAlignmentGuides={Boolean(editor.state.selectedFieldId)}
+                    showDimensions={options.dimensions} gridIntervalMm={options.gridSpacingMm}
+                    artworkUrl={artwork?.objectUrl} artworkFitMode={artwork?.fitMode} />
+                </CanvasViewRotator>
               </RulerSheet>
             </div>
           </div>
@@ -213,7 +249,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
           <span>{t('page.paperProfiles.quickFields')}: {ux.dynamicFields.length}</span>
         </div>
         <PropertiesPanel editor={editor} t={t}
-          measureSelection={() => measureFieldBoxes(sheetRef.current, effectiveScale, geometry, editor.selectedFieldIds)} />
+          measureSelection={() => measureFieldBoxes(sheetRef.current, effectiveScale, geometry, editor.selectedFieldIds, viewRotation)} />
       </div>
 
       {fieldMenu && (
@@ -225,6 +261,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
           onPointerDown={(event) => event.stopPropagation()}
         >
           {[
+            { key: 'page.paperProfiles.rotateFieldCw', action: () => editor.rotateField(fieldMenu.fieldId, 90) },
             { key: 'page.paperProfiles.duplicateField', action: () => editor.duplicateField(fieldMenu.fieldId) },
             { key: 'page.paperProfiles.bringToFront', action: () => editor.reorderFields(fieldMenu.fieldId, 'front') },
             { key: 'page.paperProfiles.sendToBack', action: () => editor.reorderFields(fieldMenu.fieldId, 'back') },

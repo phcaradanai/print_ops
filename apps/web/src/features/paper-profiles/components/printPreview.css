@@ -19,10 +19,11 @@
 
 .print-preview__stage {
   display: flex;
+  min-width: 0;
   min-height: 0;
   flex: 1 1 auto;
   align-items: flex-start;
-  justify-content: center;
+  justify-content: flex-start;
   padding: var(--spacing-lg);
   overflow: auto;
   background: var(--neutral-subtle);
@@ -32,8 +33,7 @@
 
 .print-preview__paper {
   position: relative;
-  max-width: 100%;
-  max-height: 100%;
+  margin-inline: auto;
   background: var(--neutral-surface);
   box-shadow: 0 0 0 1px var(--neutral-border-strong);
   /* The sheet keeps its physical aspect ratio when the stage is narrower than it. */

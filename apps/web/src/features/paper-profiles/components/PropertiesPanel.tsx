@@ -65,6 +65,8 @@ function SelectionProperties({ editor, t, measureSelection }: {
     <>
       <header className="pp-props__header">
         <strong>{t('page.paperProfiles.selectedCount').replace('{n}', String(count))}</strong>
+        <IconButton icon={<PaperProfileIcon name="rotate-cw" />} label={t('page.paperProfiles.rotateFieldCw')}
+          onClick={() => editor.state.selectedFieldId && editor.rotateField(editor.state.selectedFieldId, 90)} />
         <IconButton icon={<PaperProfileIcon name="copy" />} label={t('page.paperProfiles.duplicateField')}
           onClick={() => editor.state.selectedFieldId && editor.duplicateField(editor.state.selectedFieldId)} />
         <IconButton icon={<PaperProfileIcon name="trash" />} label={t('page.paperProfiles.remove')}
@@ -128,6 +130,17 @@ function FieldProperties({ field, editor, t }: { field: DynamicField; editor: Pa
           onClick={() => editor.centerField(field.id, 'horizontal')} />
         <IconButton icon={<PaperProfileIcon name="align-vertical" />} label={t('page.paperProfiles.centerVertically')}
           onClick={() => editor.centerField(field.id, 'vertical')} />
+        <IconButton icon={<PaperProfileIcon name="rotate-cw" />} label={t('page.paperProfiles.rotateFieldCw')}
+          disabled={Boolean(field.locked)}
+          onClick={() => editor.rotateField(field.id, 90)} />
+        <button type="button" className="pp-props__toggle pp-props__angle"
+          aria-pressed={Boolean(field.rotation)}
+          aria-label={`${t('page.paperProfiles.fieldRotation')}: ${field.rotation ?? 0}°`}
+          title={t('page.paperProfiles.rotateFieldCw')}
+          disabled={Boolean(field.locked)}
+          onClick={() => editor.rotateField(field.id, 90)}>
+          {field.rotation ?? 0}°
+        </button>
       </PropRow>
       {field.type === 'barcode' && (
         <PropRow>
@@ -234,9 +247,7 @@ function PaperProperties({ editor, t }: { editor: PaperProfileEditor; t: Transla
       <PropRow>
         {dim('widthMm', 'W', 'page.paperProfiles.width')}
         {dim('heightMm', 'H', 'page.paperProfiles.height')}
-      </PropRow>
-      <div className="pp-props__label">{t('page.paperProfiles.margins')}</div>
-      <PropRow>
+        <span className="pp-props__label">{t('page.paperProfiles.margins')}</span>
         {dim('marginTopMm', '↑', 'page.paperProfiles.top')}
         {dim('marginRightMm', '→', 'page.paperProfiles.right')}
         {dim('marginBottomMm', '↓', 'page.paperProfiles.bottom')}

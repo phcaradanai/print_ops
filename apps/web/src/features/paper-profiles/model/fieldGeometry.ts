@@ -1,4 +1,4 @@
-import { staticBoxMm } from '@printerops/shared';
+import { fieldTransformCss, normalizeFieldRotation, staticBoxMm, type FieldRotation } from '@printerops/shared';
 import type { PaperGeometry } from '@printerops/shared';
 import { DEFAULT_BARCODE_HEIGHT_MM, DEFAULT_BARCODE_WIDTH_MM, DEFAULT_QR_SIZE_MM } from './defaults.js';
 import { clampFontSize, mapPrintablePointToVisual, mapVisualPointToPrintable } from './geometry.js';
@@ -32,16 +32,74 @@ export function centerFieldAnchorVertical(
   return mapVisualPointToPrintable(visualPoint.xMm, visualCenterY, geometry);
 }
 
-export function anchorTransform(align: 'left' | 'center' | 'right', _rotated: boolean): string | undefined {
-  if (align === 'center') return 'translateX(-50%)';
-  if (align === 'right') return 'translateX(-100%)';
-  return undefined;
+export function anchorTransform(
+  align: 'left' | 'center' | 'right',
+  _rotated: boolean,
+  fieldRotation?: number,
+): string | undefined {
+  return fieldTransformCss(align, fieldRotation);
 }
 
-export function anchorTransformOrigin(align: 'left' | 'center' | 'right'): string {
+export function anchorTransformOrigin(
+  align: 'left' | 'center' | 'right',
+  fieldRotation?: number,
+): string {
+  if (normalizeFieldRotation(fieldRotation) !== 0) return 'left top';
   if (align === 'center') return 'center center';
   if (align === 'right') return 'right center';
   return 'left center';
+}
+
+export function screenDeltaToFieldLocal(
+  dxMm: number,
+  dyMm: number,
+  fieldRotation?: number,
+): { dxMm: number; dyMm: number } {
+  const rot = normalizeFieldRotation(fieldRotation);
+  if (rot === 90) return { dxMm: dyMm, dyMm: -dxMm };
+  if (rot === 180) return { dxMm: -dxMm, dyMm: -dyMm };
+  if (rot === 270) return { dxMm: -dyMm, dyMm: dxMm };
+  return { dxMm, dyMm };
+}
+
+export function canvasViewTransformCss(viewRotation?: number): string | undefined {
+  const rot: FieldRotation = normalizeFieldRotation(viewRotation);
+  if (rot === 90) return 'rotate(90deg) translateY(-100%)';
+  if (rot === 180) return 'rotate(180deg) translate(-100%, -100%)';
+  if (rot === 270) return 'rotate(270deg) translateX(-100%)';
+  return undefined;
+}
+
+export function canvasViewSizeMm(
+  widthMm: number,
+  heightMm: number,
+  viewRotation?: number,
+): { widthMm: number; heightMm: number } {
+  return normalizeFieldRotation(viewRotation) % 180 !== 0
+    ? { widthMm: heightMm, heightMm: widthMm }
+    : { widthMm, heightMm };
+}
+
+export function screenSheetPointToDocMm(
+  sxMm: number,
+  syMm: number,
+  docWidthMm: number,
+  docHeightMm: number,
+  viewRotation?: number,
+): { xMm: number; yMm: number } {
+  const rot = normalizeFieldRotation(viewRotation);
+  if (rot === 90) return { xMm: syMm, yMm: docHeightMm - sxMm };
+  if (rot === 180) return { xMm: docWidthMm - sxMm, yMm: docHeightMm - syMm };
+  if (rot === 270) return { xMm: docWidthMm - syMm, yMm: sxMm };
+  return { xMm: sxMm, yMm: syMm };
+}
+
+export function screenDeltaToDocDelta(
+  dxMm: number,
+  dyMm: number,
+  viewRotation?: number,
+): { dxMm: number; dyMm: number } {
+  return screenDeltaToFieldLocal(dxMm, dyMm, viewRotation);
 }
 
 /**

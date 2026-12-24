@@ -55,6 +55,8 @@ export interface DynamicField {
   thousands?: boolean;
   /** date fields: e.g. DD/MM/BBBB (BBBB = Buddhist year). Value must be ISO yyyy-mm-dd[Thh:mm]. */
   dateFormat?: string;
+  /** Clockwise rotation of this field on the label, in quarter turns. */
+  rotation?: 0 | 90 | 180 | 270;
   align: 'left' | 'center' | 'right';
 }
 

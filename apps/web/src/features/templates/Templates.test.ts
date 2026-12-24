@@ -37,6 +37,35 @@ describe('Templates preview helpers', () => {
 
     expect(sample).toEqual({ patient_id: 'HN000123', ward: 'Ward A' });
   });
+
+  it('falls back to field label when defaultValue is empty string in profile mode', () => {
+    const sample = buildSample('profile', '{{full_name}}', {
+      id: 'profile-1',
+      code: 'CHG_honey',
+      name: 'CHG',
+      fields: [
+        { key: 'full_name', label: 'นายสมชาย', defaultValue: '', type: 'text' },
+      ],
+    });
+
+    expect(sample).toEqual({ full_name: 'นายสมชาย' });
+  });
+
+  it('uses bound profile field default or label in default sample mode', () => {
+    const sample = buildSample('default', '{{sign}} {{full_name}} {{other}}', {
+      id: 'profile-1',
+      code: 'CHG_honey',
+      name: 'CHG',
+      fields: [
+        { key: 'sign', label: 'Sign', defaultValue: 'HAPYmed', type: 'text' },
+        { key: 'full_name', label: 'นายสมชาย', defaultValue: '', type: 'text' },
+      ],
+    });
+
+    expect(sample.sign).toBe('HAPYmed');
+    expect(sample.full_name).toBe('นายสมชาย');
+    expect(sample.other).toBe('OTHER');
+  });
 });
 
 describe('Templates delete error mapping', () => {

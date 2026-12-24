@@ -153,6 +153,14 @@
   box-shadow: 0 16px 35px rgba(15, 23, 42, 0.16);
 }
 
+.templates-page .tpl-preview-paper:has(.printops-template-page, .printops-label-page) {
+  width: max-content;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  outline: 1px solid var(--neutral-border);
+}
+
 .templates-page .tpl-preview-note,
 .templates-page .tpl-preview-warnings {
   margin: var(--spacing-md) 0 0;

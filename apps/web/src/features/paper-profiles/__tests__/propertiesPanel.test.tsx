@@ -32,6 +32,8 @@ describe('properties panel', () => {
     expect(html).not.toContain('page.paperProfiles.paperProperties');
     expect(html).toContain('value="4"');
     expect(html).toContain('value="6"');
+    expect(html).toContain('page.paperProfiles.rotateFieldCw');
+    expect(html).toContain('page.paperProfiles.fieldRotation: 0°');
     expect(html).toMatch(/aria-pressed="true"[^>]*aria-label="page.paperProfiles.alignCenter"/);
     expect(html).toMatch(/aria-pressed="true"[^>]*aria-label="page.paperProfiles.bold"/);
   });

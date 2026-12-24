@@ -1,6 +1,7 @@
-import { normalizeRotation, renderTransformCss, resolveRenderTransform } from '@printerops/shared';
+import { normalizeRotation, renderTransformCss, resolveRenderTransform, type FieldRotation } from '@printerops/shared';
 import { Button } from '../../../components/ui/index.js';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
+import type { DynamicField } from '../model/types.js';
 import { IconButton } from './editorPrimitives.js';
 import type { Translate } from './types.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
@@ -12,13 +13,16 @@ export interface CanvasOptions {
   alignmentGuides: boolean;
   dimensions: boolean;
   gridSpacingMm: number;
+  viewRotation?: FieldRotation;
 }
 
-export function CanvasToolbar({ editor, options, setOptions, onExpand, t }: {
+export function CanvasToolbar({ editor, options, setOptions, onExpand, selectedField, onRotateField, t }: {
   editor: Pick<PaperProfileEditor, 'form' | 'patchForm'>;
   options: CanvasOptions;
   setOptions: (patch: Partial<CanvasOptions>) => void;
   onExpand: () => void;
+  selectedField?: DynamicField | null;
+  onRotateField?: () => void;
   t: Translate;
 }) {
   const grid = options.verticalGrid || options.horizontalGrid;
@@ -34,6 +38,25 @@ export function CanvasToolbar({ editor, options, setOptions, onExpand, t }: {
         onClick={() => setOptions({ rulers: !options.rulers })} />
       <IconButton icon={<PaperProfileIcon name="dimensions" />} label={t('page.paperProfiles.showFieldDimensions')} active={options.dimensions}
         onClick={() => setOptions({ dimensions: !options.dimensions })} />
+      {onRotateField && (
+        <>
+          <span className="pp-canvas-toolbar__divider" aria-hidden="true" />
+          <IconButton
+            icon={<PaperProfileIcon name="rotate-cw" />}
+            label={t('page.paperProfiles.rotateFieldCw')}
+            active={Boolean(selectedField?.rotation)}
+            disabled={!selectedField || Boolean(selectedField.locked)}
+            disabledReason={
+              !selectedField
+                ? t('page.paperProfiles.rotateFieldDisabledNoSelection')
+                : selectedField.locked
+                  ? t('page.paperProfiles.rotateFieldDisabledLocked')
+                  : undefined
+            }
+            onClick={onRotateField}
+          />
+        </>
+      )}
       {/* Rotate/flip the paper as it sits in the printer; the design above stays upright. */}
       <span className="pp-canvas-toolbar__divider" aria-hidden="true" />
       <IconButton icon={<PaperProfileIcon name="rotate-ccw" />} label={t('page.paperProfiles.rotatePaperLeft')} onClick={() => rotateBy(-90)} />

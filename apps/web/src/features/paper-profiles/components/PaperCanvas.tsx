@@ -2,9 +2,9 @@ import { memo, useCallback, useMemo, useRef, useState, type CSSProperties, type 
 import type { PaperGeometry } from '@printerops/shared';
 import './canvas.css';
 import { qrQuietZoneMm, renderBarcodeSvg } from '../../../lib/barcode.js';
-import { DEFAULT_STATIC_BOX_MM, fitFontSizePt, formatFieldValue, IMAGE_DATA_URI_PATTERN, isStaticFieldType, MAX_IMAGE_DATA_URI_CHARS, PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, staticBoxMm } from '@printerops/shared';
+import { DEFAULT_STATIC_BOX_MM, fitFontSizePt, formatFieldValue, IMAGE_DATA_URI_PATTERN, isStaticFieldType, MAX_IMAGE_DATA_URI_CHARS, normalizeFieldRotation, PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, staticBoxMm, type FieldRotation } from '@printerops/shared';
 import { useLocale } from '../../../i18n/index.js';
-import { anchorTransform, anchorTransformOrigin } from '../model/fieldGeometry.js';
+import { anchorTransform, anchorTransformOrigin, canvasViewSizeMm, canvasViewTransformCss, screenDeltaToDocDelta, screenSheetPointToDocMm } from '../model/fieldGeometry.js';
 import { fontPointSizeToPreviewPixels, getDesignPaperGeometry, mapPrintablePointToVisual } from '../model/geometry.js';
 import { DEFAULT_BARCODE_HEIGHT_MM, DEFAULT_BARCODE_WIDTH_MM, DEFAULT_QR_SIZE_MM } from '../model/defaults.js';
 import type {
@@ -59,12 +59,58 @@ export function canvasRulerTickPlan(effectiveScale: number): { majorMm: number; 
   return { majorMm, minorMm: rulerMinorStepMm(majorMm, safeScale) };
 }
 
+export function CanvasViewRotator({
+  widthMm,
+  heightMm,
+  scale,
+  viewRotation = 0,
+  children,
+}: {
+  widthMm: number;
+  heightMm: number;
+  scale: number;
+  viewRotation?: FieldRotation;
+  children: ReactNode;
+}) {
+  const rot = normalizeFieldRotation(viewRotation);
+  if (rot === 0) return <>{children}</>;
+  const view = canvasViewSizeMm(widthMm, heightMm, rot);
+  return (
+    <div
+      className="pp-canvas-view-frame"
+      data-canvas-view-rotation={rot}
+      style={{
+        position: 'relative',
+        width: view.widthMm * scale,
+        height: view.heightMm * scale,
+        flexShrink: 0,
+      }}
+    >
+      <div
+        className="pp-canvas-view-rotator"
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width: widthMm * scale,
+          height: heightMm * scale,
+          transformOrigin: 'left top',
+          transform: canvasViewTransformCss(rot),
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function RulerSheet({
   form,
   scale,
   showRulers,
   unit,
   zoom = 1,
+  viewRotation = 0,
   children,
 }: {
   form: PaperForm;
@@ -77,13 +123,15 @@ export function RulerSheet({
    * same on-screen size while its tick positions follow the paper.
    */
   zoom?: number;
+  viewRotation?: FieldRotation;
   children: ReactNode;
 }) {
   if (!showRulers) return <>{children}</>;
 
   // The design view is always upright; rotation/flip apply only at print time.
   const { widthMm, heightMm } = getDesignPaperGeometry(form);
-  const frame = { width: widthMm, height: heightMm };
+  const viewSize = canvasViewSizeMm(widthMm, heightMm, viewRotation);
+  const frame = { width: viewSize.widthMm, height: viewSize.heightMm };
   const pvW = frame.width * scale;
   const pvH = frame.height * scale;
   const safeZoom = zoom > 0 ? zoom : 1;
@@ -522,6 +570,8 @@ export interface CanvasFieldProps {
   onSelect: (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => void;
   onNudge?: (id: string, deltaVisualXmm: number, deltaVisualYmm: number) => void;
   onResizeStart?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
+  onRotate?: (id: string) => void;
+  viewRotation?: FieldRotation;
 }
 
 /**
@@ -569,23 +619,33 @@ export const CanvasField = memo(function CanvasField({
   onSelect,
   onNudge,
   onResizeStart,
+  onRotate,
+  viewRotation = 0,
 }: CanvasFieldProps) {
   perfBump('CanvasField');
   if (canvasFieldRenderCounts) {
     canvasFieldRenderCounts.set(field.id, (canvasFieldRenderCounts.get(field.id) ?? 0) + 1);
   }
   const symbol = isSymbol(field);
+  const fieldRotation = normalizeFieldRotation(field.rotation);
   return (
     <button
       type="button"
       aria-label={`${field.key || field.label || 'field'} at ${field.xMm}, ${field.yMm} mm`}
       data-field-id={field.id}
+      data-field-rotation={fieldRotation}
       aria-pressed={selected}
-      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown"
+      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown R"
       disabled={!interactive}
       onPointerDown={interactive ? (event) => onPointerDown(event, field.id) : undefined}
       onClick={interactive ? (event) => onSelect(field.id, event) : undefined}
-      onKeyDown={onNudge ? (event) => {
+      onKeyDown={(event) => {
+        if (!locked && onRotate && (event.key === 'r' || event.key === 'R') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          event.preventDefault();
+          onRotate(field.id);
+          return;
+        }
+        if (!onNudge) return;
         const stepMm = event.shiftKey ? 1 : 0.1;
         const delta = event.key === 'ArrowLeft' ? [-stepMm, 0]
           : event.key === 'ArrowRight' ? [stepMm, 0]
@@ -594,8 +654,9 @@ export const CanvasField = memo(function CanvasField({
                 : null;
         if (!delta) return;
         event.preventDefault();
-        onNudge(field.id, delta[0], delta[1]);
-      } : undefined}
+        const docDelta = screenDeltaToDocDelta(delta[0], delta[1], viewRotation);
+        onNudge(field.id, docDelta.dxMm, docDelta.dyMm);
+      }}
       className="pp-canvas-field"
       style={{
         position: 'absolute', left: pointMm.xMm * scale, top: pointMm.yMm * scale,
@@ -623,8 +684,8 @@ export const CanvasField = memo(function CanvasField({
         outline: selected ? '1px solid var(--primary)' : 'none',
         outlineOffset: 2,
         background: field.bgColor ?? (selected ? 'var(--state-info-surface)' : 'transparent'),
-        transform: anchorTransform(field.align, geometry.rotated),
-        transformOrigin: anchorTransformOrigin(field.align),
+        transform: anchorTransform(field.align, geometry.rotated, fieldRotation),
+        transformOrigin: anchorTransformOrigin(field.align, fieldRotation),
         zIndex: 4,
       }}
     >
@@ -650,6 +711,7 @@ export function PaperCanvas({
   onFieldSelect,
   onFieldNudge,
   onFieldResizePointerDown,
+  onFieldRotate,
   showVerticalGrid = false,
   showHorizontalGrid = false,
   showAlignmentGuides = false,
@@ -657,6 +719,7 @@ export function PaperCanvas({
   artworkUrl,
   artworkFitMode,
   showDimensions = false,
+  viewRotation = 0,
 }: {
   form: PaperForm;
   ux: UxOptions;
@@ -669,6 +732,7 @@ export function PaperCanvas({
   onFieldSelect?: (id: string, event?: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => void;
   onFieldNudge?: (id: string, deltaVisualXmm: number, deltaVisualYmm: number) => void;
   onFieldResizePointerDown?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
+  onFieldRotate?: (id: string) => void;
   showVerticalGrid?: boolean;
   showHorizontalGrid?: boolean;
   showAlignmentGuides?: boolean;
@@ -676,6 +740,7 @@ export function PaperCanvas({
   artworkUrl?: string;
   artworkFitMode?: ImportFitMode;
   showDimensions?: boolean;
+  viewRotation?: FieldRotation;
 }) {
   const __ppRenderStart = perfBegin('PaperCanvas');
   const { t } = useLocale();
@@ -703,12 +768,14 @@ export function PaperCanvas({
     onFieldSelect,
     onFieldNudge,
     onFieldResizePointerDown,
+    onFieldRotate,
   });
   fieldHandlersRef.current = {
     onFieldPointerDown,
     onFieldSelect,
     onFieldNudge,
     onFieldResizePointerDown,
+    onFieldRotate,
   };
   const handleFieldPointerDown = useCallback((event: ReactPointerEvent<HTMLButtonElement>, id: string) => {
     fieldHandlersRef.current.onFieldPointerDown?.(event, id);
@@ -721,6 +788,9 @@ export function PaperCanvas({
   }, []);
   const handleFieldResizeStart = useCallback((event: ReactPointerEvent<HTMLElement>, id: string) => {
     fieldHandlersRef.current.onFieldResizePointerDown?.(event, id);
+  }, []);
+  const handleFieldRotate = useCallback((id: string) => {
+    fieldHandlersRef.current.onFieldRotate?.(id);
   }, []);
   const canResize = Boolean(onFieldResizePointerDown);
   // A field's mapped anchor changes only when that field (or the geometry)
@@ -844,6 +914,8 @@ export function PaperCanvas({
             onSelect={handleFieldSelect}
             onNudge={onFieldNudge ? handleFieldNudge : undefined}
             onResizeStart={canResize ? handleFieldResizeStart : undefined}
+            onRotate={onFieldRotate ? handleFieldRotate : undefined}
+            viewRotation={viewRotation}
           />
         ))}
       </div>
@@ -911,19 +983,43 @@ export function PaperCanvas({
  * printable-area origin. The canvas uses the print's own units and font, so
  * this box is the printed one; align/distribute works on it like Figma does.
  */
-export function measureFieldBoxes(sheet: HTMLElement | null, scale: number, geometry: { marginLeftMm: number; marginTopMm: number }, ids: string[]): FieldBox[] {
+export function measureFieldBoxes(
+  sheet: HTMLElement | null,
+  scale: number,
+  geometry: { marginLeftMm: number; marginTopMm: number; widthMm?: number; heightMm?: number },
+  ids: string[],
+  viewRotation: FieldRotation = 0,
+): FieldBox[] {
   if (!sheet || scale <= 0) return [];
   const origin = sheet.getBoundingClientRect();
+  const rot = normalizeFieldRotation(viewRotation);
+  const docWidthMm = geometry.widthMm ?? (rot % 180 !== 0 ? origin.height : origin.width) / scale;
+  const docHeightMm = geometry.heightMm ?? (rot % 180 !== 0 ? origin.width : origin.height) / scale;
   return ids.flatMap((id) => {
     const element = sheet.querySelector<HTMLElement>(`[data-field-id="${CSS.escape(id)}"]`);
     if (!element) return [];
     const rect = element.getBoundingClientRect();
+    if (rot === 0) {
+      return [{
+        id,
+        left: (rect.left - origin.left) / scale - geometry.marginLeftMm,
+        top: (rect.top - origin.top) / scale - geometry.marginTopMm,
+        width: rect.width / scale,
+        height: rect.height / scale,
+      }];
+    }
+    const p1 = screenSheetPointToDocMm((rect.left - origin.left) / scale, (rect.top - origin.top) / scale, docWidthMm, docHeightMm, rot);
+    const p2 = screenSheetPointToDocMm((rect.right - origin.left) / scale, (rect.bottom - origin.top) / scale, docWidthMm, docHeightMm, rot);
+    const minX = Math.min(p1.xMm, p2.xMm);
+    const maxX = Math.max(p1.xMm, p2.xMm);
+    const minY = Math.min(p1.yMm, p2.yMm);
+    const maxY = Math.max(p1.yMm, p2.yMm);
     return [{
       id,
-      left: (rect.left - origin.left) / scale - geometry.marginLeftMm,
-      top: (rect.top - origin.top) / scale - geometry.marginTopMm,
-      width: rect.width / scale,
-      height: rect.height / scale,
+      left: minX - geometry.marginLeftMm,
+      top: minY - geometry.marginTopMm,
+      width: maxX - minX,
+      height: maxY - minY,
     }];
   });
 }
@@ -939,15 +1035,27 @@ export function measureFieldBoxes(sheet: HTMLElement | null, scale: number, geom
 export function measureSelectionBoundsMm(
   sheet: HTMLElement | null,
   scale: number,
-  geometry: { marginLeftMm: number; marginTopMm: number },
+  _geometry: { marginLeftMm: number; marginTopMm: number },
   ids: string[],
 ): CanvasViewportBounds | null {
-  const boxes = measureFieldBoxes(sheet, scale, geometry, ids);
+  if (!sheet || scale <= 0) return null;
+  const origin = sheet.getBoundingClientRect();
+  const boxes = ids.flatMap((id) => {
+    const element = sheet.querySelector<HTMLElement>(`[data-field-id="${CSS.escape(id)}"]`);
+    if (!element) return [];
+    const rect = element.getBoundingClientRect();
+    return [{
+      left: (rect.left - origin.left) / scale,
+      top: (rect.top - origin.top) / scale,
+      right: (rect.right - origin.left) / scale,
+      bottom: (rect.bottom - origin.top) / scale,
+    }];
+  });
   if (boxes.length === 0) return null;
-  const left = Math.min(...boxes.map((box) => box.left)) + geometry.marginLeftMm;
-  const top = Math.min(...boxes.map((box) => box.top)) + geometry.marginTopMm;
-  const right = Math.max(...boxes.map((box) => box.left + box.width)) + geometry.marginLeftMm;
-  const bottom = Math.max(...boxes.map((box) => box.top + box.height)) + geometry.marginTopMm;
+  const left = Math.min(...boxes.map((box) => box.left));
+  const top = Math.min(...boxes.map((box) => box.top));
+  const right = Math.max(...boxes.map((box) => box.right));
+  const bottom = Math.max(...boxes.map((box) => box.bottom));
   return {
     xMm: left,
     yMm: top,

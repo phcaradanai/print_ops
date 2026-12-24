@@ -171,6 +171,25 @@ function FieldCardImpl({ field, editor, form, selected, inSelection, t }: {
           </Select>
         </div>
         <div className="pp-field-row__cell">
+          <label htmlFor={`pp-rotation-${field.id}`}>{t('page.paperProfiles.fieldRotation')}</label>
+          <Select
+            id={`pp-rotation-${field.id}`}
+            controlSize="sm"
+            value={String(field.rotation ?? 0)}
+            disabled={Boolean(field.locked)}
+            aria-label={t('page.paperProfiles.fieldRotation')}
+            onChange={(event) => {
+              const next = Number(event.target.value) as 0 | 90 | 180 | 270;
+              update({ rotation: next === 0 ? undefined : next });
+            }}
+          >
+            <option value="0">0°</option>
+            <option value="90">90°</option>
+            <option value="180">180°</option>
+            <option value="270">270°</option>
+          </Select>
+        </div>
+        <div className="pp-field-row__cell">
           <label htmlFor={`pp-color-${field.id}`}>{t('page.paperProfiles.fieldColor')}</label>
           <input id={`pp-color-${field.id}`} className="ui-color-field__swatch" type="color" value={field.color}
             disabled={isMachineReadable && field.type !== 'shape'} aria-label={t('page.paperProfiles.fieldColor')}

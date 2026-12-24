@@ -166,6 +166,7 @@ export function getDynamicFieldContentBox(field: DynamicField): FieldContentBox 
     widthMm: size.widthMm,
     heightMm: size.heightMm,
     align: field.align,
+    ...(field.rotation ? { rotation: field.rotation } : {}),
   };
 }
 

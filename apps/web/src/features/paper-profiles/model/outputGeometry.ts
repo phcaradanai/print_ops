@@ -35,6 +35,7 @@ import {
   mmToDots,
   printableToDesignPoint,
   printTextWidthMm,
+  rotatedFieldOffsetRect,
   staticBoxMm,
   type LabelCalibrationDots,
   type LabelGeometry,
@@ -172,13 +173,6 @@ function clean(value: number): number {
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
-function alignOffsetFactor(align: DynamicField['align']): number {
-  if (align === 'center') return 0.5;
-  if (align === 'right') return 1;
-  return 0;
-}
-
-/** The text the field prints when the job supplies no value, as the renderer samples it. */
 function fieldTextSample(field: DynamicField): string {
   return formatFieldValue(field, field.defaultValue || field.label || field.key || 'field');
 }
@@ -349,15 +343,15 @@ export function resolveFieldOutputGeometry(
     outputPolicy: options.policy,
   });
   const box = measureFieldBoxMm(field);
+  const rect = rotatedFieldOffsetRect(box.widthMm, box.heightMm, field.align, field.rotation);
   const anchorMm = { xMm: finiteNumber(field.xMm), yMm: finiteNumber(field.yMm) };
-  const alignOffsetMm = alignOffsetFactor(field.align) * box.widthMm;
 
   // Design: what the profile stores, in printable millimetres of the stored sheet.
   const design: FieldDesignBox = {
-    xMm: clean(anchorMm.xMm - alignOffsetMm),
-    yMm: clean(anchorMm.yMm),
-    widthMm: clean(box.widthMm),
-    heightMm: clean(box.heightMm),
+    xMm: clean(anchorMm.xMm + rect.offsetXMm),
+    yMm: clean(anchorMm.yMm + rect.offsetYMm),
+    widthMm: clean(rect.widthMm),
+    heightMm: clean(rect.heightMm),
     anchorMm: { xMm: clean(anchorMm.xMm), yMm: clean(anchorMm.yMm) },
   };
 
@@ -365,13 +359,13 @@ export function resolveFieldOutputGeometry(
   // orientation swap turns it a quarter clockwise), then the whole box through
   // the print matrix - the same matrix every transport uses.
   const surfaceAnchor = printableToDesignPoint(geometry, anchorMm.xMm, anchorMm.yMm);
-  const leftMm = surfaceAnchor.xMm - alignOffsetMm;
-  const topMm = surfaceAnchor.yMm;
+  const leftMm = surfaceAnchor.xMm + rect.offsetXMm;
+  const topMm = surfaceAnchor.yMm + rect.offsetYMm;
   const corners = [
     designToOutputPoint(geometry, leftMm, topMm),
-    designToOutputPoint(geometry, leftMm + box.widthMm, topMm),
-    designToOutputPoint(geometry, leftMm, topMm + box.heightMm),
-    designToOutputPoint(geometry, leftMm + box.widthMm, topMm + box.heightMm),
+    designToOutputPoint(geometry, leftMm + rect.widthMm, topMm),
+    designToOutputPoint(geometry, leftMm, topMm + rect.heightMm),
+    designToOutputPoint(geometry, leftMm + rect.widthMm, topMm + rect.heightMm),
   ];
   const xMm = clean(Math.min(...corners.map((corner) => corner.xMm)));
   const yMm = clean(Math.min(...corners.map((corner) => corner.yMm)));
@@ -384,9 +378,9 @@ export function resolveFieldOutputGeometry(
   // rounded once from the output millimetres - never from a rounded corner.
   const cornerDots = [
     designToOutputDots(geometry, leftMm, topMm),
-    designToOutputDots(geometry, leftMm + box.widthMm, topMm),
-    designToOutputDots(geometry, leftMm, topMm + box.heightMm),
-    designToOutputDots(geometry, leftMm + box.widthMm, topMm + box.heightMm),
+    designToOutputDots(geometry, leftMm + rect.widthMm, topMm),
+    designToOutputDots(geometry, leftMm, topMm + rect.heightMm),
+    designToOutputDots(geometry, leftMm + rect.widthMm, topMm + rect.heightMm),
   ];
   const dots: FieldPrinterDots = {
     xDots: clean(Math.min(...cornerDots.map((corner) => corner.xDots))),

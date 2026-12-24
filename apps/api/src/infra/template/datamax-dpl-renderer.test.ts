@@ -153,4 +153,26 @@ describe('Datamax native DPL renderer', () => {
     expect(Number(records[1]!.slice(11, 15))).toBeLessThan(Number(records[2]!.slice(11, 15)));
     expect(records[3]).toContain('C000004');
   });
+
+  it('applies per-field rotation to text and barcode records', () => {
+    const base = profile({ widthMm: 50, heightMm: 40 });
+    const text = {
+      ...base.fields[0]!,
+      id: 'txt',
+      key: 'title',
+      type: 'text' as const,
+      xMm: 5,
+      yMm: 5,
+      rotation: 270 as const,
+    };
+    const textOut = renderDatamaxDpl('{{title}}', { title: 'HAPYmed' }, profile({ widthMm: 50, heightMm: 40, fields: [text] }));
+    expect(textOut.dpl).toMatch(/\r4111000\d{4}\d{4}HAPYmed\r/);
+
+    const barcodeOut = renderDatamaxDpl(
+      '{{barcode:barcode}}',
+      { barcode: '123456' },
+      profile({ widthMm: 50, heightMm: 40, rotation: 0, fields: [{ ...base.fields[0]!, rotation: 90 }] }),
+    );
+    expect(barcodeRecord(barcodeOut.dpl)[0]).toBe('2');
+  });
 });

@@ -260,7 +260,7 @@ function barcodeRecord(
   }
 
   const contentRotation = normalizeQuarterTurn(
-    (profile.rotation ?? 0) + (renderOptions.rotate ?? 0),
+    (profile.rotation ?? 0) + (renderOptions.rotate ?? 0) + (field.rotation ?? 0),
   );
   const anchorX = millimetersToIntegerDots(field.xMm, profile.dpi);
   const anchorY = millimetersToIntegerDots(field.yMm, profile.dpi);
@@ -325,7 +325,7 @@ function renderTextField(
   const y = clamp(millimetersToIntegerDots(field.yMm, profile.dpi), safeDots, heightDots - safeDots);
   const font = field.bold ? '2' : '1';
   const escaped = value.replace(/[\x00-\x1f\x7f\r\n]/g, ' ');
-  const record = `1${font}11000${pad(y, 4)}${pad(x, 4)}${escaped}${CR}`;
+  const record = `${rotationCode(normalizeQuarterTurn(field.rotation ?? 0))}${font}11000${pad(y, 4)}${pad(x, 4)}${escaped}${CR}`;
   return { record, rowDots: y, columnDots: x };
 }
 

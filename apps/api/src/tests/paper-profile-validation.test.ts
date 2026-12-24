@@ -287,4 +287,56 @@ describe('paper profile field geometry validation', () => {
 
     expect(issues).toEqual([]);
   });
+
+  it('validates per-field quarter-turn rotation and bounds', () => {
+    for (const rotation of [0, 90, 180, 270] as const) {
+      expect(validatePaperProfileCreate({
+        ...baseProfile,
+        fields: [qrField({ rotation })],
+      })).toEqual([]);
+    }
+
+    expect(validatePaperProfileCreate({
+      ...baseProfile,
+      fields: [{ ...qrField(), rotation: 45 as unknown as 0 }],
+    })).toContainEqual({
+      field: 'fields.qr-1.rotation',
+      message: 'field rotation must be 0, 90, 180, or 270',
+    });
+
+    // Wide text box (40 x 5 mm) fits vertically on 75 x 100 mm at (1, 1) when rotated 270°.
+    const chgProfile = {
+      ...baseProfile,
+      widthMm: 75,
+      heightMm: 100,
+      marginBottomMm: 3,
+      orientation: 'portrait' as const,
+      fields: [{
+        id: 't-1',
+        key: 'title',
+        label: 'HAPYmed',
+        defaultValue: 'HAPYmed',
+        type: 'text' as const,
+        xMm: 1,
+        yMm: 50,
+        fontSize: 10,
+        bold: false,
+        color: '#000000',
+        align: 'left' as const,
+        displayWidthMm: 40,
+        rotation: 270 as const,
+      }],
+    };
+    expect(validatePaperProfileCreate(chgProfile)).toEqual([]);
+
+    // Same 40 mm box on a 30 mm wide sheet passes when rotated 270° (swaps width to line height)
+    // and fails when kept horizontal (0°).
+    const narrow = { ...chgProfile, widthMm: 30, heightMm: 60 };
+    expect(validatePaperProfileCreate(narrow)).toEqual([]);
+    const narrowUnrotated = {
+      ...narrow,
+      fields: [{ ...narrow.fields[0]!, rotation: 0 as const }],
+    };
+    expect(validatePaperProfileCreate(narrowUnrotated)[0]?.field).toBe('fields.t-1.displayWidthMm');
+  });
 });

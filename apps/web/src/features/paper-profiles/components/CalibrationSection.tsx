@@ -89,11 +89,13 @@ export function CalibrationSection({
   profiles,
   defaultProfileId,
   anchorRef,
+  defaultOpen = true,
   t,
 }: {
   profiles: PaperProfile[];
   defaultProfileId: string | null;
   anchorRef: React.RefObject<HTMLDivElement>;
+  defaultOpen?: boolean;
   t: Translate;
 }) {
   // Saving and previewing the sheet are both a printer update on the API
@@ -228,7 +230,7 @@ export function CalibrationSection({
 
   return (
     <div ref={anchorRef} className="pp-section-anchor">
-      <Section title={t('page.paperProfiles.calibrationTitle')} icon={<PaperProfileIcon name="dimensions" />} open>
+      <Section title={t('page.paperProfiles.calibrationTitle')} icon={<PaperProfileIcon name="dimensions" />} defaultOpen={defaultOpen}>
         <Stack gap="md">
           <Text tone="muted" size="label">{t('page.paperProfiles.calibrationHint')}</Text>
           <Grid columns={2} gap="md">

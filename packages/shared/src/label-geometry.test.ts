@@ -260,6 +260,66 @@ describe('label page html: one composer for every transport', () => {
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;');
     expect(html).not.toContain('<img src=x');
   });
+
+  it('pins rotated fields inside the anchor across 0/90/180/270 and alignments', () => {
+    const rotatedProfile = {
+      ...profile,
+      fields: [
+        { ...FIELDS[0]!, rotation: 90 as const, align: 'left' as const },
+        { ...FIELDS[0]!, id: 'f-c', key: 'center_f', rotation: 180 as const, align: 'center' as const },
+        { ...FIELDS[0]!, id: 'f-r', key: 'right_f', rotation: 270 as const, align: 'left' as const },
+      ],
+    };
+    const html = renderLabelPageHtml(rotatedProfile);
+    expect(html).toContain('transform-origin:left top;transform:rotate(90deg) translateY(-100%);');
+    expect(html).toContain('transform-origin:left top;transform:rotate(180deg) translate(-50%, -100%);');
+    expect(html).toContain('transform-origin:left top;transform:rotate(270deg);');
+    expect(html).not.toContain(';;');
+  });
+
+  it('pins line-height to PRINT_LINE_HEIGHT on page and text spans while keeping symbols at 0', () => {
+    const withSymbol = {
+      ...profile,
+      fields: [
+        FIELDS[0]!,
+        {
+          id: 'f-qr', key: 'qr', label: 'QR', type: 'qrcode',
+          xMm: 10, yMm: 10, fontSize: 10, bold: false, color: '#000000', align: 'left' as const,
+          qrSizeMm: 15,
+        },
+      ],
+    };
+    const html = renderLabelPageHtml(withSymbol, { values: { header: 'HN-1', qr: 'QR1' } });
+    expect(html).toContain('text-align:left;font-family:');
+    expect(html).toContain('line-height:1.2;');
+    expect(html).toMatch(/data-printops-field="header"[^>]*style="[^"]*line-height:1\.2;/);
+    expect(html).toMatch(/data-printops-field="qr"[^>]*style="[^"]*font-size:0;line-height:0;/);
+  });
+
+  it('applies field formatting and shrink-to-fit in value mode while preserving tokens in template mode', () => {
+    const formatted = {
+      ...profile,
+      fields: [
+        {
+          ...FIELDS[0]!,
+          prefix: 'Lot. ',
+          suffix: ' mg',
+          displayWidthMm: 12,
+          shrinkToFit: true,
+          fontSize: 12,
+        },
+      ],
+    };
+    const valueHtml = renderLabelPageHtml(formatted, { values: { header: 'ABC123456789' } });
+    expect(valueHtml).toContain('>Lot. ABC123456789 mg<');
+    expect(valueHtml).not.toContain('font-size:12pt;line-height:1.2;');
+    expect(valueHtml).toMatch(/font-size:[0-9.]+pt;line-height:1\.2;/);
+
+    const templateHtml = renderLabelPageHtml(formatted);
+    expect(templateHtml).toContain('>{{header}}<');
+    expect(templateHtml).toContain('data-printops-fit="12"');
+    expect(templateHtml).toContain('font-size:12pt;line-height:1.2;');
+  });
 });
 
 describe('the composed page is the matrix, numerically', () => {

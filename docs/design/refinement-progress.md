@@ -1,5 +1,31 @@
 # Refinement progress
 
+## 2026-12-23 — Paper Profile Studio ergonomics & clockwise per-field rotation
+
+Two operator-reported issues on `/paper-profiles` are fixed:
+
+1. **Workspace crowding & crushed inspector**
+   - `studio.css`: narrowed the left rail (`clamp(11.5rem, 13.5vw, 13rem)`), widened the right inspector (`clamp(22rem, 27vw, 24.5rem)`), made `.studio-output-policy__field` inline nowrap so the select no longer overlaps its label (`flex: 0 0 auto` label + bounded select), compacted bar/rail/layers padding, and fixed fullscreen positioning.
+   - `PaperProfileWorkspace.tsx`: populated `insertTools` with the `+ Add Field` button so the Insert heading is no longer empty.
+   - `paperProfilesCompletion.css` & `canvas.css`: tightened outer padding and page header, set `.studio-shell` height to `calc(100dvh - 8.75rem)`, gave `.pp-preview-stage` `padding: 0` and `min-height: clamp(16rem, 42dvh, 32rem)` (viewport `378px` tall at `1440×900` vs old `192px`), compacted `.pp-preview-header` (including fixing the `<=640px` stacked `flex-basis` phantom gap by switching `flex: 1 1 10rem` to `flex: 1 1 auto` / `flex: 0 0 auto`), `.pp-canvas-toolbar`, stage meta pill, and quick info strip. Uncrushed the inspector by setting `.pp-form-panel` to `flex: 0 0 auto !important; height: auto !important;` with sticky `.pp-command-bar` and visible `.pp-form-scroll` inside the single `.studio-shell__inspector` scroll port.
+   - `CalibrationSection.tsx` & `ProfileFormPanel.tsx`: changed hardcoded `open` to optional `defaultOpen` (default `true` for standalone tests, `false` in `ProfileFormPanel`) so calibration starts collapsed instead of exposing a 466px profile `<option>` inside the inspector.
+   - `PropertiesPanel.tsx`: combined paper `W`/`H`, inline `Margins` label, and the 4 margin inputs into a single wrapping `<PropRow>`.
+2. **Clockwise per-field rotation (`0° / 90° / 180° / 270°`)**
+   - `packages/shared` (`rendering.ts`, `label-design.ts`, `field-limits.ts`): added `FieldRotation` helpers (`isValidFieldRotation`, `normalizeFieldRotation`, `rotateFieldClockwise`, `rotatedFieldBoxSize`, `fieldTransformCss`, `fieldTransformOriginCss`), origin-pinned CSS transforms keeping rotated fields anchored to `(left, top)` regardless of text width/height (byte-identical at `0°`), and quarter-turn width/height swap in `fieldContentBounds`.
+   - `packages/domain` (`template.ts`) & `apps/api` (`paper-profile-validation.ts`, `datamax-dpl-renderer.ts`): added `rotation?: 0 | 90 | 180 | 270` validation, bounds checks, and DPL text/barcode rotation support.
+   - `apps/web` (`types.ts`, `fieldGeometry.ts`, `useCanvasInteraction.ts`, `usePaperProfileEditor.ts`, `validation.ts`, `outputGeometry.ts`, `PaperCanvas.tsx`, `CanvasToolbar.tsx`, `PropertiesPanel.tsx`, `PreviewPanel.tsx`, `FullPreviewDialog.tsx`, `FieldCard.tsx`, `translations.ts`): added clockwise rotation button + readout chip in the properties bar, toolbar button, context menu item, `R` shortcut, `FieldCard` select (`0°/90°/180°/270°`), lock/multi-selection/undo support, and screen-to-local resize delta math.
+
+- **Validation**:
+  - `packages/shared` Vitest: 8/8 files, 95/95 passed; `packages/domain` Vitest: 2/2 files, 10/10 passed; `apps/api` targeted tests: `paper-profile-validation.test.ts` (13/13), `datamax-dpl-renderer.test.ts` (7/7).
+  - `npm run typecheck -w` across `domain`, `shared`, `adapters`, `api`, `web` exit 0; `npm run build -w apps/web` exit 0.
+  - Non-jsdom `apps/web` Vitest (`designTokens.test.ts`, `layoutContract.test.ts`, `fieldPreviewFidelity.test.tsx`, `propertiesPanel.test.tsx`, `outputGeometry.test.ts`, `paperProfiles.test.ts`): 6/6 files, 263/263 passed; `studio.css` static contract check passed.
+  - Playwright E2E (via local static server + Chromium 1217 scratch config because `python3` and Chromium 1181 are absent on this host): Paper Profile suites 74/74 passed (`interactions`, `layout-regression`, `studio-responsive`, `ux`), regression suites 83/83 passed (`studio-evidence`, `control-dimensions`, `collapsible-sections`, `preview-fidelity`, `all-pages-state`), and post-mobile-header-fix re-run 32/32 passed.
+  - Visual QA verified EN/TH screenshots at `1440×900`, `1024×768`, `390×844`, plus Thai `1440×900` Design + Live Output with `HAPYmed` rotated `270°` anchored at `(1, 1)` mm on `75×100 mm`.
+- **Known environment caveats (pre-existing, unchanged)**:
+  - Full `apps/web` Vitest reports 23 unhandled worker errors from `jsdom@30.0.1` / `undici` on Node `v20.19.5` (requires Node `>=22.22.2`); non-jsdom tests pass.
+  - Full `apps/api` Vitest hit a heap OOM and 1 pre-existing Windows failure in `retention.test.ts` (`archive-before-prune > deletes nothing when the archive write fails`).
+  - `playwright.config.ts` default `webServer` requires `python3` (unavailable on this host).
+
 **Second follow-up (published as 0.1.82): one label means one label.** The
 multi-page behaviour printed a document-shaped HTML template as two labels (a
 `footer` label and a `header` label) on a 100 × 75 mm profile, when the operator

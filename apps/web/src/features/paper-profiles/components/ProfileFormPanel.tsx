@@ -68,7 +68,7 @@ export function ProfileFormPanel({ editor, persistence, popups, t, onNotice, onS
         <DimensionsSection editor={editor} t={t} anchorRef={dimensions} fieldErrors={fieldErrors} />
         <MarginsSection editor={editor} t={t} anchorRef={margins} fieldErrors={fieldErrors} />
         <CalibrationSection profiles={profiles} defaultProfileId={editor.state.editingProfileId}
-          anchorRef={calibration} t={t} />
+          anchorRef={calibration} defaultOpen={false} t={t} />
         <DynamicFieldsSection editor={editor} t={t} anchorRef={fields} onNotice={onNotice} />
       </div>
     </div>

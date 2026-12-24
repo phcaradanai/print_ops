@@ -15,6 +15,7 @@
 
 import {
   DEFAULT_STATIC_BOX_MM,
+  formatFieldValue,
   isStaticFieldType,
   staticBoxMm,
 } from './field-format.js';
@@ -28,7 +29,16 @@ import {
   type LabelOutputPolicy,
   type LabelRectMm,
 } from './label-geometry.js';
-import { PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, withPrintFontFace } from './rendering.js';
+import {
+  fieldTransformCss,
+  fieldTransformOriginCss,
+  normalizeFieldRotation,
+  PRINT_FONT_FAMILY,
+  PRINT_LINE_HEIGHT,
+  withPrintFontFace,
+  type FieldRotation,
+} from './rendering.js';
+import { fitFontSizePt } from './text-fit.js';
 
 export type LabelFieldType =
   | 'text' | 'date' | 'number' | 'barcode' | 'qrcode' | 'shape' | 'image';
@@ -59,7 +69,12 @@ export interface LabelDesignField {
   boxWidthMm?: number;
   boxHeightMm?: number;
   /** Rotation of this element about its own anchor, in degrees. */
-  rotation?: number;
+  rotation?: FieldRotation | number;
+  prefix?: string;
+  suffix?: string;
+  decimals?: number;
+  thousands?: boolean;
+  dateFormat?: string;
 }
 
 /** The structural subset of a paper profile this renderer needs. */
@@ -365,18 +380,11 @@ export function resolveLabelPageGeometry(
 function fieldStyle(field: LabelDesignField, origin: LabelRectMm, mapped: { xMm: number; yMm: number }): string {
   const left = cssMm(origin.xMm + mapped.xMm);
   const top = cssMm(origin.yMm + mapped.yMm);
-  // One `transform` per element: the anchor offset and the element's own turn
-  // both live in it, so they can never overwrite each other.
-  const parts: string[] = [];
-  if (field.align === 'center') parts.push('translateX(-50%)');
-  else if (field.align === 'right') parts.push('translateX(-100%)');
-  if (field.rotation) parts.push(`rotate(${Number(field.rotation)}deg)`);
-  const transform = parts.length > 0 ? `transform:${parts.join(' ')};` : '';
-  if (parts.length === 0) return `position:absolute;left:${left};top:${top}`;
-  const transformOrigin = field.align === 'center'
-    ? 'transform-origin:center top;'
-    : field.align === 'right' ? 'transform-origin:right top;' : 'transform-origin:left top;';
-  return `position:absolute;left:${left};top:${top};${transformOrigin}${transform}`;
+  const rotation = normalizeFieldRotation(field.rotation);
+  const transformCss = fieldTransformCss(field.align, rotation);
+  if (!transformCss) return `position:absolute;left:${left};top:${top}`;
+  const transformOrigin = fieldTransformOriginCss(field.align, rotation);
+  return `position:absolute;left:${left};top:${top};transform-origin:${transformOrigin};transform:${transformCss}`;
 }
 
 /**
@@ -456,10 +464,16 @@ export function renderFieldHtml(
     ? `display:inline-block;width:${cssMm(field.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM)};`
       + `height:${cssMm(field.barcodeHeightMm ?? DEFAULT_BARCODE_HEIGHT_MM)};overflow:hidden;`
     : '';
+  const formattedText = !machineReadable && values !== undefined
+    ? formatFieldValue(field, fieldText(field, values))
+    : undefined;
+  const fontSizePt = formattedText !== undefined && field.displayWidthMm && field.shrinkToFit && lines === 1
+    ? fitFontSizePt(formattedText, Number(field.fontSize), Boolean(field.bold), field.displayWidthMm)
+    : Number(field.fontSize);
   const style = `${position};`
     + (machineReadable
       ? `${barcodeBox}font-size:0;line-height:0;`
-      : `font-size:${Number(field.fontSize)}pt;font-weight:${field.bold ? 700 : 400};`
+      : `font-size:${fontSizePt}pt;line-height:${PRINT_LINE_HEIGHT};font-weight:${field.bold ? 700 : 400};`
         + `color:${escapeHtml(field.color)};`
         + (field.displayWidthMm
           ? `display:inline-block;width:${cssMm(field.displayWidthMm)};overflow:hidden;text-align:${field.align};`
@@ -475,7 +489,7 @@ export function renderFieldHtml(
     ? machineReadableContent(field, field.type as 'barcode' | 'qrcode', values, renderSymbol)
     : undefined;
   const text = machineContent?.html
-    ?? (values === undefined ? placeholder : escapeHtml(fieldText(field, values)));
+    ?? (formattedText === undefined ? placeholder : escapeHtml(formattedText));
   const missing = machineContent?.missing
     ? ' data-printops-symbol-missing="' + field.type + '"'
     : '';

@@ -8,8 +8,13 @@ import {
   type FieldContentBox,
 } from './field-limits.js';
 import {
+  fieldTransformCss,
+  fieldTransformOriginCss,
   getOrientedPaperGeometry,
   resolveRenderTransformFrame,
+  rotatedFieldBoxSize,
+  rotatedFieldOffsetRect,
+  rotateFieldClockwise,
   type PaperGeometry,
   type RenderTransform,
 } from './rendering.js';
@@ -117,5 +122,82 @@ describe('field content limits', () => {
 
     expect(maxFieldContentMm(paper(), turn(0), box)).toEqual({ maxWidthMm: 0, maxHeightMm: 0 });
     expect(maxFieldSymbolSizeMm(paper(), turn(0), box)).toEqual({ maxWidthMm: 0, maxHeightMm: 0 });
+  });
+});
+
+describe('per-field rotation helpers and bounds', () => {
+  it('cycles field rotation clockwise 0 -> 90 -> 180 -> 270 -> 0', () => {
+    expect(rotateFieldClockwise(undefined)).toBe(90);
+    expect(rotateFieldClockwise(0)).toBe(90);
+    expect(rotateFieldClockwise(90)).toBe(180);
+    expect(rotateFieldClockwise(180)).toBe(270);
+    expect(rotateFieldClockwise(270)).toBe(0);
+    expect(rotateFieldClockwise(0, -1)).toBe(270);
+  });
+
+  it('swaps box dimensions only on quarter turns', () => {
+    expect(rotatedFieldBoxSize(17.33, 4.23, 0)).toEqual({ widthMm: 17.33, heightMm: 4.23 });
+    expect(rotatedFieldBoxSize(17.33, 4.23, 90)).toEqual({ widthMm: 4.23, heightMm: 17.33 });
+    expect(rotatedFieldBoxSize(17.33, 4.23, 180)).toEqual({ widthMm: 17.33, heightMm: 4.23 });
+    expect(rotatedFieldBoxSize(17.33, 4.23, 270)).toEqual({ widthMm: 4.23, heightMm: 17.33 });
+  });
+
+  it('emits reading-direction-pinned transforms for every rotation and alignment', () => {
+    expect(fieldTransformCss('left', 0)).toBeUndefined();
+    expect(fieldTransformCss('center', 0)).toBe('translateX(-50%)');
+    expect(fieldTransformCss('right', 0)).toBe('translateX(-100%)');
+    expect(fieldTransformOriginCss('center', 0)).toBe('center top');
+    expect(fieldTransformOriginCss('right', 0)).toBe('right top');
+
+    expect(fieldTransformCss('left', 90)).toBe('rotate(90deg) translateY(-100%)');
+    expect(fieldTransformCss('center', 90)).toBe('rotate(90deg) translate(-50%, -100%)');
+    expect(fieldTransformCss('right', 90)).toBe('rotate(90deg) translate(-100%, -100%)');
+
+    expect(fieldTransformCss('left', 180)).toBe('rotate(180deg) translateY(-100%)');
+    expect(fieldTransformCss('center', 180)).toBe('rotate(180deg) translate(-50%, -100%)');
+    expect(fieldTransformCss('right', 180)).toBe('rotate(180deg) translate(-100%, -100%)');
+
+    expect(fieldTransformCss('left', 270)).toBe('rotate(270deg)');
+    expect(fieldTransformCss('center', 270)).toBe('rotate(270deg) translateX(-50%)');
+    expect(fieldTransformCss('right', 270)).toBe('rotate(270deg) translateX(-100%)');
+
+    for (const rot of [90, 180, 270] as const) {
+      for (const align of ['left', 'center', 'right'] as const) {
+        expect(fieldTransformOriginCss(align, rot)).toBe('left top');
+      }
+    }
+
+    expect(rotatedFieldOffsetRect(20, 4, 'left', 270)).toEqual({ offsetXMm: 0, offsetYMm: -20, widthMm: 4, heightMm: 20 });
+    expect(rotatedFieldOffsetRect(20, 4, 'center', 270)).toEqual({ offsetXMm: 0, offsetYMm: -10, widthMm: 4, heightMm: 20 });
+    expect(rotatedFieldOffsetRect(20, 4, 'right', 270)).toEqual({ offsetXMm: 0, offsetYMm: 0, widthMm: 4, heightMm: 20 });
+    expect(rotatedFieldOffsetRect(20, 4, 'right', 90)).toEqual({ offsetXMm: 0, offsetYMm: -20, widthMm: 4, heightMm: 20 });
+    expect(rotatedFieldOffsetRect(20, 4, 'left', 180)).toEqual({ offsetXMm: -20, offsetYMm: 0, widthMm: 20, heightMm: 4 });
+  });
+
+  it('keeps a 17.33 x 4.23 mm text field at (1, 98) on 75 x 100 mm inside paper when rotated 270°', () => {
+    const chgPaper = getOrientedPaperGeometry({
+      widthMm: 75,
+      heightMm: 100,
+      marginTopMm: 0,
+      marginRightMm: 0,
+      marginBottomMm: 3,
+      marginLeftMm: 0,
+      orientation: 'portrait',
+    });
+    const box: FieldContentBox = {
+      xMm: 1,
+      yMm: 98,
+      widthMm: 17.33,
+      heightMm: 4.23,
+      align: 'left',
+      rotation: 270,
+    };
+    const bounds = fieldContentBounds(chgPaper, turn(0), box);
+    expect(bounds.minX).toBeCloseTo(1, 5);
+    expect(bounds.minY).toBeCloseTo(80.67, 5);
+    expect(bounds.maxX).toBeCloseTo(5.23, 5);
+    expect(bounds.maxY).toBeCloseTo(98, 5);
+    expect(fieldContentFitsPaper(chgPaper, turn(0), box)).toBe(true);
+    expect(maxFieldContentMm(chgPaper, turn(0), box).maxWidthMm).toBe(98);
   });
 });

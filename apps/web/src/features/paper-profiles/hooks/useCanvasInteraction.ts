@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { normalizeFieldRotation, type FieldRotation } from '@printerops/shared';
 import { perfBeginCycle } from '../model/perfTrace.js';
 import { clampGroupDelta, getDesignPaperGeometry, mapPrintablePointToVisual, mapVisualPointToPrintable, nudgePrintablePoint } from '../model/geometry.js';
-import { resizeFieldPatch } from '../model/fieldGeometry.js';
+import { resizeFieldPatch, screenDeltaToFieldLocal, screenSheetPointToDocMm } from '../model/fieldGeometry.js';
 import type { DynamicField } from '../model/types.js';
 import type { PaperProfileEditor } from './usePaperProfileEditor.js';
 
@@ -26,6 +27,7 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
   const [draggingFieldId, setDraggingFieldId] = useState<string | null>(null);
   const activeSheetRef = useRef<HTMLDivElement | null>(null);
   const activeScaleRef = useRef(1);
+  const activeViewRotationRef = useRef<FieldRotation>(0);
   const dragOffsetRef = useRef({ xMm: 0, yMm: 0 });
   const stateRef = useRef(editor.state);
   const updateFieldRef = useRef(editor.updateField);
@@ -62,9 +64,15 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
       if (!sheet) return;
       const rect = sheet.getBoundingClientRect();
       const geometry = getDesignPaperGeometry(form);
-      // The design canvas is upright (no print transform), so screen = paper.
-      const pointerX = (event.clientX - rect.left) / activeScaleRef.current - dragOffsetRef.current.xMm - geometry.marginLeftMm;
-      const pointerY = (event.clientY - rect.top) / activeScaleRef.current - dragOffsetRef.current.yMm - geometry.marginTopMm;
+      const docPointer = screenSheetPointToDocMm(
+        (event.clientX - rect.left) / activeScaleRef.current,
+        (event.clientY - rect.top) / activeScaleRef.current,
+        geometry.widthMm,
+        geometry.heightMm,
+        activeViewRotationRef.current,
+      );
+      const pointerX = docPointer.xMm - dragOffsetRef.current.xMm - geometry.marginLeftMm;
+      const pointerY = docPointer.yMm - dragOffsetRef.current.yMm - geometry.marginTopMm;
       const visualX = Math.max(0, Math.min(
         geometry.printableWidthMm,
         pointerX,
@@ -134,6 +142,7 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
     id: string,
     sheet: HTMLDivElement | null,
     scale: number,
+    viewRotation: FieldRotation = 0,
   ) => {
     perfBeginCycle();
     event.currentTarget.focus();
@@ -152,13 +161,22 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
       return;
     }
     const field = ux.dynamicFields.find((candidate) => candidate.id === id);
+    const normalizedViewRotation = normalizeFieldRotation(viewRotation);
+    activeViewRotationRef.current = normalizedViewRotation;
     if (sheet && field) {
       const geometry = getDesignPaperGeometry(form);
       const rect = sheet.getBoundingClientRect();
       const point = mapPrintablePointToVisual(field.xMm, field.yMm, geometry);
+      const docPointer = screenSheetPointToDocMm(
+        (event.clientX - rect.left) / scale,
+        (event.clientY - rect.top) / scale,
+        geometry.widthMm,
+        geometry.heightMm,
+        normalizedViewRotation,
+      );
       dragOffsetRef.current = {
-        xMm: (event.clientX - rect.left) / scale - (geometry.marginLeftMm + point.xMm),
-        yMm: (event.clientY - rect.top) / scale - (geometry.marginTopMm + point.yMm),
+        xMm: docPointer.xMm - (geometry.marginLeftMm + point.xMm),
+        yMm: docPointer.yMm - (geometry.marginTopMm + point.yMm),
       };
     }
     activeSheetRef.current = sheet;
@@ -168,17 +186,22 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
   }, []);
 
   const [resizingFieldId, setResizingFieldId] = useState<string | null>(null);
-  const resizeStartRef = useRef<{ field: DynamicField; clientX: number; clientY: number; scale: number; heightMm: number } | null>(null);
+  const resizeStartRef = useRef<{ field: DynamicField; clientX: number; clientY: number; scale: number; heightMm: number; totalRotation: FieldRotation } | null>(null);
 
   useEffect(() => {
     if (!resizingFieldId) return;
     const onPointerMove = (event: PointerEvent) => {
       const start = resizeStartRef.current;
       if (!start) return;
-      updateFieldRef.current(resizingFieldId, resizeFieldPatch(
-        start.field,
+      const localDelta = screenDeltaToFieldLocal(
         (event.clientX - start.clientX) / start.scale,
         (event.clientY - start.clientY) / start.scale,
+        start.totalRotation,
+      );
+      updateFieldRef.current(resizingFieldId, resizeFieldPatch(
+        start.field,
+        localDelta.dxMm,
+        localDelta.dyMm,
         start.heightMm,
       ));
     };
@@ -189,13 +212,22 @@ export function useCanvasInteraction(editor: PaperProfileEditor) {
   }, [resizingFieldId]);
 
   /** Corner-handle resize; the handle sits inside the field's button. */
-  const startResize = useCallback((event: ReactPointerEvent<HTMLElement>, id: string, scale: number) => {
+  const startResize = useCallback((event: ReactPointerEvent<HTMLElement>, id: string, scale: number, viewRotation: FieldRotation = 0) => {
     event.stopPropagation();
     event.preventDefault();
     const field = stateRef.current.ux.dynamicFields.find((candidate) => candidate.id === id);
     const box = event.currentTarget.closest('.pp-canvas-field')?.getBoundingClientRect();
     if (!field || !box) return;
-    resizeStartRef.current = { field, clientX: event.clientX, clientY: event.clientY, scale, heightMm: box.height / scale };
+    const totalRotation = normalizeFieldRotation((field.rotation ?? 0) + viewRotation);
+    const quarterTurn = totalRotation % 180 !== 0;
+    resizeStartRef.current = {
+      field,
+      clientX: event.clientX,
+      clientY: event.clientY,
+      scale,
+      heightMm: (quarterTurn ? box.width : box.height) / scale,
+      totalRotation,
+    };
     setResizingFieldId(id);
   }, []);
 

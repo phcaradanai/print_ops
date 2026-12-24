@@ -1,6 +1,7 @@
 import {
   mapPrintablePointToVisual,
   resolveRenderTransformFrame,
+  rotatedFieldOffsetRect,
   transformedRectBounds,
   type PaperGeometry,
   type RenderTransform,
@@ -22,6 +23,7 @@ export interface FieldContentBox {
   widthMm: number;
   heightMm: number;
   align: 'left' | 'center' | 'right';
+  rotation?: number;
 }
 
 /** Frame-relative bounds of the content box, in millimetres. */
@@ -57,14 +59,12 @@ export function fieldContentBounds(
   const point = mapPrintablePointToVisual(box.xMm, box.yMm, geometry);
   const anchorX = geometry.marginLeftMm + point.xMm;
   const anchorY = geometry.marginTopMm + point.yMm;
-  const left = box.align === 'center' ? anchorX - box.widthMm / 2
-    : box.align === 'right' ? anchorX - box.widthMm
-      : anchorX;
+  const rect = rotatedFieldOffsetRect(box.widthMm, box.heightMm, box.align, box.rotation);
   const bounds = transformedRectBounds(
-    left,
-    anchorY,
-    box.widthMm,
-    box.heightMm,
+    anchorX + rect.offsetXMm,
+    anchorY + rect.offsetYMm,
+    rect.widthMm,
+    rect.heightMm,
     geometry.widthMm,
     geometry.heightMm,
     transform,

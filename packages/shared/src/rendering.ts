@@ -64,6 +64,103 @@ export interface RenderTransform {
   flipVertical: boolean;
 }
 
+export type FieldRotation = 0 | 90 | 180 | 270;
+
+export function isValidFieldRotation(value: unknown): value is FieldRotation {
+  return value === 0 || value === 90 || value === 180 || value === 270;
+}
+
+export function normalizeFieldRotation(value: unknown): FieldRotation {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) return 0;
+  const normalized = ((Math.round(numeric / 90) * 90) % 360 + 360) % 360;
+  return normalized === 90 || normalized === 180 || normalized === 270 ? normalized : 0;
+}
+
+export function rotateFieldClockwise(rotation: unknown, steps = 1): FieldRotation {
+  return normalizeFieldRotation(normalizeFieldRotation(rotation) + steps * 90);
+}
+
+export function rotatedFieldBoxSize(
+  widthMm: number,
+  heightMm: number,
+  rotation?: number,
+): { widthMm: number; heightMm: number } {
+  return normalizeFieldRotation(rotation) % 180 !== 0
+    ? { widthMm: heightMm, heightMm: widthMm }
+    : { widthMm, heightMm };
+}
+
+/**
+ * Visual bounding box offset from anchor (xMm, yMm) for a rotated field whose
+ * `align` (`left` / `center` / `right`) pins start / middle / end along the
+ * text's reading direction — matching `fieldTransformCss` with
+ * `transform-origin: left top`.
+ */
+export function rotatedFieldOffsetRect(
+  widthMm: number,
+  heightMm: number,
+  align: 'left' | 'center' | 'right',
+  rotation?: number,
+): { offsetXMm: number; offsetYMm: number; widthMm: number; heightMm: number } {
+  const rot = normalizeFieldRotation(rotation);
+  const f = align === 'center' ? 0.5 : align === 'right' ? 1 : 0;
+  if (rot === 90) {
+    return { offsetXMm: 0, offsetYMm: -f * widthMm, widthMm: heightMm, heightMm: widthMm };
+  }
+  if (rot === 180) {
+    return { offsetXMm: (f - 1) * widthMm, offsetYMm: 0, widthMm, heightMm };
+  }
+  if (rot === 270) {
+    return { offsetXMm: 0, offsetYMm: (f - 1) * widthMm, widthMm: heightMm, heightMm: widthMm };
+  }
+  return { offsetXMm: -f * widthMm, offsetYMm: 0, widthMm, heightMm };
+}
+
+/**
+ * CSS transform for a field anchored at (left, top) with `transform-origin: left top`
+ * (for rotated fields) so `align` pins start / middle / end along reading direction:
+ *   rot=90:  left -> grows down (+y), right -> grows up (-y)
+ *   rot=180: left -> grows left (-x), right -> grows right (+x)
+ *   rot=270: left -> grows up (-y),   right -> grows down (+y)
+ * Works dynamically for any runtime text length without knowing W or H in mm.
+ */
+export function fieldTransformCss(
+  align: 'left' | 'center' | 'right',
+  rotation?: number,
+): string | undefined {
+  const rot = normalizeFieldRotation(rotation);
+  if (rot === 0) {
+    if (align === 'center') return 'translateX(-50%)';
+    if (align === 'right') return 'translateX(-100%)';
+    return undefined;
+  }
+  if (rot === 90) {
+    if (align === 'center') return 'rotate(90deg) translate(-50%, -100%)';
+    if (align === 'right') return 'rotate(90deg) translate(-100%, -100%)';
+    return 'rotate(90deg) translateY(-100%)';
+  }
+  if (rot === 180) {
+    if (align === 'center') return 'rotate(180deg) translate(-50%, -100%)';
+    if (align === 'right') return 'rotate(180deg) translate(-100%, -100%)';
+    return 'rotate(180deg) translateY(-100%)';
+  }
+  // rot === 270
+  if (align === 'center') return 'rotate(270deg) translateX(-50%)';
+  if (align === 'right') return 'rotate(270deg) translateX(-100%)';
+  return 'rotate(270deg)';
+}
+
+export function fieldTransformOriginCss(
+  align: 'left' | 'center' | 'right',
+  rotation?: number,
+): string {
+  if (normalizeFieldRotation(rotation) !== 0) return 'left top';
+  if (align === 'center') return 'center top';
+  if (align === 'right') return 'right top';
+  return 'left top';
+}
+
 export interface RenderTransformOverrides {
   /** Per-job override. `undefined` means use the profile value. */
   rotate?: number;

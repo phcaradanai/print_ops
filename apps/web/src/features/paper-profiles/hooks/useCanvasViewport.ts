@@ -108,6 +108,8 @@ export interface CanvasViewportOptions {
   enabled?: boolean;
   /** Publish the zoom percentage to the studio status bar. */
   reportReadout?: boolean;
+  /** Display-only view rotation in degrees (0/90/180/270). */
+  viewRotation?: number;
 }
 
 export interface CanvasViewport {
@@ -296,6 +298,7 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
   const gestureRef = useRef<{ startPan: CanvasViewportPoint; startX: number; startY: number } | null>(null);
   const centeredRef = useRef(false);
   const signatureRef = useRef('');
+  const lastViewRotationRef = useRef(options.viewRotation ?? 0);
 
   const baseScaleRef = useRef(options.baseScale);
   baseScaleRef.current = options.baseScale;
@@ -552,14 +555,17 @@ export function useCanvasViewport(options: CanvasViewportOptions): CanvasViewpor
   // zoomed into. Layout effect: the first paint must already be centred.
   useLayoutEffect(() => {
     if (!enabled) return;
-    const signature = `${options.baseScale}:${options.widthMm}:${options.heightMm}:${options.sheetOffsetPx ?? 0}`;
-    if (signatureRef.current === signature && centeredRef.current) return;
-    if (zoomRef.current !== 1) {
+    const viewRotation = options.viewRotation ?? 0;
+    const viewRotationChanged = viewRotation !== lastViewRotationRef.current;
+    const signature = `${options.baseScale}:${options.widthMm}:${options.heightMm}:${options.sheetOffsetPx ?? 0}:${viewRotation}`;
+    if (!viewRotationChanged && signatureRef.current === signature && centeredRef.current) return;
+    if (!viewRotationChanged && zoomRef.current !== 1) {
       signatureRef.current = signature;
       return;
     }
     if (centerInViewport()) {
       signatureRef.current = signature;
+      lastViewRotationRef.current = viewRotation;
       centeredRef.current = true;
     }
   });

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { qrQuietZoneMm, renderBarcodeSvg, type BarcodeKind, type BarcodeSymbology } from '../../../lib/barcode.js';
 import type { PaperProfileOption, SampleMode } from '../model/types.js';
-import { getOrientedPaperGeometry, resolveRenderTransform, resolveRenderTransformFrame, wrapHtmlWithRenderTransform } from '@printerops/shared';
+import { getOrientedPaperGeometry, PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, resolveRenderTransform, resolveRenderTransformFrame, wrapHtmlWithRenderTransform } from '@printerops/shared';
 
 export const ENGINES = ['RAW_TEXT', 'DPL', 'ZPL', 'HTML', 'JSON_LAYOUT', 'TSPL', 'EPL', 'PDF_LIKE_PREVIEW'] as const;
 
@@ -58,11 +58,15 @@ export function buildSample(
   if (mode === 'profile') {
     if (!profile) return {};
     for (const field of profile.fields ?? []) {
-      if (field.key) payload[field.key] = field.defaultValue ?? field.label ?? field.key;
+      if (field.key) payload[field.key] = field.defaultValue || field.label || field.key;
     }
     return payload;
   }
-  for (const key of placeholdersOf(content)) payload[key] = defaultSampleFor(key);
+  const fieldsByKey = new Map((profile?.fields ?? []).filter((f) => f.key).map((f) => [f.key, f]));
+  for (const key of placeholdersOf(content)) {
+    const field = fieldsByKey.get(key);
+    payload[key] = field ? (field.defaultValue || field.label || defaultSampleFor(key)) : defaultSampleFor(key);
+  }
   for (const extra of ['label', 'barcode', 'date', 'time', 'seq', 'hn_masked']) {
     if (!(extra in payload)) payload[extra] = defaultSampleFor(extra);
   }
@@ -156,7 +160,7 @@ export function localPreview(
       ? wrapHtmlWithRenderTransform(body, geometry.widthMm, geometry.heightMm, transform)
       : body;
     const frameStyle = isHtml
-      ? `width:${transformFrame.width}mm;height:${transformFrame.height}mm;background:#fff;overflow:hidden;box-sizing:border-box`
+      ? `position:relative;width:${transformFrame.width}mm;height:${transformFrame.height}mm;background:#fff;overflow:hidden;box-sizing:border-box;font-family:${PRINT_FONT_FAMILY};line-height:${PRINT_LINE_HEIGHT};text-align:left;`
       : `width:${geometry.widthMm}mm;height:${geometry.heightMm}mm;border:1px solid #111;background:#fff;padding:4mm;overflow:hidden;box-sizing:border-box`;
     return `<div style="${frameStyle}">${previewBody}</div>`;
   }

@@ -3397,6 +3397,14 @@ body {
   box-shadow: var(--shadow-subtle);
 }
 
+.tpl-preview-paper:has(.printops-template-page, .printops-label-page) {
+  width: max-content;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  outline: 1px solid var(--neutral-border);
+}
+
 .tpl-preview-raw {
   margin: 0;
   color: var(--neutral-deep);

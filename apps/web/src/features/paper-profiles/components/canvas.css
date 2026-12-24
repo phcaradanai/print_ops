@@ -57,6 +57,48 @@
   outline-offset: 2px;
 }
 
+.pp-canvas-view-rotate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 0.15rem;
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-paper);
+}
+
+.pp-canvas-view-rotate__value {
+  min-width: 4ch;
+  min-height: 2rem;
+  padding: 0 0.45rem;
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.pp-canvas-view-rotate__value.is-rotated {
+  border-color: var(--primary-strong);
+  background: var(--state-info-surface);
+  color: var(--primary-strong);
+}
+
+.pp-canvas-view-rotate__value:hover {
+  border-color: var(--primary-strong);
+  background: var(--state-info-surface);
+  color: var(--primary-strong);
+}
+
+.pp-canvas-view-rotate__value:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
 /* The visible viewport: clips the transformed sheet. Its own layout size is
  * the viewport size the navigation maths measures, so it must not depend on
  * the sheet's displayed size. */
@@ -67,7 +109,7 @@
   width: 100%;
   min-width: 0;
   /* Enough to stay usable in a short Studio pane; it grows with the panel. */
-  min-height: 12rem;
+  min-height: 14rem;
   overflow: hidden;
 }
 

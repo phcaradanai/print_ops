@@ -228,3 +228,188 @@
 .paper-profiles-page .pp-field-row__position {
   gap: var(--spacing-sm);
 }
+
+/* ── Studio workspace ergonomics ────────────────────────────────────────── */
+
+.app-main:has(.paper-profiles-page .studio-shell) {
+  padding: var(--spacing-sm) var(--spacing-md);
+}
+
+.paper-profiles-page.ops-page:has(.pp-page-header--editor) {
+  row-gap: var(--spacing-sm);
+}
+
+.paper-profiles-page .pp-page-header--editor {
+  min-height: 3rem;
+  margin: 0;
+  padding: var(--spacing-xs) var(--spacing-md);
+}
+
+.paper-profiles-page .pp-page-header--editor .pp-page-heading > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+}
+
+.paper-profiles-page .pp-page-header--editor .pp-page-heading__meta {
+  margin-top: 0;
+}
+
+.paper-profiles-page .studio-shell {
+  height: calc(100dvh - 8.75rem);
+  min-height: 22rem;
+}
+
+.paper-profiles-page .studio-shell__canvas > .pp-preview-panel {
+  display: flex;
+  flex: 1 1 auto !important;
+  flex-direction: column;
+  height: 100% !important;
+  min-height: 0 !important;
+}
+
+.paper-profiles-page .studio-view-split__pane[data-pane='design'] > .pp-preview-panel {
+  display: flex;
+  flex: 0 0 auto !important;
+  flex-direction: column;
+  height: auto !important;
+  min-height: 100% !important;
+}
+
+.paper-profiles-page .pp-preview-header {
+  min-height: 2.6rem;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  gap: var(--spacing-xs) var(--spacing-sm);
+}
+
+.paper-profiles-page .pp-preview-header > div:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+@media (max-width: 640px) {
+  .paper-profiles-page .pp-preview-header > div:first-child {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+}
+
+.paper-profiles-page .pp-preview-header__title {
+  display: inline;
+  margin-inline-end: var(--spacing-xs);
+}
+
+.paper-profiles-page .pp-preview-header__subtitle {
+  display: inline;
+  margin-top: 0;
+}
+
+.paper-profiles-page .pp-preview-header__zoom {
+  gap: var(--spacing-xs);
+}
+
+.paper-profiles-page .pp-canvas-toolbar {
+  min-height: 2.4rem;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  gap: var(--spacing-xs);
+}
+
+.paper-profiles-page .pp-canvas-toolbar .pp-feed-preview {
+  gap: var(--spacing-xs);
+  padding: 0 var(--spacing-xs);
+}
+
+.paper-profiles-page .pp-canvas-toolbar .pp-canvas-fit {
+  min-height: var(--control-height-compact);
+  padding: 0.25rem var(--spacing-sm);
+  white-space: nowrap;
+}
+
+.paper-profiles-page .studio-shell__inspector .pp-section-anchor .ui-grid > :has(.ui-select) {
+  grid-column: 1 / -1;
+}
+
+.paper-profiles-page .studio-shell .pp-preview-stage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: clamp(16rem, 42dvh, 32rem);
+  padding: 0;
+  overflow: hidden !important;
+}
+
+.paper-profiles-page .studio-shell .pp-preview-stage__meta {
+  position: absolute;
+  top: var(--spacing-xs);
+  left: var(--spacing-xs);
+  margin-bottom: 0;
+  pointer-events: none;
+}
+
+.paper-profiles-page .studio-shell .pp-preview-quick-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-md);
+  padding: var(--spacing-xs) var(--spacing-md);
+  border-top: 1px solid var(--neutral-border);
+  background: var(--neutral-surface);
+}
+
+.paper-profiles-page .studio-shell .pp-preview-quick-info > span {
+  padding: 0;
+  background: transparent;
+  color: var(--neutral-text-muted);
+}
+
+.paper-profiles-page .studio-shell .pp-props {
+  gap: var(--spacing-xs);
+  padding: var(--spacing-xs) var(--spacing-md);
+}
+
+.paper-profiles-page .pp-props__angle {
+  padding-inline: var(--spacing-xs);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Single scroll port in the Studio inspector: form panel takes its natural
+   height above GeometryInspector so `.pp-form-scroll` is never crushed. */
+.paper-profiles-page .studio-shell__inspector .pp-form-panel {
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.paper-profiles-page .studio-shell__inspector .pp-command-bar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  gap: var(--spacing-xs);
+  margin-inline: calc(var(--spacing-sm) * -1);
+  padding: var(--spacing-sm);
+  border-bottom: 1px solid var(--neutral-border);
+  border-radius: 0;
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-subtle);
+}
+
+.paper-profiles-page .studio-shell__inspector .pp-form-scroll {
+  flex: 0 0 auto;
+  overflow-x: hidden !important;
+  overflow-y: visible !important;
+  padding: var(--spacing-sm) 0 0;
+  background: transparent;
+}
+
+.paper-profiles-page .studio-shell__inspector .pp-section {
+  scroll-margin-top: 7.5rem;
+}

@@ -21,8 +21,8 @@
  */
 
 .studio-shell {
-  --studio-rail-width: 16rem;
-  --studio-inspector-width: 24rem;
+  --studio-rail-width: clamp(11.5rem, 13.5vw, 13rem);
+  --studio-inspector-width: clamp(22rem, 27vw, 24.5rem);
   --studio-z-overlay: 20;
   --studio-bar-gap: var(--spacing-sm);
   display: flex;
@@ -39,11 +39,15 @@
   overflow-wrap: anywhere;
 }
 
-/* Fullscreen editing hands the shell the whole viewport; the browser owns the
-   actual fullscreen API call, so this only stops a 100vh parent from leaving a
-   strip of page grey under the status bar. */
+/* Fullscreen editing hands the shell the whole viewport above the app chrome. */
 .studio-shell[data-fullscreen='true'] {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  width: 100vw;
   height: 100dvh;
+  min-height: 0;
+  border-radius: 0;
 }
 
 /* ── Title bar ───────────────────────────────────────────────────────────── */
@@ -54,8 +58,8 @@
   flex: 0 0 auto;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--studio-bar-gap) var(--spacing-md);
-  padding: var(--spacing-sm) var(--spacing-md);
+  gap: var(--spacing-xs) var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-md);
   border-bottom: 1px solid var(--neutral-border);
   background: var(--neutral-surface);
   overflow-wrap: anywhere;
@@ -196,8 +200,8 @@
   min-width: 0;
   flex: 0 0 auto;
   flex-direction: column;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-md);
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm) var(--spacing-md);
   border-bottom: 1px solid var(--neutral-border);
   overflow-wrap: anywhere;
 }
@@ -235,18 +239,23 @@
 }
 
 .studio-shell__canvas {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
-  padding: var(--spacing-md);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--spacing-sm);
   background: var(--neutral-page);
   overscroll-behavior: contain;
   overscroll-behavior-inline: contain;
 }
 
 .studio-shell__inspector {
-  padding: var(--spacing-md);
-  overflow: auto;
+  gap: var(--spacing-md);
+  padding: 0 var(--spacing-sm) var(--spacing-md);
+  overflow-y: auto;
+  overflow-x: hidden;
   border-inline-start: 1px solid var(--neutral-border);
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -302,14 +311,26 @@
 }
 
 .studio-output-policy__field {
-  flex: 0 1 auto;
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--spacing-xs);
 }
 
 .studio-output-policy .studio-output-policy__select {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 8.5rem;
   max-width: 12rem;
 }
 
-.studio-output-policy__label,
+.studio-output-policy__label {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
 .studio-output-policy__affected {
   overflow-wrap: anywhere;
 }
@@ -395,8 +416,8 @@
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--spacing-sm);
-  padding: var(--spacing-md);
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm) var(--spacing-md);
   overflow-wrap: anywhere;
 }
 
@@ -584,6 +605,16 @@
 
   .studio-output-policy__field {
     flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+
+  .studio-output-policy .studio-output-policy__select {
+    flex: 1 1 auto;
+    max-width: 100%;
+  }
+
+  .studio-output-policy__label {
+    white-space: normal;
   }
 
   .studio-output-policy .studio-output-policy__select {
@@ -613,11 +644,4 @@
    the column must not inherit that order. */
 .pp-studio-inspector .pp-form-panel {
   order: 0 !important;
-}
-
-/* Fullscreen makes the shell the page: without the offset from the page header it
-   overflowed the document by that header's height and the status bar was lost. */
-.studio-shell[data-fullscreen='true'] {
-  height: calc(100dvh - 1rem);
-  min-height: 0;
 }

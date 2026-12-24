@@ -165,6 +165,21 @@ describe('field preview fidelity against the printed output', () => {
     expect(fieldStyle(rotated)).toBe(fieldStyle(renderCanvas(CSS_PX_PER_MM)));
   });
 
+  it.each([
+    [90, 'rotate(90deg) translateY(-100%)'],
+    [180, 'rotate(180deg) translateY(-100%)'],
+    [270, 'rotate(270deg)'],
+  ] as const)('rotates an individual field %d° on the canvas pinned to its anchor', (rotation, expected) => {
+    const markup = renderCanvas(CSS_PX_PER_MM, FORM, {
+      ...UX,
+      dynamicFields: [{ ...FIELD, rotation }],
+    });
+    expect(markup).toContain(`data-field-rotation="${rotation}"`);
+    const style = fieldStyle(markup);
+    expect(style).toContain(`transform:${expected}`);
+    expect(style).toContain('transform-origin:left top');
+  });
+
   it('locks the paper sheet dimensions so responsive flex stages cannot shrink it', () => {
     const markup = renderCanvas(CSS_PX_PER_MM);
     const geometry = getVisualPaperGeometry(FORM);
