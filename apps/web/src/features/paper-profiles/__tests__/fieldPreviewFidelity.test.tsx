@@ -171,6 +171,20 @@ describe('field preview fidelity against the printed output', () => {
     const markup = renderCanvas(CSS_PX_PER_MM, FORM, { ...UX, dynamicFields: [dynamicArray] });
     expect(markup).toContain('Paracetamol<br/>Amoxicillin<br/>ORS');
     expect(markup).toContain('white-space:normal;overflow-wrap:anywhere;max-height:4.8em;overflow:hidden');
+
+    const totals = {
+      ...dynamicArray,
+      id: 'totals',
+      key: 'prescriptions[].total',
+      label: 'Totals',
+      type: 'number' as const,
+      defaultValue: '1000\n2500\n45',
+      decimals: 2,
+      thousands: true,
+      suffix: ' ฿',
+    };
+    const numeric = renderCanvas(CSS_PX_PER_MM, FORM, { ...UX, dynamicFields: [totals] });
+    expect(numeric).toContain('1,000.00 ฿<br/>2,500.00 ฿<br/>45.00 ฿');
   });
 
   it('draws a static box at its printed size, outline in mm', () => {

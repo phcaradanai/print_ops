@@ -562,8 +562,15 @@ function maxLines(field: DynamicField): number {
 }
 
 function textSample(field: DynamicField): string {
-  // Same format the server applies to the payload, so the canvas shows the printed text.
-  return formatFieldValue(field, field.defaultValue || field.label || field.key || 'field');
+  // Same format the server applies to the payload, so the canvas shows the
+  // printed text. A dynamic-array value arrives one item per line: format each
+  // item independently or a numeric/date format would see the whole list as one
+  // malformed scalar.
+  const sample = field.defaultValue || field.label || field.key || 'field';
+  return sample
+    .split(/\r\n|\r|\n/)
+    .map((item) => (item === '' ? '' : formatFieldValue(field, item)))
+    .join('\n');
 }
 
 /** The size the printer will use for the sample: shrink-to-fit runs the same shared fit as the server. */
