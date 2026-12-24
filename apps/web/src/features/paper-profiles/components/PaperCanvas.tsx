@@ -545,9 +545,15 @@ function FieldPreviewContent({ field, scale }: { field: DynamicField; scale: num
   const lines = maxLines(field);
   // The button is the one-line box; wrapping happens in this inner block, so
   // an overflowing value clips at the bottom like the printed span.
+  const sampleText = textSample(field);
+  const sampleContent = lines > 1
+    ? sampleText.split(/\r\n|\r|\n/).flatMap((line, index) => (
+        index === 0 ? [line] : [<br key={index} />, line]
+      ))
+    : sampleText;
   return lines > 1
-    ? <span style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere', maxHeight: `${lines * PRINT_LINE_HEIGHT}em`, overflow: 'hidden' }}>{textSample(field)}</span>
-    : <>{textSample(field)}</>;
+    ? <span style={{ display: 'block', whiteSpace: 'normal', overflowWrap: 'anywhere', maxHeight: `${lines * PRINT_LINE_HEIGHT}em`, overflow: 'hidden' }}>{sampleContent}</span>
+    : <>{sampleContent}</>;
 }
 
 /** Wrapped lines a text field prints with; mirrors buildFieldsTemplateHtml. */

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { qrQuietZoneMm, renderBarcodeSvg, type BarcodeKind, type BarcodeSymbology } from '../../../lib/barcode.js';
 import type { PaperProfileOption, SampleMode } from '../model/types.js';
-import { getOrientedPaperGeometry, readPayloadPath, resolveRenderTransform, resolveRenderTransformFrame, wrapHtmlWithRenderTransform, writePayloadPath } from '@printerops/shared';
+import { formatPayloadValue, getOrientedPaperGeometry, readPayloadPath, resolveRenderTransform, resolveRenderTransformFrame, wrapHtmlWithRenderTransform, writePayloadPath } from '@printerops/shared';
 
 export const ENGINES = ['RAW_TEXT', 'DPL', 'ZPL', 'HTML', 'JSON_LAYOUT', 'TSPL', 'EPL', 'PDF_LIKE_PREVIEW'] as const;
 
@@ -25,7 +25,15 @@ export const ENGINE_ICON: Record<typeof ENGINES[number], TemplateIconName> = {
 const DEFAULT_BARCODE_HEIGHT_MM = 12;
 const DEFAULT_BARCODE_WIDTH_MM = 28;
 const DEFAULT_QR_SIZE_MM = 20;
-const COMBINED_PREVIEW_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]]+)|([a-zA-Z0-9_.\-\[\]]+))\s*\}\}/g;
+const COMBINED_PREVIEW_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]*]+)|([a-zA-Z0-9_.\-\[\]*]+))\s*\}\}/g;
+
+function isDynamicArrayKey(key: string): boolean {
+  return key.includes('*') || key.includes('[]');
+}
+
+function setSampleValue(payload: Record<string, unknown>, key: string, value: unknown): Record<string, unknown> {
+  return isDynamicArrayKey(key) ? { ...payload, [key]: value } : writePayloadPath(payload, key, value);
+}
 
 export function placeholdersOf(content: string): string[] {
   return Array.from(new Set(
@@ -58,21 +66,21 @@ export function buildSample(
   if (mode === 'profile') {
     if (!profile) return {};
     for (const field of profile.fields ?? []) {
-      if (field.key) payload = writePayloadPath(payload, field.key, field.defaultValue || field.label || field.key);
+      if (field.key) payload = setSampleValue(payload, field.key, field.defaultValue || field.label || field.key);
     }
     return payload;
   }
   const fieldsByKey = new Map((profile?.fields ?? []).filter((field) => field.key).map((field) => [field.key, field]));
   for (const key of placeholdersOf(content)) {
     const field = fieldsByKey.get(key);
-    payload = writePayloadPath(
+    payload = setSampleValue(
       payload,
       key,
       field ? (field.defaultValue || field.label || defaultSampleFor(key)) : defaultSampleFor(key),
     );
   }
   for (const extra of ['label', 'barcode', 'date', 'time', 'seq', 'hn_masked']) {
-    if (!(extra in payload)) payload = writePayloadPath(payload, extra, defaultSampleFor(extra));
+    if (!(extra in payload)) payload = setSampleValue(payload, extra, defaultSampleFor(extra));
   }
   return payload;
 }
@@ -95,7 +103,8 @@ export function localPreview(
   function resolveToken(explicitKind: BarcodeKind | undefined, key: string): { html: string; raw: boolean } {
     const field = profile?.fields.find((f) => f.key === key);
     const kind = explicitKind ?? (field?.type === 'barcode' || field?.type === 'qrcode' ? field.type : undefined);
-    const value = readPayloadPath(sample, key);
+    const raw = readPayloadPath(sample, key) ?? (key in sample ? sample[key] : undefined);
+    const value = formatPayloadValue(raw) ?? field?.defaultValue;
     if (kind) {
       if (value == null) return { html: `[${kind}: ${key}]`, raw: false };
       const svg = renderBarcodeSvg(String(value), kind, field?.barcodeSymbology);
@@ -112,7 +121,7 @@ export function localPreview(
       }
       return { html: `[${kind}: ${String(value)}]`, raw: false };
     }
-    return { html: value == null ? '' : String(value), raw: false };
+    return { html: value ?? '', raw: false };
   }
 
   const isHtml = engine === 'HTML';
@@ -122,7 +131,7 @@ export function localPreview(
     // Values are data, escaped like the server's print render; only barcode markup is raw.
     body = content.replace(COMBINED_PREVIEW_PATTERN, (_raw, kind: BarcodeKind | undefined, explicitKey: string | undefined, plainKey: string | undefined) => {
       const token = resolveToken(kind, (explicitKey ?? plainKey)!);
-      return token.raw ? token.html : escapeHtml(token.html);
+      return token.raw ? token.html : escapeHtml(token.html).replace(/\r\n|\r|\n/g, '<br>');
     });
   } else {
     let out = '';

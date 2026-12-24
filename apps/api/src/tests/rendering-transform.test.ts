@@ -178,4 +178,33 @@ describe('HTML rendering transforms', () => {
     expect(payload.prescriptions[0]!.total).toBe(1234.5);
     expect(payload.prescriptions[0]!.note).toBe('');
   });
+
+  it('projects dynamically sized arrays into printable lines and formats every item', async () => {
+    const base = { label: '', defaultValue: '', xMm: 0, yMm: 0, fontSize: 10, bold: false, color: '#000000', align: 'left' as const };
+    const paper = makePaper({ rotation: 0, fields: [
+      { ...base, id: 'drugs', key: 'prescriptions[].drug_name', type: 'text', defaultValue: 'NO DRUGS', displayWidthMm: 40, maxLines: 4 },
+      { ...base, id: 'totals', key: 'prescriptions[].total', type: 'number', defaultValue: 'NO TOTAL', decimals: 2, thousands: true, suffix: ' ฿' },
+    ] });
+    const template = {
+      ...makeTemplate(),
+      content: '<p>{{prescriptions[].drug_name}}</p><div>{{prescriptions[].total}}</div>',
+    };
+    const renderer = new SimpleTemplateRenderer();
+    const payload = {
+      prescriptions: [
+        { drug_name: 'Paracetamol', total: 1000 },
+        { drug_name: 'Amoxicillin', total: 2500 },
+        { drug_name: 'ORS', total: 45 },
+      ],
+    };
+    const rendered = await renderer.renderPrintPayload(template, payload, paper);
+    expect(rendered.renderedPrintPayload).toContain('<p>Paracetamol<br>Amoxicillin<br>ORS</p>');
+    expect(rendered.renderedPrintPayload).toContain('<div>1,000.00 ฿<br>2,500.00 ฿<br>45.00 ฿</div>');
+    expect(payload.prescriptions[0]!.total).toBe(1000);
+
+    const empty = await renderer.renderPrintPayload(template, { prescriptions: [] }, paper);
+    expect(empty.renderedPrintPayload).toContain('<p>NO DRUGS</p>');
+    expect(empty.renderedPrintPayload).toContain('<div>NO TOTAL</div>');
+    expect(empty.warnings).toEqual([]);
+  });
 });

@@ -54,4 +54,13 @@ describe('local template preview transform frame', () => {
     });
     expect(sample).toEqual({ patient: { name: 'Somchai' } });
   });
+
+  it('resolves wildcard array projections into printable lines in the local preview', () => {
+    const preview = localPreview(
+      '<p>{{prescriptions[].drug_name}}</p>',
+      'HTML',
+      { prescriptions: [{ drug_name: 'Paracetamol' }, { drug_name: 'Amoxicillin' }] },
+    );
+    expect(preview).toContain('<p>Paracetamol<br>Amoxicillin</p>');
+  });
 });

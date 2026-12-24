@@ -21,4 +21,42 @@ describe('applySampleData', () => {
     expect(applySampleData(original, '[1]')).toEqual({ fields: original, error: true });
     expect(applySampleData(original, '  ')).toEqual({ fields: original, error: false });
   });
+
+  it('feeds dynamically sized object arrays into canvas fields as printable lines', () => {
+    const fields = [
+      field('patient.name'),
+      field('prescriptions[].drug_name'),
+      field('prescriptions[*].dose'),
+      field('prescriptions.*.drug_name'),
+      field('prescriptions[0].drug_name'),
+      field('prescriptions[].missing'),
+    ];
+    const json = JSON.stringify({
+      patient: { name: 'Somchai' },
+      prescriptions: [
+        { drug_name: 'Paracetamol', dose: '500 mg' },
+        { drug_name: 'Amoxicillin', dose: '250 mg' },
+        { drug_name: 'ORS', dose: '1 sachet' },
+      ],
+    });
+    const { fields: applied, error } = applySampleData(fields, json);
+    expect(error).toBe(false);
+    expect(applied.map((entry) => entry.defaultValue)).toEqual([
+      'Somchai',
+      'Paracetamol\nAmoxicillin\nORS',
+      '500 mg\n250 mg\n1 sachet',
+      'Paracetamol\nAmoxicillin\nORS',
+      'Paracetamol',
+      'sample',
+    ]);
+
+    const shorter = applySampleData(fields, JSON.stringify({
+      patient: { name: 'Somchai' },
+      prescriptions: [{ drug_name: 'Paracetamol', dose: '500 mg' }],
+    }));
+    expect(shorter.fields[1]!.defaultValue).toBe('Paracetamol');
+    expect(shorter.fields[2]!.defaultValue).toBe('500 mg');
+    const empty = applySampleData(fields, JSON.stringify({ prescriptions: [] }));
+    expect(empty.fields[1]!.defaultValue).toBe('sample');
+  });
 });

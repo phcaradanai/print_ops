@@ -158,6 +158,21 @@ describe('field preview fidelity against the printed output', () => {
     expect(markup).toContain('HN long value');
   });
 
+  it('draws dynamic array values as separate lines on the canvas like the printed span', () => {
+    const dynamicArray = {
+      ...FIELD,
+      id: 'drugs',
+      key: 'prescriptions[].drug_name',
+      label: 'Drugs',
+      displayWidthMm: 60,
+      maxLines: 4,
+      defaultValue: 'Paracetamol\nAmoxicillin\nORS',
+    };
+    const markup = renderCanvas(CSS_PX_PER_MM, FORM, { ...UX, dynamicFields: [dynamicArray] });
+    expect(markup).toContain('Paracetamol<br/>Amoxicillin<br/>ORS');
+    expect(markup).toContain('white-space:normal;overflow-wrap:anywhere;max-height:4.8em;overflow:hidden');
+  });
+
   it('draws a static box at its printed size, outline in mm', () => {
     const shape = { ...FIELD, type: 'shape' as const, boxWidthMm: 30, boxHeightMm: 0.5, borderMm: 0.2, bgColor: '#000000' };
     const markup = renderCanvas(10, FORM, { ...UX, dynamicFields: [shape] });

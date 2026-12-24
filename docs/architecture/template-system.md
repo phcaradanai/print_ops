@@ -17,6 +17,32 @@ PrintOps ใช้ template เพื่อแปลง request จาก extern
 - `HTML`: preview-oriented renderer
 - `JSON_LAYOUT`: preview-oriented layout renderer
 
+## ค่าจาก array แบบ dynamic length
+
+field key อ้างอิง path ใน payload ได้ทั้ง object และ array:
+
+- ระบุตำแหน่งตายตัว: `prescriptions[0].drug_name` หรือ `prescriptions.0.drug_name`
+- รับทุกสมาชิกโดยไม่ต้องรู้ความยาวล่วงหน้า: `prescriptions[].drug_name`, `prescriptions[*].drug_name` หรือ `prescriptions.*.drug_name`
+
+wildcard segment จะฉาย (project) ค่าจากทุกสมาชิกมารวมกันเป็นหลายบรรทัดตามลำดับใน array จึงใช้ key เดิมได้แม้จำนวนรายการจะเปลี่ยนไปทุกงาน:
+
+```json
+{
+  "patient": { "name": "สมชาย" },
+  "prescriptions": [
+    { "drug_name": "Paracetamol", "total": 1000 },
+    { "drug_name": "Amoxicillin", "total": 2500 }
+  ]
+}
+```
+
+- `prescriptions[].drug_name` → `Paracetamol\nAmoxicillin`
+- nested wildcard เช่น `orders[].items[].sku` รวมผลลัพธ์เป็นรายการเดียว
+- Canvas (Paper Profile Studio), Template preview, Sandbox และ API renderer ใช้ path resolver ตัวเดียวกัน; เอนจิน HTML/RAW_TEXT แสดงหลายบรรทัดตามค่า `\n` ส่วน DPL รวมเป็นข้อความบรรทัดเดียวคั่นด้วยช่องว่าง
+- Field ใน Paper Profile ต้องมี `maxLines > 1` และ `displayWidthMm` หากต้องการให้ข้อความขึ้นหลายบรรทัดและตัดเมื่อเกินจำนวนบรรทัดที่กำหนด
+- ถ้า array ว่างหรือไม่มี field ที่ตรงเลย ระบบใช้ `defaultValue` ของ field นั้นตามปกติ
+- Field แบบ barcode/QR ควรใช้ค่าสเกลาร์ (index ระบุตำแหน่ง) ไม่ควรใช้ wildcard ที่ให้หลายค่า
+
 ## Permission
 
 - Viewer/Operator อ่าน template และ paper profile ได้

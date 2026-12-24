@@ -10,7 +10,7 @@ import {
   millimetersToIntegerDots,
   resolvePaperProfileGeometry,
 } from '@printerops/domain';
-import { millimetersToRoundedDots, normaliseFieldRotation, readPayloadPath } from '@printerops/shared';
+import { formatPayloadValue, millimetersToRoundedDots, normaliseFieldRotation, readPayloadPath } from '@printerops/shared';
 
 const CR = '\r';
 const STX = '\x02';
@@ -30,7 +30,7 @@ function dotsToDplUnits(dots: number, dpi: number): number {
   return millimetersToDplUnits((dots * 25.4) / dpi);
 }
 
-const TOKEN_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]]+)(?:\s*:\s*[a-zA-Z0-9_-]+)?|([a-zA-Z0-9_.\-\[\]]+))\s*\}\}/g;
+const TOKEN_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]*]+)(?:\s*:\s*[a-zA-Z0-9_-]+)?|([a-zA-Z0-9_.\-\[\]*]+))\s*\}\}/g;
 
 export interface DatamaxDplRenderResult {
   dpl: string;
@@ -358,11 +358,12 @@ export function renderDatamaxDpl(
       continue;
     }
     const raw = readPayloadPath(payload, key);
-    if (raw == null || raw === '') {
+    const textValue = formatPayloadValue(raw);
+    if (textValue == null || textValue === '') {
       warnings.push(`Missing field: ${key}`);
       continue;
     }
-    const value = String(raw);
+    const value = textValue;
     if (field.type === 'barcode') {
       records.push(barcodeRecord(field, value, profile, renderOptions).record);
     } else if (field.type === 'text' || field.type === 'number' || field.type === 'date') {

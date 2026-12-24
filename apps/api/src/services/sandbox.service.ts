@@ -10,14 +10,14 @@ import type {
   JobStatus,
 } from '@printerops/domain';
 import { paperProfileForCell, resolvePaperProfileGeometry, snapshotPaperProfileGeometry } from '@printerops/domain';
-import { generateId, hoistPrintFontFace, NotFoundError, readPayloadPath, ValidationError } from '@printerops/shared';
+import { formatPayloadValue, generateId, hoistPrintFontFace, NotFoundError, readPayloadPath, ValidationError } from '@printerops/shared';
 import { composeDatamaxDplRows } from '../infra/template/datamax-dpl-renderer.js';
 import { CreatePrintJobService } from './create-print-job.service.js';
 import type { ExecuteJobService } from './execute-job.service.js';
 
 /** Extracts all {{field}} placeholders from template content. */
 function extractTemplateFields(template: PrintTemplate): string[] {
-  const pattern = /\{\{\s*([a-zA-Z0-9_.\-\[\]]+)\s*\}\}/g;
+  const pattern = /\{\{\s*([a-zA-Z0-9_.\-\[\]*]+)\s*\}\}/g;
   const fields: string[] = [];
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(template.content)) !== null) {
@@ -142,10 +142,10 @@ export class SandboxService {
     // Field analysis
     const templateFields = extractTemplateFields(template);
     const resolvedFields = templateFields.filter(
-      (f) => readPayloadPath(input.samplePayload, f) != null,
+      (f) => formatPayloadValue(readPayloadPath(input.samplePayload, f)) !== undefined,
     );
     const missingFields = templateFields.filter(
-      (f) => readPayloadPath(input.samplePayload, f) == null,
+      (f) => formatPayloadValue(readPayloadPath(input.samplePayload, f)) === undefined,
     );
 
     const renderTimeMs = Date.now() - t0;

@@ -14,7 +14,7 @@ import {
   formatRenderWarning,
   paperProfileForCell,
 } from '@printerops/domain';
-import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, hasFieldFormat, labelSymbolHtml, normaliseFieldRotation, readPayloadPath, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, writePayloadPath, type LabelGeometry } from '@printerops/shared';
+import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, formatPayloadValue, hasFieldFormat, labelSymbolHtml, mapPayloadPath, normaliseFieldRotation, readPayloadPath, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, writePayloadPath, type LabelGeometry } from '@printerops/shared';
 import { qrGeometry, renderBarcodeDataUri, renderZplQrGraphic } from './barcode-renderer.js';
 import { renderDatamaxDpl } from './datamax-dpl-renderer.js';
 
@@ -25,7 +25,7 @@ type CompiledTemplate = {
 
 /** `{{field}}` substitution. Keys can address nested objects and array items:
  *  `patient.hn`, `prescriptions[0].drug_name` or `prescriptions.0.drug_name`. */
-const FIELD_PATTERN = /\{\{\s*([a-zA-Z0-9_.\-\[\]]+)\s*\}\}/g;
+const FIELD_PATTERN = /\{\{\s*([a-zA-Z0-9_.\-\[\]*]+)\s*\}\}/g;
 
 /**
  * Matches EITHER an explicit `{{barcode:key}}` / `{{qrcode:key}}` (optionally
@@ -35,7 +35,7 @@ const FIELD_PATTERN = /\{\{\s*([a-zA-Z0-9_.\-\[\]]+)\s*\}\}/g;
  * form only), [3]=symbology (explicit form only), [4]=key (plain form only).
  */
 const COMBINED_PATTERN =
-  /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]]+)(?:\s*:\s*([a-zA-Z0-9_-]+))?|([a-zA-Z0-9_.\-\[\]]+))\s*\}\}/g;
+  /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]*]+)(?:\s*:\s*([a-zA-Z0-9_-]+))?|([a-zA-Z0-9_.\-\[\]*]+))\s*\}\}/g;
 
 const DEFAULT_BARCODE_WIDTH_MM = 28;
 
@@ -110,9 +110,9 @@ function withFieldFormats(payload: Record<string, unknown>, paperProfile?: Paper
   for (const f of paperProfile?.fields ?? []) {
     const key = f.key?.trim();
     if (!key || !hasFieldFormat(f)) continue;
-    const v = readPayloadPath(out, key);
-    if (v == null || v === '' || typeof v === 'object') continue;
-    out = writePayloadPath(out, key, formatFieldValue(f, String(v)));
+    out = mapPayloadPath(out, key, (v) => (
+      v == null || v === '' || typeof v === 'object' ? v : formatFieldValue(f, String(v))
+    ));
   }
   return out;
 }
@@ -123,18 +123,31 @@ function withFieldFormats(payload: Record<string, unknown>, paperProfile?: Paper
  * Native command engines (ZPL/TSPL/RAW) take the value as-is.
  */
 function valueText(engine: string, value: unknown): string {
-  return engine === 'HTML' ? escapeHtml(String(value)) : String(value);
+  const text = formatPayloadValue(value) ?? '';
+  return engine === 'HTML' ? escapeMultilineHtml(text) : text;
 }
 
-function renderContent(content: string, payload: Record<string, unknown>, engine: string): { rendered: string; warnings: string[] } {
+/** HTML collapses raw newlines; dynamic array values arrive one per line. */
+function escapeMultilineHtml(raw: string): string {
+  return escapeHtml(raw).replace(/\r\n|\r|\n/g, '<br>');
+}
+
+function renderContent(
+  content: string,
+  payload: Record<string, unknown>,
+  engine: string,
+  paperProfile?: PaperProfile,
+): { rendered: string; warnings: string[] } {
   const warnings: string[] = [];
   const rendered = content.replace(FIELD_PATTERN, (_raw, field: string) => {
     const value = readPayloadPath(payload, field);
-    if (value == null) {
+    const fieldDefault = paperProfile?.fields.find((entry) => entry.key.trim() === field)?.defaultValue;
+    const text = formatPayloadValue(value) ?? (fieldDefault || undefined);
+    if (text === undefined) {
       warnings.push(`Missing field: ${field}`);
       return '';
     }
-    return valueText(engine, value);
+    return engine === 'HTML' ? escapeMultilineHtml(text) : text;
   });
   return { rendered, warnings };
 }
@@ -222,19 +235,20 @@ async function resolveBarcodeImages(
   await Promise.all(
     Array.from(tokens.values()).map(async (tok) => {
       const value = readPayloadPath(payload, tok.key);
-      if (value == null || value === '') {
+      const text = formatPayloadValue(value);
+      if (text == null || text === '') {
         results.set(tok.raw, { warning: `Missing field: ${tok.key}` });
         return;
       }
       try {
-        const dataUri = await renderBarcodeDataUri(String(value), tok.kind, tok.symbology, {
+        const dataUri = await renderBarcodeDataUri(text, tok.kind, tok.symbology, {
           heightMm: tok.heightMm,
           qrSizeMm: tok.sizeMm,
         });
         results.set(tok.raw, {
           dataUri,
           ...(tok.kind === 'qrcode'
-            ? { quietZoneMm: qrGeometry(String(value), tok.sizeMm ?? 20).quietZoneMm }
+            ? { quietZoneMm: qrGeometry(text, tok.sizeMm ?? 20).quietZoneMm }
             : {}),
         });
       } catch (err) {
@@ -366,7 +380,7 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
       warnings.push(...dpl.warnings);
       renderWarnings.push(...(dpl.renderWarnings ?? []));
     } else if (tokens.size === 0) {
-      const r = renderContent(template.content, payload, template.engine);
+      const r = renderContent(template.content, payload, template.engine, paperProfile);
       rendered = r.rendered;
       warnings.push(...r.warnings);
     } else if (template.engine === 'HTML') {
@@ -383,19 +397,20 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
           heightMm: tok.heightMm,
           sizeMm: tok.sizeMm,
           quietZoneMm: img.quietZoneMm,
-        }, tok.widthMm, String(readPayloadPath(payload, tok.key)));
-      });
+        }, tok.widthMm, formatPayloadValue(readPayloadPath(payload, tok.key)) ?? '');
+      }, paperProfile);
     } else if (template.engine === 'ZPL') {
       // Zebra printers decode ^BC/^BQ natively — emit the real command so it
       // prints as an actual scannable barcode, not the raw text value.
       rendered = this.substituteRaw(template.content, payload, tokens, template.engine, (tok) => {
         const value = readPayloadPath(payload, tok.key);
-        if (value == null) {
+        const text = formatPayloadValue(value);
+        if (text == null) {
           warnings.push(`Missing field: ${tok.key}`);
           return '';
         }
-        return zplBarcodeCommand(tok, String(value), paperProfile.dpi);
-      });
+        return zplBarcodeCommand(tok, text, paperProfile.dpi);
+      }, paperProfile);
     } else {
       // TSPL / EPL / RAW_TEXT / PDF_LIKE_PREVIEW / JSON_LAYOUT: substitute the
       // plain data value for barcode/qrcode tokens too (same as an ordinary
@@ -404,12 +419,13 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
       // JSON_LAYOUT have no barcode capability to target at all.
       rendered = this.substituteRaw(template.content, payload, tokens, template.engine, (tok) => {
         const value = readPayloadPath(payload, tok.key);
-        if (value == null) {
+        const text = formatPayloadValue(value);
+        if (text == null) {
           warnings.push(`Missing field: ${tok.key}`);
           return '';
         }
-        return String(value);
-      });
+        return text;
+      }, paperProfile);
     }
 
     if (template.engine === 'HTML') {
@@ -440,12 +456,17 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
     tokens: Map<string, BarcodeToken>,
     engine: string,
     onToken: (tok: BarcodeToken) => string,
+    paperProfile?: PaperProfile,
   ): string {
     return content.replace(COMBINED_PATTERN, (raw, _kind, _explicitKey, _symbology, plainKey: string | undefined) => {
       const tok = tokens.get(raw);
       if (tok) return onToken(tok);
       const value = plainKey ? readPayloadPath(payload, plainKey) : undefined;
-      return value == null ? '' : valueText(engine, value);
+      const fieldDefault = plainKey
+        ? paperProfile?.fields.find((entry) => entry.key.trim() === plainKey)?.defaultValue
+        : undefined;
+      const text = formatPayloadValue(value) ?? fieldDefault;
+      return text == null ? '' : valueText(engine, text);
     });
   }
 
@@ -474,17 +495,17 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
 
     if (isHtml) {
       body = tokens.size === 0
-        ? renderContent(template.content, payload, template.engine).rendered
+        ? renderContent(template.content, payload, template.engine, paperProfile).rendered
         : this.substituteRaw(template.content, payload, tokens, template.engine, (tok) => {
           const img = images.get(tok.raw);
           return img?.dataUri ? imgTag(img.dataUri, tok.kind, {
             heightMm: tok.heightMm,
             sizeMm: tok.sizeMm,
             quietZoneMm: img.quietZoneMm,
-          }, tok.widthMm, String(readPayloadPath(payload, tok.key))) : '';
-        });
+          }, tok.widthMm, formatPayloadValue(readPayloadPath(payload, tok.key)) ?? '') : '';
+        }, paperProfile);
     } else if (tokens.size === 0) {
-      body = escapeHtml(renderContent(template.content, payload, template.engine).rendered);
+      body = escapeHtml(renderContent(template.content, payload, template.engine, paperProfile).rendered);
     } else {
       body = '';
       let lastIndex = 0;
@@ -498,11 +519,14 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
             heightMm: tok.heightMm,
             sizeMm: tok.sizeMm,
             quietZoneMm: img.quietZoneMm,
-          }, tok.widthMm, String(readPayloadPath(payload, tok.key))) : `<span class="tpl-preview-missing">[${escapeHtml(tok.kind)}: ${escapeHtml(tok.key)}]</span>`;
+          }, tok.widthMm, formatPayloadValue(readPayloadPath(payload, tok.key)) ?? '') : `<span class="tpl-preview-missing">[${escapeHtml(tok.kind)}: ${escapeHtml(tok.key)}]</span>`;
         } else {
           const plainKey = m[4];
           const value = plainKey ? readPayloadPath(payload, plainKey) : undefined;
-          body += escapeHtml(value == null ? '' : String(value));
+          const fieldDefault = plainKey
+            ? paperProfile?.fields.find((entry) => entry.key.trim() === plainKey)?.defaultValue
+            : undefined;
+          body += escapeHtml(formatPayloadValue(value) ?? fieldDefault ?? '');
         }
         lastIndex = idx + m[0].length;
       }
