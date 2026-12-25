@@ -322,6 +322,11 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
         payloadLanguage: payloadLanguage ?? 'unknown',
         ...(declared !== undefined ? { declaredLanguage: declared } : {}),
         ...(inferredLanguage !== undefined ? { inferredLanguage } : {}),
+        // The operator's only view of what the device actually received. A
+        // label that prints small or clipped is usually a template authored in
+        // another coordinate space, and this is where that shows up.
+        payloadBytes: payload.byteLength,
+        payloadHead: printableHead(payload),
       });
     }
 
@@ -993,6 +998,14 @@ function declaredLanguageSetting(
   const value = stringField(metadata, 'language')?.trim().toLowerCase();
   if (value === 'zpl' || value === 'tspl' || value === 'escpos') return value;
   return undefined;
+}
+
+/** The first bytes of a native payload as printable text, for job evidence. */
+function printableHead(payload: Buffer, limit = 240): string {
+  return payload
+    .subarray(0, limit)
+    .toString('utf8')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, ' ');
 }
 
 function safeMessage(error: unknown): string {

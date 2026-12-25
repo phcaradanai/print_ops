@@ -17,7 +17,7 @@ import {
 import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, formatPayloadValue, hasFieldFormat, labelSymbolHtml, mapPayloadPath, normaliseFieldRotation, readPayloadPath, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, writePayloadPath, type LabelGeometry } from '@printerops/shared';
 import { qrGeometry, renderBarcodeDataUri, renderZplQrGraphic } from './barcode-renderer.js';
 import { renderDatamaxDpl } from './datamax-dpl-renderer.js';
-import { frameTsplLabel } from './tspl-label-framing.js';
+import { formatMillimetres, frameTsplLabel } from './tspl-label-framing.js';
 
 type CompiledTemplate = {
   fields: string[];
@@ -439,6 +439,39 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
         warnings.push(
           `TSPL label framing added: ${framing.added.join(', ')} — the template did not include it.`,
         );
+      }
+      // The profile is the physical sticker the job is bound to; a template's
+      // own SIZE is a copy that goes stale when the template is reused on
+      // another roll. Printing at the profile size is what the operator asked
+      // for, so the override is applied and named.
+      if (framing.sizeOverride) {
+        const { authoredWidthMm, authoredHeightMm, widthMm, heightMm } = framing.sizeOverride;
+        warnings.push(
+          `TSPL SIZE overridden: the template asked for `
+          + `${formatMillimetres(authoredWidthMm)} × ${formatMillimetres(authoredHeightMm)} mm `
+          + `but the paper profile is ${formatMillimetres(widthMm)} × ${formatMillimetres(heightMm)} mm, `
+          + 'so the profile size was printed. Correct the template SIZE if the sticker is larger.',
+        );
+      }
+      // TSPL positions are absolute dots, so a template authored for another
+      // roll prints at whatever fraction of this sticker its coordinates cover
+      // and the printer clips the rest. Say which of the two is happening.
+      if (framing.extent) {
+        const { maxXDots, maxYDots, labelWidthDots, labelHeightDots } = framing.extent;
+        if (maxXDots > labelWidthDots + 2 || maxYDots > labelHeightDots + 2) {
+          warnings.push(
+            `TSPL content exceeds the label: coordinates reach ${maxXDots}×${maxYDots} dots but the `
+            + `label is ${labelWidthDots}×${labelHeightDots} dots, so the printer clips it. `
+            + 'Move the fields inside the label or bind a larger paper profile.',
+          );
+        } else if (maxXDots < labelWidthDots * 0.6 && maxYDots < labelHeightDots * 0.6) {
+          warnings.push(
+            `TSPL content only reaches ${maxXDots}×${maxYDots} dots of a ${labelWidthDots}×${labelHeightDots}-dot `
+            + `label (${Math.round((maxXDots / labelWidthDots) * 100)}% × `
+            + `${Math.round((maxYDots / labelHeightDots) * 100)}%), so the label looks half-empty. `
+            + 'TSPL positions are printer dots (dpi ÷ 25.4 dots per millimetre, ≈ 8 at 203 dpi).',
+          );
+        }
       }
       rendered = framing.payload;
     }

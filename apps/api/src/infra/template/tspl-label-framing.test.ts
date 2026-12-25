@@ -111,6 +111,76 @@ describe('frameTsplLabel', () => {
   });
 });
 
+describe('authored SIZE versus the bound paper profile', () => {
+  it('keeps an authored SIZE that already matches the profile', () => {
+    const framed = frameTsplLabel(
+      'SIZE 100 mm, 50 mm\r\nCLS\r\nTEXT 10,10,"3",0,1,1,"x"\r\nPRINT 1,1',
+      profile(),
+    );
+
+    expect(framed.sizeOverride).toBeUndefined();
+    expect(framed.payload).toContain('SIZE 100 mm, 50 mm');
+  });
+
+  it('replaces a stale authored SIZE with the profile size and names both', () => {
+    const framed = frameTsplLabel(
+      'SIZE 100 mm, 150 mm\r\nCLS\r\nTEXT 10,10,"3",0,1,1,"x"\r\nPRINT 1,1',
+      profile(),
+    );
+
+    expect(framed.sizeOverride).toEqual({
+      authoredWidthMm: 100,
+      authoredHeightMm: 150,
+      widthMm: 100,
+      heightMm: 50,
+    });
+    expect(framed.payload).toContain('SIZE 100 mm, 50 mm');
+    expect(framed.payload).not.toContain('150 mm');
+  });
+
+  it('reads a bare SIZE as TSPL inches, not millimetres', () => {
+    const framed = frameTsplLabel(
+      'SIZE 4,6\r\nCLS\r\nTEXT 10,10,"3",0,1,1,"x"\r\nPRINT 1,1',
+      profile({ widthMm: 101.6, heightMm: 152.4 }),
+    );
+
+    expect(framed.sizeOverride).toBeUndefined();
+    // An authored SIZE that describes the same sticker is left as the author
+    // wrote it: only a contradiction is rewritten.
+    expect(framed.payload).toContain('SIZE 4,6');
+  });
+
+  it('prints the sticker size when a 4 x 6 inch template runs on a 100 x 50 mm roll', () => {
+    const framed = frameTsplLabel('SIZE 4,6\r\nCLS\r\nPRINT 1,1', profile());
+
+    expect(framed.sizeOverride).toEqual({
+      authoredWidthMm: 101.6,
+      authoredHeightMm: 152.4,
+      widthMm: 100,
+      heightMm: 50,
+    });
+    expect(framed.payload).toContain('SIZE 100 mm, 50 mm');
+  });
+});
+
+describe('TSPL content extent versus the label dot grid', () => {
+  it('measures the far edge of positioned objects in printer dots', () => {
+    const framed = frameTsplLabel('BAR 0,0,800,400\r\nTEXT 10,20,"3",0,1,1,"x"', profile());
+
+    expect(framed.extent).toEqual({
+      maxXDots: 800,
+      maxYDots: 400,
+      // 100 mm and 50 mm at 203 dpi.
+      labelWidthDots: 799,
+      labelHeightDots: 400,
+    });
+  });
+
+  it('reports no extent when the template draws nothing positioned', () => {
+    expect(frameTsplLabel('CLS', profile()).extent).toBeUndefined();
+  });
+});
+
 describe('SimpleTemplateRenderer TSPL framing', () => {
   const renderer = new SimpleTemplateRenderer();
 
@@ -137,5 +207,48 @@ describe('SimpleTemplateRenderer TSPL framing', () => {
     expect(result.warnings.join(' ')).not.toContain('TSPL label framing added');
     expect(result.renderedPrintPayload.match(/SIZE /g)).toHaveLength(1);
     expect(result.renderedPrintPayload.match(/PRINT /g)).toHaveLength(1);
+  });
+
+  it('prints the profile size and reports a stale template SIZE', async () => {
+    const result = await renderer.renderPrintPayload(
+      template('SIZE 100 mm, 150 mm\r\nCLS\r\nTEXT 10,10,"3",0,1,1,"x"\r\nPRINT 1,1'),
+      {},
+      profile(),
+    );
+
+    expect(result.renderedPrintPayload).toContain('SIZE 100 mm, 50 mm');
+    expect(result.warnings.join(' ')).toContain('TSPL SIZE overridden');
+  });
+
+  it('names a template whose coordinates cover only part of the sticker', async () => {
+    const result = await renderer.renderPrintPayload(
+      template('TEXT 10,10,"3",0,1,1,"{{patient_name}}"'),
+      { patient_name: 'สมศรี' },
+      profile(),
+    );
+
+    expect(result.warnings.join(' ')).toContain('half-empty');
+  });
+
+  it('names a template whose coordinates run past the sticker', async () => {
+    const result = await renderer.renderPrintPayload(
+      template('TEXT 900,10,"3",0,1,1,"x"'),
+      {},
+      profile(),
+    );
+
+    expect(result.warnings.join(' ')).toContain('exceeds the label');
+  });
+
+  it('stays quiet when the content is sized for the sticker', async () => {
+    const result = await renderer.renderPrintPayload(
+      template('SIZE 100 mm, 50 mm\r\nCLS\r\nTEXT 700,350,"3",0,1,1,"x"\r\nPRINT 1,1'),
+      {},
+      profile(),
+    );
+
+    const warnings = result.warnings.join(' ');
+    expect(warnings).not.toContain('half-empty');
+    expect(warnings).not.toContain('exceeds the label');
   });
 });

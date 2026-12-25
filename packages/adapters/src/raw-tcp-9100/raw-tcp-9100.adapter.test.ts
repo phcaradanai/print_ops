@@ -271,6 +271,14 @@ describe('RawTcp9100Adapter', () => {
       });
 
       expect(result.success).toBe(true);
+      // The job carries what was actually sent, so "prints small / wrong size"
+      // can be diagnosed from the job instead of from the printer.
+      expect(result.raw).toMatchObject({
+        payloadLanguage: 'tspl',
+        payloadBytes: Buffer.byteLength(payload, 'utf8'),
+      });
+      const evidence = result.raw as Record<string, unknown>;
+      expect(String(evidence['payloadHead'])).toContain('SIZE 100 mm, 50 mm');
       const received = await waitForBytes(collector, payload.length);
       expect(received.subarray(0, payload.length).toString('utf8')).toBe(payload);
     } finally {
