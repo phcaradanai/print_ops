@@ -17,6 +17,7 @@ import {
 import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, formatPayloadValue, hasFieldFormat, labelSymbolHtml, mapPayloadPath, normaliseFieldRotation, readPayloadPath, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, writePayloadPath, type LabelGeometry } from '@printerops/shared';
 import { qrGeometry, renderBarcodeDataUri, renderZplQrGraphic } from './barcode-renderer.js';
 import { renderDatamaxDpl } from './datamax-dpl-renderer.js';
+import { frameTsplLabel } from './tspl-label-framing.js';
 
 type CompiledTemplate = {
   fields: string[];
@@ -426,6 +427,20 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
         }
         return text;
       }, paperProfile);
+    }
+
+    if (template.engine === 'TSPL') {
+      // An authored TSPL body with no SIZE/CLS/PRINT is a stream the device
+      // buffers and never feeds: the socket write still succeeds, the job says
+      // SUCCESS, and no label comes out. Frame it for the profile this job
+      // prints on; a template that already frames itself is left untouched.
+      const framing = frameTsplLabel(rendered, paperProfile);
+      if (framing.added.length > 0) {
+        warnings.push(
+          `TSPL label framing added: ${framing.added.join(', ')} — the template did not include it.`,
+        );
+      }
+      rendered = framing.payload;
     }
 
     if (template.engine === 'HTML') {

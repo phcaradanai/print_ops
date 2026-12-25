@@ -282,9 +282,46 @@ export class RawTcp9100Adapter implements PrinterAdapterPort {
           message: 'Nothing to send: the job has no rendered payload and no document bytes',
         };
       }
+
+      // A device only executes the language it is actually running. Writing a
+      // ZPL document to a TSPL unit (or the reverse) is accepted by the socket
+      // and then silently ignored by the printer: the job reported SUCCESS and
+      // no label came out. Only an explicit operator declaration is trusted
+      // here — a name/model guess must never veto a unit that is legitimately
+      // running another emulation.
+      const declared = declaredLanguageSetting(cmd.metadata);
+      const payloadLanguage = languageFromMime(mimeType);
+      if (declared !== undefined && payloadLanguage !== undefined && declared !== payloadLanguage) {
+        return {
+          success: false,
+          jobId: cmd.jobId,
+          errorCode: 'NATIVE_LANGUAGE_MISMATCH',
+          message:
+            `This printer is declared as ${declared.toUpperCase()}, but the job payload is a ` +
+            `${payloadLanguage.toUpperCase()} command stream. A ${declared.toUpperCase()} printer ignores ` +
+            `${payloadLanguage.toUpperCase()} commands, so nothing would print. Use a ${declared.toUpperCase()} ` +
+            `template, or change the printer's native language on its detail page if the unit really runs ` +
+            `${payloadLanguage.toUpperCase()} emulation.`,
+          raw: {
+            declaredLanguage: declared,
+            payloadLanguage,
+            mimeType: normalizeMimeType(mimeType),
+          },
+        };
+      }
+      const inferredLanguage = declaredLanguage(cmd.metadata);
+
       return this.deliver(connectionUri, payload, cmd.jobId, {
         language: this.commandLanguage(cmd),
         ...(snmp ? { snmp } : {}),
+      }, {
+        // What the operator needs to debug a label that did not come out: which
+        // stream was sent, and what the printer looks like it runs. A mismatch
+        // with an undeclared language is not refused (a unit may legitimately
+        // run another emulation), so it has to be visible in the job evidence.
+        payloadLanguage: payloadLanguage ?? 'unknown',
+        ...(declared !== undefined ? { declaredLanguage: declared } : {}),
+        ...(inferredLanguage !== undefined ? { inferredLanguage } : {}),
       });
     }
 
@@ -940,6 +977,22 @@ function languageFromMime(mimeType: string | undefined): RawPrinterLanguage | un
     default:
       return undefined;
   }
+}
+
+/**
+ * The operator's explicit native-language choice (`metadata.language`, set on
+ * Printer Detail and whitelisted by `PUT /printers/:id/metadata`).
+ *
+ * Narrower than `declaredLanguage` on purpose: model/name guessing is good
+ * enough to pick a test page, but it must never refuse a real job on a unit
+ * that is legitimately running a different emulation.
+ */
+function declaredLanguageSetting(
+  metadata: Record<string, unknown> | undefined,
+): RawPrinterLanguage | undefined {
+  const value = stringField(metadata, 'language')?.trim().toLowerCase();
+  if (value === 'zpl' || value === 'tspl' || value === 'escpos') return value;
+  return undefined;
 }
 
 function safeMessage(error: unknown): string {

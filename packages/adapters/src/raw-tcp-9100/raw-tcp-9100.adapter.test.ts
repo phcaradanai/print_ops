@@ -209,4 +209,72 @@ describe('RawTcp9100Adapter', () => {
     expect(result.success).toBe(false);
     expect(result.errorCode).toBe('CANCEL_UNSUPPORTED');
   });
+
+  it('refuses a ZPL document for a printer declared as TSPL instead of writing bytes it ignores', async () => {
+    // The ward case: a TSC label printer ignores ZPL, so the socket accepted the
+    // bytes and the job said SUCCESS while no label came out. The declared
+    // language is the operator's own statement, so the mismatch is decided
+    // before anything is sent.
+    const collector = await startCollector();
+    try {
+      const adapter = new RawTcp9100Adapter({
+        connectTimeoutMs: 1_000,
+        writeTimeoutMs: 2_000,
+        statusTimeoutMs: 350,
+      });
+      const result = await adapter.executeCommand({
+        jobId: 'job-lang-mismatch',
+        printerId: 'printer-1',
+        traceId: 'trace-lang-mismatch',
+        connectionUri: `tcp://127.0.0.1:${collector.port}`,
+        renderedPrintPayload: '^XA^FO10,10^FDPrintOps^FS^XZ',
+        mimeType: 'application/zpl',
+        copies: 1,
+        duplex: false,
+        colorMode: 'monochrome',
+        metadata: { language: 'tspl' },
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.errorCode).toBe('NATIVE_LANGUAGE_MISMATCH');
+      expect(result.message).toMatch(/declared as TSPL/i);
+      expect(result.raw).toMatchObject({ declaredLanguage: 'tspl', payloadLanguage: 'zpl' });
+      // Nothing reached the device: this refusal must not feed a label's worth
+      // of noise to a printer that is working fine.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(collector.received().byteLength).toBe(0);
+    } finally {
+      await collector.close();
+    }
+  });
+
+  it('delivers a TSPL payload to a printer declared as TSPL', async () => {
+    const collector = await startCollector();
+    try {
+      const adapter = new RawTcp9100Adapter({
+        connectTimeoutMs: 1_000,
+        writeTimeoutMs: 2_000,
+        statusTimeoutMs: 350,
+      });
+      const payload = 'SIZE 100 mm, 50 mm\r\nCLS\r\nTEXT 10,10,"3",0,1,1,"PrintOps"\r\nPRINT 1,1\r\n';
+      const result = await adapter.executeCommand({
+        jobId: 'job-tspl',
+        printerId: 'printer-1',
+        traceId: 'trace-tspl',
+        connectionUri: `tcp://127.0.0.1:${collector.port}`,
+        renderedPrintPayload: payload,
+        mimeType: 'application/tspl',
+        copies: 1,
+        duplex: false,
+        colorMode: 'monochrome',
+        metadata: { language: 'tspl' },
+      });
+
+      expect(result.success).toBe(true);
+      const received = await waitForBytes(collector, payload.length);
+      expect(received.subarray(0, payload.length).toString('utf8')).toBe(payload);
+    } finally {
+      await collector.close();
+    }
+  });
 });
