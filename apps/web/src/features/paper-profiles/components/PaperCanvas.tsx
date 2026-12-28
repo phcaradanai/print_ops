@@ -6,7 +6,17 @@ import { DEFAULT_STATIC_BOX_MM, fieldTransformCss, fieldTransformOrigin, fitFont
 import { useLocale } from '../../../i18n/index.js';
 import { alignAnchorOffsetPercent, canvasViewSizeMm, canvasViewTransformCss, screenDeltaToDocDelta } from '../model/fieldGeometry.js';
 import { PRINTED_FIELD_LAYER_CLASS, measureFieldBoxes } from '../model/canvasFieldDom.js';
-import { gripStyle, legacyResizeGrip, pressIsFieldInterior, RESIZE_GRIPS, resizeGripCursor, resizeGripStyle, ROTATE_GRIP_CORNER } from '../model/gesture.js';
+import {
+  gripStyle,
+  legacyResizeGrip,
+  pressIsFieldInterior,
+  RESIZE_GRIPS,
+  resizeGripCursor,
+  resizeGripStyle,
+  ROTATE_GRIP_CORNER,
+  scaledResizeGripStyle,
+  scaledRotateGripStyle,
+} from '../model/gesture.js';
 import type { SnapGuideMm } from '../model/snapping.js';
 import { fontPointSizeToPreviewPixels, getVisualPaperGeometry, mapPrintablePointToVisual } from '../model/geometry.js';
 import { layoutCellRectsMm, layoutGapRectsMm } from '../model/layout.js';
@@ -609,6 +619,8 @@ export interface CanvasFieldProps {
   lockLabel?: string;
   /** Display-only canvas viewport turn, used to map arrow-key nudges to the document. */
   viewRotation?: QuarterTurn;
+  /** Viewport zoom multiplier used to inverse-scale Figma/Canva grips and guides. */
+  zoom?: number;
 }
 
 /**
@@ -660,8 +672,11 @@ export const CanvasField = memo(function CanvasField({
   rotateHandleLabel,
   lockLabel,
   viewRotation = 0,
+  zoom,
 }: CanvasFieldProps) {
   perfBump('CanvasField');
+  const safeZoom = zoom !== undefined && zoom > 0 ? zoom : 1;
+  const useStudioScale = zoom !== undefined;
   if (canvasFieldRenderCounts) {
     canvasFieldRenderCounts.set(field.id, (canvasFieldRenderCounts.get(field.id) ?? 0) + 1);
   }
@@ -789,7 +804,10 @@ export const CanvasField = memo(function CanvasField({
           left: `${alignAnchorOffsetPercent(field.align)}%`,
           // The field's own clipping and fill belong to the printed box; they stay off
           // this layer so the pointer grips below are not clipped by them.
-          ...(selected ? { outline: '1px solid var(--primary)', outlineOffset: 2 } : {}),
+          ...(selected ? {
+            outline: `${useStudioScale ? 1.5 / safeZoom : 1}px solid ${useStudioScale ? 'var(--accent)' : 'var(--primary)'}`,
+            outlineOffset: useStudioScale ? 1 / safeZoom : 2,
+          } : {}),
           transform: contentTransform,
           transformOrigin: contentOrigin,
         }}
@@ -835,7 +853,14 @@ export const CanvasField = memo(function CanvasField({
         {canResize && singleSelected && !locked && onResizeStart && RESIZE_GRIPS.map((grip) => (
           <span key={grip} aria-hidden="true"
             className={`pp-resize-grip pp-resize-grip--${grip}${grip === legacyGrip ? ` pp-resize-handle ${legacyCornerClass}` : ''}`}
-            style={{ ...resizeGripStyle(grip), cursor: resizeGripCursor(grip, rotation) }}
+            style={{
+              ...(useStudioScale ? scaledResizeGripStyle(grip, safeZoom) : resizeGripStyle(grip)),
+              cursor: resizeGripCursor(grip, rotation),
+              ...(useStudioScale ? {
+                borderColor: 'var(--accent)',
+                boxShadow: `0 ${1 / safeZoom}px ${3 / safeZoom}px rgba(15, 23, 42, 0.22)`,
+              } : {}),
+            }}
             data-grip={grip}
             onPointerDown={(event) => {
               // A press that lands on the field itself is always a move; let it
@@ -849,13 +874,27 @@ export const CanvasField = memo(function CanvasField({
             are storable, so the preview snaps to them while the pointer moves. */}
         {singleSelected && !locked && interactive && onRotateStart && (
           <span aria-hidden="true" className="pp-rotate-handle" title={rotateHandleLabel}
-            style={gripStyle(ROTATE_GRIP_CORNER)}
+            style={{
+              ...(useStudioScale ? scaledRotateGripStyle(ROTATE_GRIP_CORNER, safeZoom) : gripStyle(ROTATE_GRIP_CORNER)),
+              ...(useStudioScale ? {
+                borderColor: 'var(--accent)',
+                color: 'var(--accent)',
+                boxShadow: `0 ${1 / safeZoom}px ${3 / safeZoom}px rgba(15, 23, 42, 0.22)`,
+              } : {}),
+            }}
             data-grip="rotate"
             onPointerDown={(event) => {
               if (pressStartedOnField(event)) return;
               onRotateStart(event, field.id);
             }}
-            onClick={(event) => event.stopPropagation()} />
+            onClick={(event) => event.stopPropagation()}>
+            {useStudioScale && (
+              <svg viewBox="0 0 12 12" style={{ width: 8 / safeZoom, height: 8 / safeZoom, display: 'block' }} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M9.5 6a3.5 3.5 0 1 1-1-2.45" />
+                <path d="M8.5 1.8v2.2h2.2" />
+              </svg>
+            )}
+          </span>
         )}
       </span>
     </button>
@@ -885,6 +924,7 @@ export function PaperCanvas({
   showDimensions = false,
   layoutDiagnostic = null,
   viewRotation = 0,
+  zoom,
 }: {
   form: PaperForm;
   ux: UxOptions;
@@ -921,8 +961,12 @@ export function PaperCanvas({
   layoutDiagnostic?: PaperLayoutDiagnostic | null;
   /** Display-only canvas viewport turn; does not change the stored field or print output. */
   viewRotation?: QuarterTurn;
+  /** Viewport zoom multiplier used to keep canvas grips and hairlines screen-crisp. */
+  zoom?: number;
 }) {
   const __ppRenderStart = perfBegin('PaperCanvas');
+  const safeZoom = zoom !== undefined && zoom > 0 ? zoom : 1;
+  const useStudioScale = zoom !== undefined;
   const { t } = useLocale();
   // Like Figma/Canva the design stays upright: the profile's rotation/flip
   // describe how the paper sits in the printer and are applied only at print.
@@ -1085,8 +1129,8 @@ export function PaperCanvas({
         minHeight: pvH,
         flexShrink: 0,
         background: ux.bgColor,
-        borderRadius: 1,
-        boxShadow: '0 2px 8px rgba(0,0,0,0.12), 0 0 0 1px rgba(0,0,0,0.04)',
+        borderRadius: 2,
+        boxShadow: '0 10px 30px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.07)',
         position: 'relative',
         overflow: 'hidden',
       }}
@@ -1107,7 +1151,9 @@ export function PaperCanvas({
         position: 'absolute', left: pvML, top: pvMT, width: pvPrintW, height: pvPrintH,
         // Outline, not border: a border moves every absolutely placed field 1px
         // off the anchor the printer uses.
-        outline: '1px dashed var(--pp-canvas-outline)', outlineOffset: -1, zIndex: 'var(--layer-canvas-guide)',
+        outline: `${1 / safeZoom}px dashed ${useStudioScale ? 'color-mix(in srgb, var(--accent) 34%, transparent)' : 'var(--pp-canvas-outline)'}`,
+        outlineOffset: -(1 / safeZoom),
+        zIndex: 'var(--layer-canvas-guide)',
       }}>
         {/* Tiling overlay: one outline per label cell and one band per gap, so
             the repeats, the die-cut gaps and the printable boundary are visible. */}
@@ -1146,7 +1192,7 @@ export function PaperCanvas({
           <div key={`vg-${x}`} style={{
             position: 'absolute', left: x * scale, top: 0,
             width: 0, height: '100%',
-            borderLeft: '1px solid var(--pp-canvas-grid)',
+            borderLeft: `${1 / safeZoom}px solid var(--pp-canvas-grid)`,
             pointerEvents: 'none', zIndex: 'var(--layer-canvas)',
           }} />
         ))}
@@ -1154,7 +1200,7 @@ export function PaperCanvas({
           <div key={`hg-${y}`} style={{
             position: 'absolute', left: 0, top: y * scale,
             height: 0, width: '100%',
-            borderTop: '1px solid var(--pp-canvas-grid)',
+            borderTop: `${1 / safeZoom}px solid var(--pp-canvas-grid)`,
             pointerEvents: 'none', zIndex: 'var(--layer-canvas)',
           }} />
         ))}
@@ -1164,7 +1210,7 @@ export function PaperCanvas({
           <div style={{
             position: 'absolute', left: guideX, top: 0,
             width: 0, height: '100%',
-            borderLeft: '1px dashed var(--pp-canvas-guide)',
+            borderLeft: `${1 / safeZoom}px dashed var(--pp-canvas-guide)`,
             pointerEvents: 'none', zIndex: 'var(--layer-canvas-guide)',
           }} />
         )}
@@ -1172,7 +1218,7 @@ export function PaperCanvas({
           <div style={{
             position: 'absolute', left: 0, top: guideY,
             height: 0, width: '100%',
-            borderTop: '1px dashed var(--pp-canvas-guide)',
+            borderTop: `${1 / safeZoom}px dashed var(--pp-canvas-guide)`,
             pointerEvents: 'none', zIndex: 'var(--layer-canvas-guide)',
           }} />
         )}
@@ -1214,6 +1260,7 @@ export function PaperCanvas({
             rotateHandleLabel={t('page.paperProfiles.rotateFieldHint')}
             lockLabel={t('page.paperProfiles.fieldLockedHint')}
             viewRotation={normaliseFieldRotation(viewRotation)}
+            zoom={zoom}
           />
         ))}
 
@@ -1325,7 +1372,8 @@ export function PaperCanvas({
           ...(m.side === 'bottom' ? { bottom: 0, left: 0, right: 0, height: m.d } : {}),
           ...(m.side === 'left' ? { left: 0, top: 0, bottom: 0, width: m.d } : {}),
           ...(m.side === 'right' ? { right: 0, top: 0, bottom: 0, width: m.d } : {}),
-          background: '#f38ba8', border: '1px solid #f38ba8', opacity: 0.12,
+          background: 'color-mix(in srgb, var(--accent) 7%, transparent)',
+          opacity: 1,
           pointerEvents: 'none', zIndex: 'var(--layer-canvas-guide)',
         }} />
       ))}

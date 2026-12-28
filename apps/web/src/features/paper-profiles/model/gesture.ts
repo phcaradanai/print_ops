@@ -73,6 +73,8 @@ export interface GripStyle {
   width: number;
   height: number;
   touchAction: 'none';
+  borderWidth?: number;
+  borderRadius?: number;
   /** Numbers are percentages-of-nothing px; a string is a CSS length such as `50%`. */
   left?: number | string;
   right?: number | string;
@@ -105,6 +107,32 @@ export function gripStyle(corner: GripCorner): GripStyle {
     return { ...base, right: 0, bottom: 0, transform: `translate(calc(100% + ${GRIP_GAP_PX}px), 50%)` };
   }
   return { ...base, top: 0, right: 0, transform: `translate(calc(100% + ${GRIP_GAP_PX}px), -50%)` };
+}
+
+/**
+ * Constant screen-size rotation grip scaled inversely with viewport zoom.
+ * Falls back to legacy `gripStyle` when `zoom` is omitted (for unit contracts).
+ */
+export function scaledRotateGripStyle(corner: GripCorner, zoom?: number): GripStyle {
+  if (zoom === undefined) return gripStyle(corner);
+  const z = zoom > 0 ? zoom : 1;
+  const size = 14 / z;
+  const gap = 15 / z;
+  const base: GripStyle = {
+    position: 'absolute',
+    width: size,
+    height: size,
+    touchAction: 'none',
+    borderWidth: 1.5 / z,
+    transform: '',
+  };
+  if (corner === 'bottom-left') {
+    return { ...base, left: 0, bottom: 0, transform: `translate(calc(-100% - ${gap}px), 50%)` };
+  }
+  if (corner === 'bottom-right') {
+    return { ...base, right: 0, bottom: 0, transform: `translate(calc(100% + ${gap}px), 50%)` };
+  }
+  return { ...base, top: 0, right: 0, transform: `translate(calc(100% + ${gap}px), -50%)` };
 }
 
 /**
@@ -352,6 +380,43 @@ export function resizeGripStyle(grip: ResizeGrip): GripStyle {
   const behind = `calc(-100% - ${GRIP_OUTSIDE_PX}px)`;
   const position = RESIZE_GRIP_POSITION[grip];
   const style: GripStyle = { ...base };
+  if (position.x === 'leading') style.left = 0;
+  else if (position.x === 'trailing') style.right = 0;
+  else style.left = '50%';
+  if (position.y === 'leading') style.top = 0;
+  else if (position.y === 'trailing') style.bottom = 0;
+  else style.top = '50%';
+  const x = position.x === 'leading' ? behind : position.x === 'trailing' ? beyond : '-50%';
+  const y = position.y === 'leading' ? behind : position.y === 'trailing' ? beyond : '-50%';
+  style.transform = `translate(${x}, ${y})`;
+  return style;
+}
+
+/**
+ * Constant screen-size resize grips scaled inversely with viewport zoom.
+ * Uses square 9px corners and sleek 15x6mm edge pills like Figma/Canva, staying
+ * strictly outside the field box. Falls back to `resizeGripStyle` when `zoom` is omitted.
+ */
+export function scaledResizeGripStyle(grip: ResizeGrip, zoom?: number): GripStyle {
+  if (zoom === undefined) return resizeGripStyle(grip);
+  const z = zoom > 0 ? zoom : 1;
+  const position = RESIZE_GRIP_POSITION[grip];
+  const isCorner = position.x !== 'centre' && position.y !== 'centre';
+  const isHorizontalEdge = position.x === 'centre';
+  const width = (isCorner ? 9 : isHorizontalEdge ? 15 : 6) / z;
+  const height = (isCorner ? 9 : isHorizontalEdge ? 6 : 15) / z;
+  const gap = 3 / z;
+  const style: GripStyle = {
+    position: 'absolute',
+    width,
+    height,
+    touchAction: 'none',
+    borderWidth: 1.5 / z,
+    borderRadius: (isCorner ? 2 : 999) / z,
+    transform: '',
+  };
+  const beyond = `calc(100% + ${gap}px)`;
+  const behind = `calc(-100% - ${gap}px)`;
   if (position.x === 'leading') style.left = 0;
   else if (position.x === 'trailing') style.right = 0;
   else style.left = '50%';

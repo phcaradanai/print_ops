@@ -247,6 +247,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
                   scale={scale} viewRotation={viewRotation}>
                   <PaperCanvas form={form} ux={ux} scale={scale} sheetRef={sheetRef}
                     viewRotation={viewRotation}
+                    zoom={viewport.zoom}
                     selectedFieldId={editor.state.selectedFieldId}
                     selectedFieldIds={editor.selectedFieldIds}
                     onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale, snapGesture, viewRotation)}

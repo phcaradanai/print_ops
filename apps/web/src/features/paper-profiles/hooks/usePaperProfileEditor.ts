@@ -1,6 +1,13 @@
+import { DEFAULT_STATIC_BOX_MM } from '@printerops/shared';
 import { copyFieldsToClipboard, readFieldsFromClipboard } from '../model/clipboard.js';
 import { useCallback, useMemo, useReducer, useRef } from 'react';
-import { DEFAULT_FORM, DEFAULT_UX } from '../model/defaults.js';
+import {
+  DEFAULT_BARCODE_HEIGHT_MM,
+  DEFAULT_BARCODE_WIDTH_MM,
+  DEFAULT_FORM,
+  DEFAULT_QR_SIZE_MM,
+  DEFAULT_UX,
+} from '../model/defaults.js';
 import {
   centerFieldAnchorHorizontal,
   centerFieldAnchorVertical,
@@ -10,7 +17,7 @@ import { isUsableFieldAnchor, rebaseAnchorAfterMove } from '../model/fieldPlacem
 import { snapFootprintForBoxes, snapPoint, type SnapOptions } from '../model/snapping.js';
 import type { PlacementRectMm } from '../model/fieldPlacement.js';
 import type { FieldMove } from '../model/align.js';
-import type { DynamicField, FieldAnchor, PaperForm, PaperProfile, PaperProfileUx } from '../model/types.js';
+import type { DynamicField, DynamicFieldType, FieldAnchor, PaperForm, PaperProfile, PaperProfileUx } from '../model/types.js';
 import { editorReducer } from '../state/editorReducer.js';
 import { createEditorState, type SectionKey } from '../state/editorState.js';
 import { selectSelectedField } from '../state/selectors.js';
@@ -98,23 +105,93 @@ export function usePaperProfileEditor() {
     // part of the profile payload and therefore do not make the editor dirty.
     dispatch({ type: 'PATCH_UX', patch: { [key]: value } });
   }, []);
-  const addField = useCallback(() => {
+  const addField = useCallback((presetType?: DynamicFieldType) => {
+    if (!presetType) {
+      const field: DynamicField = {
+        id: fieldId(),
+        key: '',
+        label: '',
+        defaultValue: '',
+        type: 'text',
+        xMm: 5,
+        yMm: 5,
+        fontSize: state.ux.fontSize,
+        bold: state.ux.fontWeight === 'bold',
+        color: state.ux.fontColor,
+        align: 'left',
+      };
+      dispatch({ type: 'ADD_FIELD', field });
+      return field;
+    }
+
+    const geometry = getDesignPaperGeometry(state.form);
+    const stagger = (state.ux.dynamicFields.length % 5) * 3;
+    const xMm = Math.min(Math.max(2, 4 + stagger), Math.max(2, geometry.printableWidthMm - 16));
+    const yMm = Math.min(Math.max(2, 4 + stagger), Math.max(2, geometry.printableHeightMm - 10));
+    const usedKeys = new Set(state.ux.dynamicFields.map((f) => f.key));
+    const baseKeyMap: Record<DynamicFieldType, string> = {
+      text: 'text',
+      barcode: 'barcode',
+      qrcode: 'qr',
+      date: 'date',
+      number: 'qty',
+      shape: 'frame',
+      image: 'logo',
+    };
+    const prefix = baseKeyMap[presetType];
+    let counter = state.ux.dynamicFields.filter((f) => f.type === presetType).length + 1;
+    while (usedKeys.has(`${prefix}_${counter}`)) counter += 1;
+
+    const typeDefaults: Record<DynamicFieldType, Partial<DynamicField>> = {
+      text: { label: `Text ${counter}`, defaultValue: 'Sample text' },
+      barcode: {
+        label: `Barcode ${counter}`,
+        defaultValue: 'SPEC-2026-001',
+        barcodeSymbology: 'code128',
+        barcodeWidthMm: DEFAULT_BARCODE_WIDTH_MM,
+        barcodeHeightMm: DEFAULT_BARCODE_HEIGHT_MM,
+        fontSize: 9,
+      },
+      qrcode: {
+        label: `QR ${counter}`,
+        defaultValue: 'https://printops.local/item/1',
+        qrSizeMm: DEFAULT_QR_SIZE_MM,
+        fontSize: 9,
+      },
+      date: { label: `Date ${counter}`, defaultValue: '2026-12-28', dateFormat: 'DD/MM/BBBB', fontSize: 10 },
+      number: { label: `Qty ${counter}`, defaultValue: '12', decimals: 0, fontSize: 11 },
+      shape: {
+        label: `Frame ${counter}`,
+        defaultValue: '',
+        boxWidthMm: DEFAULT_STATIC_BOX_MM.widthMm,
+        boxHeightMm: DEFAULT_STATIC_BOX_MM.heightMm,
+        borderMm: DEFAULT_STATIC_BOX_MM.borderMm,
+      },
+      image: {
+        label: `Image ${counter}`,
+        defaultValue: '',
+        boxWidthMm: DEFAULT_STATIC_BOX_MM.widthMm,
+        boxHeightMm: DEFAULT_STATIC_BOX_MM.heightMm,
+      },
+    };
+
     const field: DynamicField = {
       id: fieldId(),
-      key: '',
+      key: `${prefix}_${counter}`,
       label: '',
       defaultValue: '',
-      type: 'text',
-      xMm: 5,
-      yMm: 5,
+      type: presetType,
+      xMm,
+      yMm,
       fontSize: state.ux.fontSize,
       bold: state.ux.fontWeight === 'bold',
       color: state.ux.fontColor,
       align: 'left',
+      ...typeDefaults[presetType],
     };
     dispatch({ type: 'ADD_FIELD', field });
     return field;
-  }, [state.ux.fontColor, state.ux.fontSize, state.ux.fontWeight]);
+  }, [state.form, state.ux.dynamicFields, state.ux.fontColor, state.ux.fontSize, state.ux.fontWeight]);
   const updateField = useCallback((id: string, patch: Partial<DynamicField>) => {
     // A typed X/Y (or any explicit move) wins over the anchor: keep the
     // relationship the field ends up in, so a later resize cannot undo the edit.

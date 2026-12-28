@@ -34,6 +34,7 @@ import { StudioInspector } from './studio/StudioInspector.js';
 import { DynamicArrayHelp } from './studio/DynamicArrayHelp.js';
 import { StudioRail } from './studio/StudioRail.js';
 import { StudioToolbar } from './studio/StudioToolbar.js';
+import { CanvasSelectionBar } from './studio/CanvasSelectionBar.js';
 import { PresetMenu } from './components/PresetMenu.js';
 import { CanvasViewControls } from './components/CanvasToolbar.js';
 import { getStudioZoomCommands, canvasZoomLimits, useStudioZoomReadout } from './hooks/useCanvasViewport.js';
@@ -139,7 +140,9 @@ export function PaperStudio({
   const [mode, setMode] = useState<StudioMode>('design');
   const [railOpen, setRailOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [railWidth, setRailWidth] = useState(RAIL_MIN_PX);
+  const [railWidth, setRailWidth] = useState(() => (
+    typeof window !== 'undefined' && window.innerWidth >= 1280 ? 192 : RAIL_MIN_PX
+  ));
   const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_MIN_PX);
   const [split, setSplit] = useState(0.5);
   const [focusMode, setFocusMode] = useState(false);
@@ -197,13 +200,13 @@ export function PaperStudio({
     ? t('studio.inspector.paperContext')
     : selectionCount === 1 ? t('studio.inspector.elementContext') : t('studio.inspector.multiContext');
 
-  const layers = useMemo(() => editor.ux.dynamicFields.map((field) => ({
+  const layers = useMemo(() => editor.ux.dynamicFields.map((field, index) => ({
     id: field.id,
-    name: field.label || field.key || field.id,
+    name: field.label || field.key || t('studio.layers.untitled').replace('{n}', String(index + 1)),
     type: field.type,
     selected: editor.selectedFieldIds.includes(field.id),
     ...(field.locked ? { locked: true } : {}),
-  })), [editor.ux.dynamicFields, editor.selectedFieldIds]);
+  })), [editor.ux.dynamicFields, editor.selectedFieldIds, t]);
 
   const startSplitDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -259,7 +262,32 @@ export function PaperStudio({
         onExport={() => persistence.exportAll()}
         focusMode={focusMode}
         onToggleFocus={() => setFocusMode((value) => !value)}
-        viewControls={<CanvasViewControls options={options} setOptions={setOptions} t={t} />}
+        viewControls={(
+          <>
+            <IconButton
+              variant="ghost"
+              size="sm"
+              label={t('studio.toolbar.rulers')}
+              pressed={options.rulers}
+              onClick={() => setOptions({ rulers: !options.rulers })}
+            >
+              <PaperProfileIcon name="ruler" />
+            </IconButton>
+            <IconButton
+              variant="ghost"
+              size="sm"
+              label={t('studio.toolbar.grid')}
+              pressed={options.verticalGrid || options.horizontalGrid}
+              onClick={() => {
+                const next = !(options.verticalGrid || options.horizontalGrid);
+                setOptions({ verticalGrid: next, horizontalGrid: next });
+              }}
+            >
+              <PaperProfileIcon name="grid" />
+            </IconButton>
+            <CanvasViewControls options={options} setOptions={setOptions} t={t} />
+          </>
+        )}
         actions={<PresetMenu editor={editor} popups={popups} t={t} />}
       />
 
@@ -269,6 +297,7 @@ export function PaperStudio({
             layers={layers}
             onSelect={(id) => editor.selectField(id)}
             onAdd={() => editor.addField()}
+            onAddTyped={(type) => editor.addField(type)}
             width={railWidth}
             onWidthChange={setRailWidth}
             onClose={() => setRailOpen(false)}
@@ -289,6 +318,7 @@ export function PaperStudio({
               options={options} setOptions={setOptions} sheetRef={sheetRef}
               artwork={artwork} layoutDiagnostic={layoutDiagnostic} t={t}
             />
+            <CanvasSelectionBar editor={editor} t={t} />
           </section>
           {mode === 'split' && (
             <div

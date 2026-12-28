@@ -152,7 +152,7 @@ export function StudioToolbar({
         </IconButton>
         <details className="pp-studio__menu" ref={menuRef}>
           <summary aria-label={t('studio.menu.label')} title={t('studio.menu.label')}>
-            <PaperProfileIcon name="grid" />
+            <PaperProfileIcon name="more" />
           </summary>
           <div className="pp-studio__menu-sheet" role="menu" onClick={() => closeMenu()}>
             <button type="button" role="menuitem" onClick={() => onOpenDrawer('fields')}>

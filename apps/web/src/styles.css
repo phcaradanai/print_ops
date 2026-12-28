@@ -2201,7 +2201,7 @@ body {
   --pp-control-size: 36px;
   --pp-canvas-outline: rgba(30, 30, 46, 0.18);
   --pp-canvas-grid: rgba(30, 30, 46, 0.08);
-  --pp-canvas-guide: color-mix(in srgb, var(--primary) 50%, transparent);
+  --pp-canvas-guide: color-mix(in srgb, var(--danger-action) 65%, transparent);
   --pp-canvas-scrim: rgba(17, 24, 39, 0.72);
 
   /* ── Scroll ownership (FE-02A Phase 2) ───────────────────────────────

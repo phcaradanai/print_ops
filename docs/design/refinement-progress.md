@@ -1,5 +1,14 @@
 # Refinement progress
 
+## 2026-12-28 — Paper Profile Studio: Figma/Canva Overhaul (Inverse-Scaled Handles, Elements Rail, Floating Bar & Inspector)
+
+Redesigned Paper Profile Studio (`apps/web/src/features/paper-profiles/`) using Figma and Canva patterns while preserving all unit/E2E contracts:
+
+- **Constant Screen-Size Handles & Artboard Chrome (`gesture.ts`, `PaperCanvas.tsx`, `PreviewPanel.tsx`, `canvas.css`, `styles.css`)** — Inverse-scaled resize grips (`9×9 px` corners, `15×6 px` edge pills), rotate handle (`14×14 px` with rotate glyph clear of corner/edge grips), selection outlines, printable outline, and snap guides via `viewport.zoom`; replaced raw pink margin borders with subtle Ocean Teal tint and Figma elevation shadow.
+- **Canva Elements Palette & Friendly Layers (`StudioRail.tsx`, `usePaperProfileEditor.ts`, `PaperStudio.tsx`)** — Added a 7-type Elements quick-insert grid above Layers, replaced single-letter badges with color-tinted SVG icons, and replaced raw internal field IDs (`gseypq17`) with localized fallback layer names (`Untitled field {n}` / `ข้อความ {n}`).
+- **Canva Floating Selection Bar & Toolbar Toggles (`CanvasSelectionBar.tsx`, `PaperStudio.tsx`)** — Added frosted-glass floating action pill (`role="group"`) with type pill, font-size stepper, bold/align toggles, circular text color picker, rotate `+90°`, duplicate, lock, and delete; exposed Rulers & Grid toggles in the top toolbar.
+- **Figma Contextual Inspector (`PropertiesPanel.tsx`, `studio-workspace.css`)** — Fixed `input:not([type='color']):not([type='file'])` rule so color swatches no longer stretch to 100% width; surfaced Content & Type (field type selector, live display sample text, layer name, data key), paired `X/Y` & `W/H` inputs, 2-row rotation controls, clean typography rows, and compact `24×24 px` hex color chips.
+
 ## 2026-12-28 — Phase 10: Admin, Webhooks, Settings, Audit, Export & Account Security (26/26 Pages Complete)
 
 Completed the final 6 pages, achieving 100% Spatial Hub design system coverage across all 26 PrintOps & Web Control views:

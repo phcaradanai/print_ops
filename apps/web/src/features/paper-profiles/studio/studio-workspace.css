@@ -311,7 +311,7 @@ html[data-pp-studio='on'] .app-main {
 .pp-studio__layer {
   display: flex;
   width: 100%;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--spacing-xs);
   padding: 5px var(--spacing-xs);
   border: 0;
@@ -328,23 +328,123 @@ html[data-pp-studio='on'] .app-main {
 }
 
 .pp-studio__layer[aria-selected='true'] {
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
-  color: var(--neutral-text);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent);
+  color: var(--neutral-deep);
+  font-weight: 600;
 }
 
 .pp-studio__layer-glyph {
   display: grid;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   flex: 0 0 auto;
-  margin-top: 1px;
   place-items: center;
   line-height: 1;
-  border-radius: 3px;
+  border-radius: var(--rounded-sm);
   background: var(--neutral-subtle);
   color: var(--neutral-text-muted);
-  font-size: var(--font-mono-size, var(--font-label-size));
-  font-weight: 700;
+}
+
+.pp-studio__layer-glyph svg {
+  width: 13px;
+  height: 13px;
+}
+
+.pp-studio__layer-glyph[data-field-type='text'] {
+  background: color-mix(in srgb, var(--accent) 12%, var(--neutral-surface));
+  color: var(--accent);
+}
+
+.pp-studio__layer-glyph[data-field-type='barcode'],
+.pp-studio__layer-glyph[data-field-type='qrcode'] {
+  background: var(--state-info-surface);
+  color: var(--state-info-text);
+}
+
+.pp-studio__layer-glyph[data-field-type='date'],
+.pp-studio__layer-glyph[data-field-type='number'] {
+  background: var(--state-success-surface);
+  color: var(--state-success-text);
+}
+
+.pp-studio__layer-glyph[data-field-type='shape'],
+.pp-studio__layer-glyph[data-field-type='image'] {
+  background: var(--state-warning-surface);
+  color: var(--state-warning-text);
+}
+
+.pp-studio__elements-wrap {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--spacing-2xs);
+  padding: var(--spacing-xs) var(--spacing-xs) var(--spacing-sm);
+  border-bottom: var(--pp-hairline);
+  background: var(--neutral-paper);
+}
+
+.pp-studio__subhead {
+  padding-inline: 2px;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.pp-studio__elements {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.pp-studio__element-btn {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 5px;
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+  font-size: var(--font-label-size);
+  font-weight: 500;
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 120ms ease;
+}
+
+.pp-studio__element-btn .pp-studio__layer-glyph {
+  width: 18px;
+  height: 18px;
+}
+
+.pp-studio__element-btn:hover {
+  border-color: var(--accent);
+  background: var(--state-info-surface);
+  color: var(--neutral-deep);
+}
+
+.pp-studio__element-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.pp-studio__element-label {
+  overflow: hidden;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pp-studio__layers-section {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
 }
 
 .pp-studio__layer-name {
@@ -395,7 +495,7 @@ html[data-pp-studio='on'] .app-main {
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--spacing-md);
+  gap: var(--spacing-sm);
   padding: var(--spacing-sm) var(--spacing-sm) var(--spacing-lg);
   overflow: auto;
 }
@@ -703,7 +803,7 @@ html[data-pp-studio='on'] .app-main {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  background-color: var(--neutral-page);
+  background-color: color-mix(in srgb, var(--neutral-subtle) 85%, var(--neutral-page));
   background-image: radial-gradient(
     circle,
     color-mix(in srgb, var(--neutral-border-strong) 55%, transparent) 1px,
@@ -725,6 +825,140 @@ html[data-pp-studio='on'] .app-main {
 .pp-studio__pane > * {
   min-height: 0;
   flex: 1 1 auto;
+}
+
+.pp-studio__selection-bar {
+  position: absolute;
+  top: var(--spacing-sm);
+  left: 50%;
+  z-index: var(--layer-panel);
+  display: inline-flex;
+  flex: 0 0 auto !important;
+  max-width: calc(100% - 2rem);
+  align-items: center;
+  gap: 3px;
+  padding: 4px 8px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--rounded-pill);
+  background: color-mix(in srgb, var(--neutral-surface) 92%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-floating, 0 8px 24px rgba(17, 24, 39, 0.14));
+  transform: translateX(-50%);
+}
+
+.pp-studio__sel-type {
+  padding: 1px 6px;
+  border-radius: var(--rounded-pill);
+  background: var(--state-info-surface);
+  color: var(--accent);
+  font-size: var(--font-label-size);
+  font-weight: 700;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.pp-studio__sel-sep {
+  width: 1px;
+  height: 16px;
+  margin-inline: 2px;
+  background: var(--neutral-border);
+}
+
+.pp-studio__sel-stepper,
+.pp-studio__sel-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.pp-studio__sel-val {
+  min-width: 3.4ch;
+  padding-inline: 4px;
+  color: var(--neutral-deep);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.pp-studio__sel-btn {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--rounded-pill);
+  background: transparent;
+  color: var(--neutral-text);
+  font-size: var(--font-label-size);
+  cursor: pointer;
+}
+
+.pp-studio__sel-btn--bold {
+  font-weight: 800;
+}
+
+.pp-studio__sel-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.pp-studio__sel-btn:hover:not(:disabled) {
+  background: var(--neutral-subtle);
+  color: var(--neutral-deep);
+}
+
+.pp-studio__sel-btn[aria-pressed='true'] {
+  background: var(--state-info-surface);
+  color: var(--accent);
+}
+
+.pp-studio__sel-btn--danger:hover:not(:disabled) {
+  background: var(--state-danger-surface);
+  color: var(--state-danger-text);
+}
+
+.pp-studio__sel-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.pp-studio__sel-color {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.pp-studio__sel-color input[type='color'] {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  min-height: 18px;
+  max-height: 18px;
+  flex: 0 0 18px;
+  padding: 0;
+  border: 1px solid var(--neutral-border-strong);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.pp-studio__sel-color input[type='color']::-webkit-color-swatch-wrapper {
+  padding: 1px;
+}
+
+.pp-studio__sel-color input[type='color']::-webkit-color-swatch {
+  border: 0;
+  border-radius: 50%;
 }
 
 .pp-studio[data-mode='design'] .pp-studio__pane--output,
@@ -1150,14 +1384,15 @@ html[data-pp-studio='on'] .app-main {
 
 
 /* Legacy form controls keep their own min-widths; inside a 260 px inspector they
-   must shrink and wrap instead of overflowing. */
+   must shrink and wrap instead of overflowing. Color swatches and file pickers keep
+   their natural box size so they never stretch across the panel. */
 .pp-studio .pp-props *,
 .pp-studio .pp-form-panel * {
   min-width: 0;
 }
 
-.pp-studio .pp-props input,
-.pp-studio .pp-form-panel input,
+.pp-studio .pp-props input:not([type='color']):not([type='file']),
+.pp-studio .pp-form-panel input:not([type='color']):not([type='file']),
 .pp-studio .pp-props select,
 .pp-studio .pp-form-panel select {
   width: 100%;
@@ -1193,10 +1428,172 @@ html[data-pp-studio='on'] .app-main {
   gap: var(--spacing-xs);
 }
 
-.pp-studio .pp-props input,
+.pp-studio .pp-props input:not([type='color']):not([type='file']),
 .pp-studio .pp-props select {
-  min-height: 26px;
+  min-height: 28px;
   padding-inline: var(--spacing-xs);
+}
+
+.pp-studio .pp-props__section {
+  padding-top: var(--spacing-sm);
+  border-top: var(--pp-hairline);
+}
+
+.pp-studio .pp-props__pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-xs);
+}
+
+.pp-studio .pp-props__pair .pp-props__num {
+  width: 100%;
+}
+
+.pp-studio .pp-props__pair .pp-props__num .ui-input {
+  width: 100%;
+  flex: 1 1 auto;
+}
+
+.pp-studio .pp-props__field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pp-studio .pp-props__field-label {
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.25;
+}
+
+.pp-studio .pp-props__mono-input {
+  font-family: var(--font-mono-family);
+}
+
+.pp-studio .pp-props__rotation-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.pp-studio .pp-props__rotation-top {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.pp-studio .pp-props__rotation-top .pp-props__num {
+  flex: 1 1 auto;
+}
+
+.pp-studio .pp-props__rotation-grid {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.pp-studio .pp-props__rotation-grid button {
+  min-width: 0;
+  min-height: 28px;
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-studio .pp-props__rotation-grid button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--neutral-surface));
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.pp-studio .pp-props__typo-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.pp-studio .pp-props__typo-row .pp-props__num {
+  flex: 1 1 5.5rem;
+}
+
+.pp-studio .pp-props__typo-row .pp-props__num .ui-input {
+  width: 100%;
+  flex: 1 1 auto;
+}
+
+.pp-studio .pp-props__anchor-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-xs);
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-paper);
+}
+
+.pp-studio .pp-props__color-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.pp-studio .pp-props__color-chip {
+  display: flex;
+  min-height: 34px;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 3px var(--spacing-xs);
+  border: var(--pp-hairline);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-surface);
+  cursor: pointer;
+}
+
+.pp-studio .pp-props__swatch {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  max-height: 24px;
+  flex: 0 0 24px;
+  padding: 0;
+  border-radius: var(--rounded-sm);
+}
+
+.pp-studio .pp-props__color-meta {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-xs);
+}
+
+.pp-studio .pp-props__color-name {
+  color: var(--neutral-text);
+  font-size: var(--font-label-size);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-studio .pp-props__color-hex {
+  color: var(--neutral-text-muted);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-studio .pp-props__preset-grid {
+  border-radius: var(--rounded-md);
+  background: var(--neutral-paper);
+}
+
+.pp-studio .pp-props__preset-grid button[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--neutral-surface));
+  color: var(--accent);
 }
 
 /* The zoom pill lives in the canvas header now; keep it clickable above the sheet. */
@@ -1511,8 +1908,27 @@ html[data-pp-studio='on'] .app-main {
   container-name: pp-rail;
 }
 
-@container pp-rail (max-width: 150px) {
+@container pp-rail (max-width: 155px) {
   .pp-studio__rail .pp-studio__panel-count {
+    display: none;
+  }
+
+  .pp-studio__elements {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pp-studio__element-btn {
+    justify-content: center;
+    padding: 5px 2px;
+  }
+
+  .pp-studio__element-label {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .pp-studio__selection-bar {
     display: none;
   }
 }

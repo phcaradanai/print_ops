@@ -187,6 +187,10 @@
   outline-offset: 2px;
 }
 
+.pp-studio .pp-canvas-field:not([aria-pressed='true']):hover > .pp-canvas-field__content {
+  outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
 /* Rotation grip: the pointer drags the field round its own anchor.
  *
  * Its *geometry* — size and the outward offset that keeps it clear of the
@@ -194,6 +198,8 @@
  * can never sit over the field again: a press inside the field is always a
  * move. This rule owns the paint only. */
 .paper-profiles-page .pp-rotate-handle {
+  display: grid;
+  place-items: center;
   border: 1.5px solid var(--primary);
   border-radius: 50%;
   background: var(--neutral-surface);

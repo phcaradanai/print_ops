@@ -1,29 +1,51 @@
 /**
- * The layers rail: one compact list, no card, no nested scrollbar. The rail is
- * resizable by dragging its edge and collapsible from the toolbar or by
- * double-clicking that edge.
+ * Left Studio Rail: Canva-style Quick Elements insert grid above the Figma
+ * Layers stack. Collapsible and resizable; the header's last button stays the
+ * collapse control for Playwright & responsive tests.
  */
 
 import { useCallback, useRef } from 'react';
 import { useLocale } from '../../../i18n/index.js';
 import { IconButton } from '../../../components/ui/index.js';
-import { PaperProfileIcon } from '../components/PaperProfileIcon.js';
+import { PaperProfileIcon, type PaperProfileIconName } from '../components/PaperProfileIcon.js';
+import type { DynamicFieldType } from '../model/types.js';
 import { RAIL_MAX_PX, RAIL_MIN_PX, clampPanelWidth } from './studioTypes.js';
 
 export interface StudioLayerItem {
   id: string;
   name: string;
-  type: string;
+  type: DynamicFieldType | string;
   selected: boolean;
   locked?: boolean;
 }
 
+const ELEMENT_PALETTE: ReadonlyArray<{ type: DynamicFieldType; icon: PaperProfileIconName; labelKey: string }> = [
+  { type: 'text', icon: 'type', labelKey: 'studio.elements.text' },
+  { type: 'barcode', icon: 'barcode', labelKey: 'studio.elements.barcode' },
+  { type: 'qrcode', icon: 'qrcode', labelKey: 'studio.elements.qrcode' },
+  { type: 'date', icon: 'calendar', labelKey: 'studio.elements.date' },
+  { type: 'number', icon: 'hash', labelKey: 'studio.elements.number' },
+  { type: 'shape', icon: 'square', labelKey: 'studio.elements.shape' },
+  { type: 'image', icon: 'image', labelKey: 'studio.elements.image' },
+];
+
+const LAYER_ICON_BY_TYPE: Record<string, PaperProfileIconName> = {
+  text: 'type',
+  barcode: 'barcode',
+  qrcode: 'qrcode',
+  date: 'calendar',
+  number: 'hash',
+  shape: 'square',
+  image: 'image',
+};
+
 export function StudioRail({
-  layers, onSelect, onAdd, width, onWidthChange, onClose,
+  layers, onSelect, onAdd, onAddTyped, width, onWidthChange, onClose,
 }: {
   layers: StudioLayerItem[];
   onSelect: (id: string) => void;
   onAdd: () => void;
+  onAddTyped?: (type: DynamicFieldType) => void;
   width: number;
   onWidthChange: (width: number) => void;
   onClose: () => void;
@@ -59,34 +81,64 @@ export function StudioRail({
           <PaperProfileIcon name="chevron" />
         </IconButton>
       </div>
-      {layers.length === 0 ? (
-        <p className="pp-studio__empty">{t('studio.layers.empty')}</p>
-      ) : (
-        <ul className="pp-studio__layers" role="listbox" aria-label={t('studio.layers.title')}>
-          {layers.map((layer) => (
-            <li key={layer.id}>
+
+      {onAddTyped && (
+        <section className="pp-studio__elements-wrap" aria-label={t('studio.elements.title')}>
+          <div className="pp-studio__subhead">{t('studio.elements.title')}</div>
+          <div className="pp-studio__elements">
+            {ELEMENT_PALETTE.map((item) => (
               <button
+                key={item.type}
                 type="button"
-                role="option"
-                aria-selected={layer.selected}
-                className="pp-studio__layer"
-                data-layer-id={layer.id}
-                onClick={() => onSelect(layer.id)}
+                className="pp-studio__element-btn"
+                data-element-type={item.type}
+                title={t(item.labelKey)}
+                onClick={() => onAddTyped(item.type)}
               >
-                <span className="pp-studio__layer-glyph" aria-hidden="true">
-                  {layer.type.slice(0, 1).toUpperCase()}
+                <span className="pp-studio__layer-glyph" data-field-type={item.type} aria-hidden="true">
+                  <PaperProfileIcon name={item.icon} />
                 </span>
-                <span className="pp-studio__layer-name" title={layer.name}>{layer.name}</span>
-                {layer.locked && (
-                  <span className="pp-studio__layer-lock" aria-label={t('studio.layers.lock')}>
-                    <PaperProfileIcon name="profile" />
-                  </span>
-                )}
+                <span className="pp-studio__element-label">{t(item.labelKey)}</span>
               </button>
-            </li>
-          ))}
-        </ul>
+            ))}
+          </div>
+        </section>
       )}
+
+      <div className="pp-studio__layers-section">
+        {layers.length === 0 ? (
+          <p className="pp-studio__empty">{t('studio.layers.empty')}</p>
+        ) : (
+          <ul className="pp-studio__layers" role="listbox" aria-label={t('studio.layers.title')}>
+            {layers.map((layer) => {
+              const iconName = LAYER_ICON_BY_TYPE[layer.type] ?? 'type';
+              return (
+                <li key={layer.id}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={layer.selected}
+                    className="pp-studio__layer"
+                    data-layer-id={layer.id}
+                    onClick={() => onSelect(layer.id)}
+                  >
+                    <span className="pp-studio__layer-glyph" data-field-type={layer.type} aria-hidden="true">
+                      <PaperProfileIcon name={iconName} />
+                    </span>
+                    <span className="pp-studio__layer-name" title={layer.name}>{layer.name}</span>
+                    {layer.locked && (
+                      <span className="pp-studio__layer-lock" aria-label={t('studio.layers.lock')}>
+                        <PaperProfileIcon name="lock" />
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
       <div
         className="pp-studio__resize"
         role="separator"
