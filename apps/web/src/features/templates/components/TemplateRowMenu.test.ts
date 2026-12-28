@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeTemplateMenuPosition,
+  hasTriggerMoved,
   nextTemplateMenuIndex,
 } from './TemplateRowMenu.js';
 
@@ -47,5 +48,17 @@ describe('Template row menu keyboard navigation', () => {
   it('ignores unrelated keys and empty menus', () => {
     expect(nextTemplateMenuIndex(0, 'Enter', 3)).toBeNull();
     expect(nextTemplateMenuIndex(0, 'ArrowDown', 0)).toBeNull();
+  });
+});
+
+describe('Template row menu scroll anchor guard', () => {
+  it('ignores scroll events while the trigger coordinates remain unchanged or within sub-pixel rounding', () => {
+    expect(hasTriggerMoved({ top: 590, left: 1129 }, { top: 590, left: 1129 })).toBe(false);
+    expect(hasTriggerMoved({ top: 590, left: 1129 }, { top: 590.5, left: 1128.4 })).toBe(false);
+  });
+
+  it('flags displacement when the trigger shifts vertically or horizontally by at least 1px', () => {
+    expect(hasTriggerMoved({ top: 590, left: 1129 }, { top: 588, left: 1129 })).toBe(true);
+    expect(hasTriggerMoved({ top: 590, left: 1129 }, { top: 590, left: 1131 })).toBe(true);
   });
 });

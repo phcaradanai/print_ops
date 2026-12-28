@@ -1,5 +1,13 @@
 # Refinement progress
 
+## 2026-12-28 — Phase 10: Admin, Webhooks, Settings, Audit, Export & Account Security (26/26 Pages Complete)
+
+Completed the final 6 pages, achieving 100% Spatial Hub design system coverage across all 26 PrintOps & Web Control views:
+
+- **Webhooks & Settings (`WebhookWorkspace.tsx`, `Settings.tsx`)** — Added `SpatialStatStrip` live counts for webhook endpoints/policies/deliveries (above the tab switcher, keeping `webhooks-redesign.spec.ts` / `webhooks-final-visual.spec.ts` untouched) and system readiness + active language tiles above settings controls (preserving `collapsible-sections.spec.ts` and `settings-linux.spec.ts`).
+- **Audit Logs, Users & Roles (`AuditLogs.tsx`, `UsersRoles.tsx`)** — Added recorded event/actor/resource KPI strips on `AuditLogs` and directory/role/status summary cards on `UsersRoles` while keeping the `users-roles-locale.spec.ts` access dialog contract intact.
+- **Export Center & Account Security (`ExportCenter.tsx`, `AccountSecurity.tsx`)** — Added local export pipeline visualization (`Select dataset → Snapshot SQLite → Save file`) on `ExportCenter` and an Obsidian session/role card on `AccountSecurity`.
+
 ## 2026-12-28 — Phase 9: Spatial Overview Kit Across Routing, Sandbox, Runners & Local Diagnostics
 
 Completed visual & hierarchy upgrades across all 6 routing/IT operations pages:

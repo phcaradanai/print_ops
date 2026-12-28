@@ -5,6 +5,7 @@ import { apiFetch, getCurrentUser, type SessionUser } from '../api/client.js';
 import { errorMessage } from '../api/errors.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
+import { SpatialStatStrip } from '../components/spatial/index.js';
 import {
   Badge,
   Button,
@@ -282,7 +283,26 @@ export default function UsersRoles() {
           />}
     >
 
-      <DataTable label={t('page.usersRoles.directory')} responsive>
+      <Stack gap="lg">
+        <SpatialStatStrip
+          label={t('page.usersRoles.spatial.title')}
+          items={[
+            { label: t('page.usersRoles.spatial.totalUsers'), value: users.length, tone: 'obsidian' },
+            { label: t('page.usersRoles.spatial.activeUsers'), value: users.filter((u) => u.isActive).length, tone: 'ok' },
+            {
+              label: t('page.usersRoles.spatial.adminOwners'),
+              value: users.filter((u) => u.role === 'OWNER' || u.role === 'ADMIN').length,
+              tone: 'info',
+            },
+            {
+              label: t('page.usersRoles.spatial.inactiveUsers'),
+              value: users.filter((u) => !u.isActive).length,
+              tone: users.some((u) => !u.isActive) ? 'warn' : 'neutral',
+            },
+          ]}
+        />
+
+        <DataTable label={t('page.usersRoles.directory')} responsive>
           <thead>
             <tr>
               <DataHead>{t('page.usersRoles.name')}</DataHead>
@@ -315,7 +335,8 @@ export default function UsersRoles() {
               </tr>
             )}
           </tbody>
-      </DataTable>
+        </DataTable>
+      </Stack>
 
       <Dialog
         open={Boolean(accessUser)}

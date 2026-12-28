@@ -2,10 +2,13 @@ import { useState } from 'react';
 import { errorMessage } from '../api/errors.js';
 import { issuePasswordRecoveryCode } from '../api/client.js';
 import { useLocale } from '../i18n/index.js';
-import { Alert, Button, CodeBlock, PageLayout, Panel, Stack, Text } from '../components/ui/index.js';
+import { useSessionUser } from '../api/session.js';
+import { SpatialHeroCard } from '../components/spatial/index.js';
+import { Alert, Badge, Button, CodeBlock, PageLayout, Panel, Stack, Text } from '../components/ui/index.js';
 
 export default function AccountSecurity() {
   const { t } = useLocale();
+  const sessionUser = useSessionUser();
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copyMessage, setCopyMessage] = useState<string | null>(null);
@@ -41,7 +44,24 @@ export default function AccountSecurity() {
       title={t('recovery.manageTitle')}
       description={t('recovery.manageDescription')}
     >
-      <Panel>
+      <Stack gap="lg">
+        <SpatialHeroCard
+          surface="obsidian"
+          label={t('recovery.spatial.title')}
+          title={sessionUser?.name || sessionUser?.email || t('recovery.spatial.title')}
+          subtitle={
+            sessionUser?.role
+              ? `${sessionUser.email} · ${t('recovery.spatial.roleLabel').replace('{role}', t(`session.role.${sessionUser.role}`))}`
+              : t('recovery.spatial.subtitle')
+          }
+          badge={
+            <Badge tone={recoveryCode ? 'success' : 'info'}>
+              {recoveryCode ? t('recovery.spatial.codeReady') : t('recovery.spatial.codePending')}
+            </Badge>
+          }
+        />
+
+        <Panel>
           <Stack gap="lg">
             <Text as="p">{t('recovery.codeStore')}</Text>
             <Text as="p" tone="muted">{t('recovery.noCodeHelp')}</Text>
@@ -60,7 +80,8 @@ export default function AccountSecurity() {
               {generating ? t('recovery.generating') : recoveryCode ? t('recovery.regenerate') : t('recovery.generate')}
             </Button>
           </Stack>
-      </Panel>
+        </Panel>
+      </Stack>
     </PageLayout>
   );
 }

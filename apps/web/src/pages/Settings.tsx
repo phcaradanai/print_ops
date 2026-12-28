@@ -14,6 +14,7 @@ import {
 } from '../api/client.js';
 import { useApiAction } from '../hooks/useApiAction.js';
 import { useApiResource } from '../hooks/useApiResource.js';
+import { SpatialStatStrip } from '../components/spatial/index.js';
 import {
   type NatsSettings,
   DEFAULT_NATS_SETTINGS,
@@ -487,6 +488,34 @@ export default function Settings() {
       )}
 
       <Stack gap="xl">
+        <SpatialStatStrip
+          label={t('settings.spatial.title')}
+          items={[
+            {
+              label: t('settings.spatial.overallState'),
+              value: readinessComponents.length > 0
+                ? `${readinessComponents.filter((c) => c.state === 'READY').length}/${readinessComponents.length}`
+                : '—',
+              tone: 'obsidian',
+            },
+            {
+              label: t('settings.spatial.readyCount'),
+              value: readinessComponents.filter((c) => c.state === 'READY').length,
+              tone: 'ok',
+            },
+            {
+              label: t('settings.spatial.attentionCount'),
+              value: readinessComponents.filter((c) => c.state === 'UNAVAILABLE' || c.state === 'DEGRADED').length,
+              tone: readinessComponents.some((c) => c.state === 'UNAVAILABLE' || c.state === 'DEGRADED') ? 'warn' : 'neutral',
+            },
+            {
+              label: t('settings.spatial.activeLocale'),
+              value: lang.toUpperCase(),
+              tone: 'info',
+            },
+          ]}
+        />
+
         <Panel title={t('settings.language')}>
           <FormField label={t('settings.language')}>
             {(control) => (

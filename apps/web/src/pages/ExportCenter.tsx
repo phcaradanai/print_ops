@@ -3,7 +3,8 @@ import { useLocale } from '../i18n/index.js';
 import { apiDownload } from '../api/client.js';
 import { errorMessage } from '../api/errors.js';
 import { useApiAction } from '../hooks/useApiAction.js';
-import { Alert, Button, Grid, PageLayout, Panel } from '../components/ui/index.js';
+import { SpatialPipelineBanner, SpatialStatStrip } from '../components/spatial/index.js';
+import { Alert, Button, Grid, PageLayout, Panel, Stack } from '../components/ui/index.js';
 
 interface ExportItem { label: string; description: string; path: string; filename: string }
 
@@ -55,7 +56,28 @@ export default function ExportCenter() {
         </Alert>
       )}
 
-      <Grid columns="auto">
+      <Stack gap="lg">
+        <SpatialStatStrip
+          label={t('page.export.spatial.title')}
+          items={[
+            { label: t('page.export.spatial.datasets'), value: EXPORTS.length, tone: 'obsidian' },
+            { label: t('page.export.spatial.formats'), value: 'CSV · JSON', tone: 'info' },
+          ]}
+        />
+
+        <SpatialPipelineBanner
+          title={t('page.export.spatial.title')}
+          subtitle={t('page.export.spatial.subtitle')}
+          badgeText={t('page.export.spatial.badgeLocal')}
+          badgeTone="success"
+          nodes={[
+            { title: t('page.export.spatial.step1Title'), desc: t('page.export.spatial.step1Desc') },
+            { title: t('page.export.spatial.step2Title'), desc: t('page.export.spatial.step2Desc'), accent: true },
+            { title: t('page.export.spatial.step3Title'), desc: t('page.export.spatial.step3Desc') },
+          ]}
+        />
+
+        <Grid columns="auto">
         {EXPORTS.map((item) => (
           <Panel
             key={item.label}
@@ -77,6 +99,7 @@ export default function ExportCenter() {
           </Panel>
         ))}
       </Grid>
+      </Stack>
     </PageLayout>
   );
 }

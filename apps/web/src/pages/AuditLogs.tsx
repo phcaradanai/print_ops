@@ -4,6 +4,7 @@ import { apiFetch } from '../api/client.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { DataGrid, type DataGridColumn } from '../components/organisms/DataGrid/index.js';
+import { SpatialStatStrip } from '../components/spatial/index.js';
 import {
   EmptyState,
   ErrorState,
@@ -11,6 +12,7 @@ import {
   LoadingState,
   Mono,
   PageLayout,
+  Stack,
   Text,
 } from '../components/ui/index.js';
 
@@ -89,26 +91,45 @@ export default function AuditLogs() {
         // an empty table, i.e. "this system has no audit history".
         <ErrorState error={logsResource.error} onRetry={logsResource.refresh} />
       ) : (
-        <DataGrid
-          label={t('page.auditLogs.title')}
-          columns={columns}
-          rows={logs}
-          rowId={(l) => l.id}
-          responsive
-          initialSort={{ id: 'time', desc: true }}
-          sortLabel={(header) => t('common.sortBy').replace('{column}', header)}
-          empty={
-            <EmptyState
-              title={t('page.auditLogs.noLogs')}
-              hint={t('page.auditLogs.emptyHint')}
-              action={
-                <Link className="ui-link" to="/jobs">
-                  {t('page.auditLogs.emptyAction')}
-                </Link>
-              }
-            />
-          }
-        />
+        <Stack gap="lg">
+          <SpatialStatStrip
+            label={t('page.auditLogs.spatial.title')}
+            items={[
+              { label: t('page.auditLogs.spatial.totalEvents'), value: logs.length, tone: 'obsidian' },
+              {
+                label: t('page.auditLogs.spatial.uniqueActors'),
+                value: new Set(logs.map((l) => l.actorId).filter(Boolean)).size,
+                tone: 'info',
+              },
+              {
+                label: t('page.auditLogs.spatial.resourceTypes'),
+                value: new Set(logs.map((l) => l.resourceType)).size,
+                tone: 'ok',
+              },
+            ]}
+          />
+
+          <DataGrid
+            label={t('page.auditLogs.title')}
+            columns={columns}
+            rows={logs}
+            rowId={(l) => l.id}
+            responsive
+            initialSort={{ id: 'time', desc: true }}
+            sortLabel={(header) => t('common.sortBy').replace('{column}', header)}
+            empty={
+              <EmptyState
+                title={t('page.auditLogs.noLogs')}
+                hint={t('page.auditLogs.emptyHint')}
+                action={
+                  <Link className="ui-link" to="/jobs">
+                    {t('page.auditLogs.emptyAction')}
+                  </Link>
+                }
+              />
+            }
+          />
+        </Stack>
       )}
     </PageLayout>
   );

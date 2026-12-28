@@ -18,6 +18,7 @@ import { EndpointEditor } from './components/EndpointEditor.js';
 import { EndpointList } from './components/EndpointList.js';
 import { WebhookDialogs } from './components/WebhookDialogs.js';
 import { useWebhookWorkspace } from './useWebhookWorkspace.js';
+import { SpatialStatStrip } from '../../components/spatial/index.js';
 import './webhooks.css';
 import './webhooks.polish.css';
 
@@ -124,14 +125,41 @@ export default function WebhookWorkspace() {
       )}
 
       {view !== 'editor' && (
-        <TabList label={t('page.webhooks.title')}>
-          <Tab selected={view === 'endpoints'} onClick={() => setView('endpoints')}>
-            {t('page.webhooks.viewEndpoints')}
-          </Tab>
-          <Tab selected={view === 'history'} onClick={() => setView('history')}>
-            {t('page.webhooks.viewHistory')}
-          </Tab>
-        </TabList>
+        <Stack gap="lg">
+          <SpatialStatStrip
+            label={t('page.webhooks.spatial.title')}
+            items={[
+              {
+                label: t('page.webhooks.spatial.totalEndpoints'),
+                value: controller.endpoints.length,
+                tone: 'obsidian',
+              },
+              {
+                label: t('page.webhooks.spatial.enabledEndpoints'),
+                value: controller.endpoints.filter((e) => e.enabled).length,
+                tone: 'ok',
+              },
+              {
+                label: t('page.webhooks.spatial.activePolicies'),
+                value: controller.policies.length,
+                tone: 'info',
+              },
+              {
+                label: t('page.webhooks.spatial.recentDeliveries'),
+                value: callbackLogResource.data?.length ?? 0,
+                tone: 'neutral',
+              },
+            ]}
+          />
+          <TabList label={t('page.webhooks.title')}>
+            <Tab selected={view === 'endpoints'} onClick={() => setView('endpoints')}>
+              {t('page.webhooks.viewEndpoints')}
+            </Tab>
+            <Tab selected={view === 'history'} onClick={() => setView('history')}>
+              {t('page.webhooks.viewHistory')}
+            </Tab>
+          </TabList>
+        </Stack>
       )}
 
       {readOnlyForRole && view !== 'editor' && (

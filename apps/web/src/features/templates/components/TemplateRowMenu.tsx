@@ -52,6 +52,18 @@ export function computeTemplateMenuPosition(
   return { top, left };
 }
 
+/** True once the trigger button actually shifts in viewport space (ignoring pre-open coalesced scroll events). */
+export function hasTriggerMoved(
+  anchor: Pick<MenuRect, 'top' | 'left'>,
+  current: Pick<MenuRect, 'top' | 'left'>,
+  threshold = 1,
+): boolean {
+  return (
+    Math.abs(current.top - anchor.top) >= threshold ||
+    Math.abs(current.left - anchor.left) >= threshold
+  );
+}
+
 export function nextTemplateMenuIndex(
   currentIndex: number,
   key: string,
@@ -77,10 +89,12 @@ export function TemplateRowMenu({
   const menuId = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const anchorRectRef = useRef<{ top: number; left: number } | null>(null);
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
 
   const close = (restoreFocus: boolean) => {
+    anchorRectRef.current = null;
     setOpen(false);
     setPosition(null);
     if (restoreFocus) requestAnimationFrame(() => triggerRef.current?.focus());
@@ -97,11 +111,16 @@ export function TemplateRowMenu({
   };
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      anchorRectRef.current = null;
+      setPosition((prev) => (prev === null ? prev : null));
+      return;
+    }
     const trigger = triggerRef.current;
     const menu = menuRef.current;
     if (!trigger || !menu) return;
     const triggerRect = trigger.getBoundingClientRect();
+    anchorRectRef.current = { top: triggerRect.top, left: triggerRect.left };
     const menuRect = menu.getBoundingClientRect();
     setPosition(computeTemplateMenuPosition(
       triggerRect,
@@ -109,8 +128,12 @@ export function TemplateRowMenu({
       window.innerWidth,
       window.innerHeight,
     ));
-    menu.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !position) return;
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [open, position]);
 
   useEffect(() => {
     if (!open) return;
@@ -120,14 +143,20 @@ export function TemplateRowMenu({
       if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) return;
       close(false);
     };
-    const onViewportChange = () => close(false);
+    const onResize = () => close(false);
+    const onScroll = () => {
+      const anchor = anchorRectRef.current;
+      const trigger = triggerRef.current;
+      if (anchor && trigger && !hasTriggerMoved(anchor, trigger.getBoundingClientRect())) return;
+      close(false);
+    };
     document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('resize', onViewportChange);
-    window.addEventListener('scroll', onViewportChange, true);
+    window.addEventListener('resize', onResize);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('resize', onViewportChange);
-      window.removeEventListener('scroll', onViewportChange, true);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [open]);
 
