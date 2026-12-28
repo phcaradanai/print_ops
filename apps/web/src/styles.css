@@ -1,46 +1,54 @@
 :root {
-  accent-color: var(--primary);
+  accent-color: var(--accent);
   scrollbar-color: var(--neutral-border-strong) transparent;
   /* -- colors -- */
-  /* Indigo action colour from the approved 2026-11-12 concept board. The board's
-     #6366f1 carries white text at only 4.47:1, so the action fill is the next
-     step down; #6366f1 survives as the light accent via color-mix tints. */
-  --primary: #4f46e5;
-  --neutral-deep: #101828;
-  --neutral-page: #f6f7fb;
+  /* 2026-12 Spatial Hardware Hub palette: warm sunlit alabaster canvas,
+     pure ceramic cards, frosted-glass floating dock, obsidian high-contrast
+     primary controls, and Ocean Teal accent for interactive links/focus. */
+  --primary: #13161b;
+  --accent: #0e7490;
+  --neutral-deep: #111827;
+  --neutral-page: #f1f2ee;
   --neutral-surface: #ffffff;
-  --neutral-paper: #f9fafc;
-  --neutral-subtle: #f2f4f7;
-  --neutral-border: #e7e9f0;
-  --neutral-border-strong: #d0d5dd;
-  --neutral-text: #344054;
-  /* The lightest slate that clears 4.5:1 on every light surface (designTokens.test.ts). */
-  --neutral-text-muted: #5d6679;
-  --neutral-inverse: #101828;
+  --neutral-paper: #f8f9f6;
+  --neutral-subtle: #ebede8;
+  --neutral-border: #e2e5de;
+  --neutral-border-strong: #cbd2c9;
+  --neutral-text: #1f2937;
+  /* Clears >= 5.8:1 WCAG AA on all five light surfaces (designTokens.test.ts). */
+  --neutral-text-muted: #525b6c;
+  --neutral-inverse: #111827;
   --semantic-success: #a6e3a1;
   --semantic-warning: #f9e2af;
   --semantic-error: #f38ba8;
   --semantic-info: #89b4fa;
   --semantic-neutral: #9399b2;
   --semantic-progress: #fab387;
-  /* Light rail: white, slate labels, indigo tint for the active route. */
+  /* Floating frosted dock & mobile drawer surface. */
   --nav-bg: #ffffff;
-  --nav-text: #475467;
+  --nav-text: #374151;
   --nav-active: var(--primary);
   --nav-button: var(--neutral-subtle);
 
   /* -- semantic component tokens -- */
-  --primary-strong: #4338ca;
-  --primary-hover: #4338ca;
-  --primary-pressed: #3730a3;
+  --primary-strong: #1e232b;
+  --primary-hover: #252b36;
+  --primary-pressed: #090b0e;
   --state-danger-surface: #fee2e2;
   --state-danger-text: #991b1b;
   --state-warning-surface: #fef3c7;
   --state-warning-text: #92400e;
   --state-success-surface: #e6f7e6;
   --state-success-text: #2d6a2d;
-  --state-info-surface: #eef0ff;
-  --state-info-text: #3730a3;
+  --state-info-surface: #e8f4f8;
+  --state-info-text: #0c4a6e;
+  --surface-obsidian: #13161b;
+  --surface-obsidian-soft: #1c2128;
+  --surface-obsidian-border: rgba(255, 255, 255, 0.10);
+  --surface-obsidian-text: #f8fafc;
+  --surface-obsidian-muted: #94a3b8;
+  --glass-surface: rgba(255, 255, 255, 0.80);
+  --glass-border: rgba(255, 255, 255, 0.92);
   --control-height-compact: 34px;
   --control-height-standard: 38px;
   --control-height-touch: 44px;
@@ -101,9 +109,11 @@
   --status-duplicate: #4b5563;
 
   --shadow-subtle: 0 1px 3px rgba(16, 24, 40, 0.05);
-  /* Resting cards: a hairline lift so white surfaces separate from the page. */
-  --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.04), 0 1px 3px rgba(16, 24, 40, 0.04);
-  --shadow-floating: 0 12px 32px rgba(16, 24, 40, 0.10);
+  /* Resting ceramic cards: soft multi-layer ambient lift. */
+  --shadow-card: 0 12px 32px -12px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow-dock: 0 10px 30px -10px rgba(15, 23, 42, 0.12), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-obsidian: 0 24px 48px -18px rgba(19, 22, 27, 0.42);
+  --shadow-floating: 0 16px 40px -12px rgba(15, 23, 42, 0.16);
 
   /* Evidence Canvas. The one sanctioned dark surface, for content the operator
      authors or inspects literally — template bodies and callback payloads.
@@ -153,9 +163,10 @@
   --font-label-text-transform: none;
 
   /* -- rounded -- */
-  --rounded-sm: 6px;
-  --rounded-md: 8px;
-  --rounded-lg: 12px;
+  --rounded-sm: 8px;
+  --rounded-md: 10px;
+  --rounded-lg: 18px;
+  --rounded-hero: 24px;
   --rounded-pill: 9999px;
 
   /* -- spacing -- */
@@ -2108,9 +2119,11 @@ body {
     height: max(56px, calc(44px + env(safe-area-inset-top)));
     padding-top: env(safe-area-inset-top);
     padding-inline: 0.75rem;
-    background: var(--neutral-deep);
+    background: var(--glass-surface);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
     z-index: 100;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    border-bottom: 1px solid var(--neutral-border);
   }
 
   .nav-toggle {

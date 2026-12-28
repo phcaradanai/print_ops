@@ -23,9 +23,11 @@ import { NavIcon } from './components/NavIcon.js';
 import { ActionIcon } from './components/ActionIcon.js';
 import { errorMessage } from './api/errors.js';
 import { EmptyState, Input, Button, FormField } from './components/ui/index.js';
+import { CommandPalette, type CommandPaletteRoute } from './components/CommandPalette.js';
+import { ItAdminDrawer, type ItDrawerGroup } from './components/ItAdminDrawer.js';
+import { LiveEventsProvider, useLivePrintEvents } from './hooks/useLivePrintEvents.js';
 import webPackage from '../package.json';
-// Collapsed-rail rules live in their own scoped sheet; see appNavCollapse.css.
-import './appNavCollapse.css';
+import './components/SpatialShell.css';
 
 export const APP_VERSION = webPackage.version;
 export const CONTROL_PLANE_VERSION = import.meta.env.VITE_CONTROL_PLANE_VERSION || '1.0.0';
@@ -117,60 +119,13 @@ function isMobileNavViewport() {
     && window.matchMedia(MOBILE_NAV_QUERY).matches;
 }
 
-// ----- desktop rail collapse -----
+// ----- desktop viewport detection -----
 
 /**
- * The desktop rail exists at `min-width: 861px` (the drawer owns everything
- * below it, see MOBILE_NAV_QUERY). Collapse is desktop-only, so this query is
- * the one gate that decides whether the collapsed class may reach the shell.
+ * The floating desktop dock owns navigation at `min-width: 861px`; below that
+ * breakpoint the mobile header and off-canvas drawer take over.
  */
 const DESKTOP_NAV_QUERY = '(min-width: 861px)';
-
-/** Storage key for the operator's rail preference. */
-export const NAV_COLLAPSED_STORAGE_KEY = 'printops-nav-collapsed';
-
-type NavStorageReader = Pick<Storage, 'getItem'>;
-type NavStorageWriter = Pick<Storage, 'setItem'>;
-
-/** The browser store, or `null` before hydration and in a blocked sandbox. */
-function navCollapseStorage(): Storage | null {
-  try {
-    return typeof window === 'undefined' ? null : window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Read the persisted rail preference. Only the literal `'true'` collapses: a
- * missing key, an unknown value or an unreadable store all mean "expanded",
- * which is the layout operators already know.
- */
-export function readNavCollapsed(storage: NavStorageReader | null = navCollapseStorage()): boolean {
-  try {
-    return storage?.getItem(NAV_COLLAPSED_STORAGE_KEY) === 'true';
-  } catch {
-    return false;
-  }
-}
-
-/** Persist the preference. A rejected write is not an error — the rail still
- *  collapses for this session, the choice just is not remembered. */
-export function writeNavCollapsed(
-  collapsed: boolean,
-  storage: NavStorageWriter | null = navCollapseStorage(),
-): void {
-  try {
-    storage?.setItem(NAV_COLLAPSED_STORAGE_KEY, collapsed ? 'true' : 'false');
-  } catch {
-    // Private mode or a full quota: keep the in-memory state, drop the memory on disk.
-  }
-}
-
-/** `.app-shell` class list. The collapsed modifier only ever reaches desktop. */
-export function appShellClassName(collapsed: boolean): string {
-  return collapsed ? 'app-shell app-shell--nav-collapsed' : 'app-shell';
-}
 
 function isDesktopNavViewport() {
   return typeof window !== 'undefined'
@@ -179,9 +134,9 @@ function isDesktopNavViewport() {
 }
 
 /**
- * Tracks the rail breakpoint so a persisted collapse preference can never land
- * on the mobile drawer. A server render (no matchMedia) answers "not desktop"
- * and therefore renders the expanded shell, which is also the visible default.
+ * Tracks whether the desktop floating dock owns navigation. Server rendering
+ * (no matchMedia) returns false so the SSR shell emits the full accessible
+ * mobile navigation list.
  */
 function useDesktopNavViewport() {
   const [isDesktop, setIsDesktop] = useState(isDesktopNavViewport);
@@ -485,79 +440,86 @@ export function ClientControlStatusBadge({ iconOnly = true }: { iconOnly?: boole
 // ----- navigation definition -----
 
 type NavGroup = 'operations' | 'admin';
+type ItGroup = 'devices' | 'routing' | 'integrations' | 'administration';
 
 interface NavItem {
   to: string;
   key: string;
+  spatialKey?: string;
   roles: SessionUser['role'][];
   group: NavGroup;
+  itGroup?: ItGroup;
 }
 
 const NAV_ITEMS: NavItem[] = [
-  // ----- Operations (always visible, all roles) -----
+  // ----- Daily Operator Hub (5 pills on desktop dock, all roles) -----
   {
     to: '/',
     key: 'nav.dashboard',
-    roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
-    group: 'operations',
-  },
-  {
-    to: '/printers',
-    key: 'nav.printers',
+    spatialKey: 'nav.spatial.dashboard',
     roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
     group: 'operations',
   },
   {
     to: '/jobs',
     key: 'nav.jobQueue',
+    spatialKey: 'nav.spatial.jobQueue',
     roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
     group: 'operations',
   },
   {
-    to: '/runners',
-    key: 'nav.runners',
-    roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
-    group: 'operations',
-  },
-  {
-    to: '/templates',
-    key: 'nav.templates',
+    to: '/printers',
+    key: 'nav.printers',
+    spatialKey: 'nav.spatial.printers',
     roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
     group: 'operations',
   },
   {
     to: '/paper-profiles',
     key: 'nav.paperProfiles',
+    spatialKey: 'nav.spatial.paperProfiles',
+    roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
+    group: 'operations',
+  },
+  {
+    to: '/templates',
+    key: 'nav.templates',
+    spatialKey: 'nav.spatial.templates',
     roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
     group: 'operations',
   },
   {
     to: '/control/devices',
     key: 'nav.controlDevices',
+    spatialKey: 'nav.spatial.controlDevices',
     roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
     group: 'operations',
   },
   {
     to: '/control/jobs',
     key: 'nav.controlJobs',
+    spatialKey: 'nav.spatial.controlJobs',
     roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
     group: 'operations',
   },
   {
     to: '/control/content',
     key: 'nav.controlContent',
+    spatialKey: 'nav.spatial.controlContent',
     roles: ['OWNER', 'ADMIN'],
     group: 'operations',
   },
   {
     to: '/control/paper-profiles',
     key: 'nav.controlProfiles',
+    spatialKey: 'nav.spatial.controlProfiles',
     roles: ['OWNER', 'ADMIN'],
     group: 'operations',
   },
   {
     to: '/control/templates',
     key: 'nav.controlTemplates',
+    spatialKey: 'nav.spatial.controlTemplates',
     roles: ['OWNER', 'ADMIN'],
     group: 'operations',
   },
@@ -566,86 +528,107 @@ const NAV_ITEMS: NavItem[] = [
     key: 'nav.controlReleases',
     roles: ['OWNER', 'ADMIN', 'OPERATOR'],
     group: 'admin',
+    itGroup: 'administration',
   },
   {
     to: '/control/users',
     key: 'nav.usersRoles',
     roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
     group: 'admin',
+    itGroup: 'administration',
   },
 
-  // ----- Settings & Admin (collapsible, role-gated) -----
+  // ----- IT & System Administration (IT Drawer + Command Palette + Mobile Drawer) -----
+  {
+    to: '/runners',
+    key: 'nav.runners',
+    roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
+    group: 'admin',
+    itGroup: 'devices',
+  },
   {
     to: '/discovered-printers',
     key: 'nav.discovery',
     roles: ['OWNER', 'ADMIN'],
     group: 'admin',
+    itGroup: 'devices',
   },
   {
     to: '/diagnostics',
     key: 'nav.diagnostics',
     roles: ['OWNER', 'ADMIN', 'OPERATOR'],
     group: 'admin',
-  },
-  {
-    to: '/template-sandbox',
-    key: 'nav.sandbox',
-    roles: ['OWNER'],
-    group: 'admin',
-  },
-  {
-    to: '/webhooks',
-    key: 'nav.webhooks',
-    roles: ['OWNER', 'ADMIN'],
-    group: 'admin',
-  },
-  {
-    to: '/route-policies',
-    key: 'nav.routePolicies',
-    roles: ['OWNER', 'ADMIN'],
-    group: 'admin',
+    itGroup: 'devices',
   },
   {
     to: '/printer-bindings',
     key: 'nav.bindings',
     roles: ['OWNER', 'ADMIN'],
     group: 'admin',
+    itGroup: 'routing',
   },
   {
     to: '/location-bindings',
     key: 'nav.locations',
     roles: ['OWNER', 'ADMIN'],
     group: 'admin',
+    itGroup: 'routing',
+  },
+  {
+    to: '/template-sandbox',
+    key: 'nav.sandbox',
+    roles: ['OWNER'],
+    group: 'admin',
+    itGroup: 'routing',
+  },
+  {
+    to: '/webhooks',
+    key: 'nav.webhooks',
+    roles: ['OWNER', 'ADMIN'],
+    group: 'admin',
+    itGroup: 'integrations',
+  },
+  {
+    to: '/route-policies',
+    key: 'nav.routePolicies',
+    roles: ['OWNER', 'ADMIN'],
+    group: 'admin',
+    itGroup: 'integrations',
   },
   {
     to: '/print-flow',
     key: 'nav.printFlow',
     roles: ['OWNER'],
     group: 'admin',
-  },
-  {
-    to: '/audit-logs',
-    key: 'nav.auditLogs',
-    roles: ['OWNER', 'ADMIN'],
-    group: 'admin',
+    itGroup: 'integrations',
   },
   {
     to: '/users',
     key: 'nav.usersRoles',
     roles: ['OWNER', 'ADMIN', 'OPERATOR', 'VIEWER'],
     group: 'admin',
+    itGroup: 'administration',
+  },
+  {
+    to: '/audit-logs',
+    key: 'nav.auditLogs',
+    roles: ['OWNER', 'ADMIN'],
+    group: 'admin',
+    itGroup: 'administration',
   },
   {
     to: '/export',
     key: 'nav.export',
     roles: ['OWNER', 'ADMIN'],
     group: 'admin',
+    itGroup: 'administration',
   },
   {
     to: '/settings',
     key: 'nav.settings',
     roles: ['OWNER', 'ADMIN'],
     group: 'admin',
+    itGroup: 'administration',
   },
 ];
 /** Nav items that belong to the running build. `/control/*` pages are the Web
@@ -1003,18 +986,62 @@ function OwnerSetupView({
 
 // ----- navigation -----
 
-function AppNav({
+const IT_GROUP_ORDER: readonly ItGroup[] = ['devices', 'routing', 'integrations', 'administration'];
+
+function isNavItemActive(item: NavItem, pathname: string): boolean {
+  return item.to === '/'
+    ? pathname === '/'
+    : pathname === item.to || pathname.startsWith(item.to + '/');
+}
+
+function LiveStreamPill() {
+  const { t } = useLocale();
+  const { connectionState } = useLivePrintEvents();
+  const stateClass =
+    connectionState === 'live'
+      ? 'spatial-live-pill--live'
+      : connectionState === 'connecting'
+        ? 'spatial-live-pill--connecting'
+        : '';
+  const label =
+    connectionState === 'live'
+      ? t('live.stream.live')
+      : connectionState === 'connecting'
+        ? t('live.stream.connecting')
+        : t('live.stream.fallback');
+  const tooltip =
+    connectionState === 'live'
+      ? t('live.stream.liveTooltip')
+      : t('live.stream.fallbackTooltip');
+
+  return (
+    <span
+      className={`spatial-live-pill ${stateClass}`.trim()}
+      role="status"
+      aria-live="polite"
+      title={tooltip}
+      aria-label={label}
+    >
+      <span className="spatial-live-pill__dot" aria-hidden="true" />
+      <span className="spatial-live-pill__label">{label}</span>
+    </span>
+  );
+}
+
+function MobileAppNav({
   user,
   onLogout,
-  collapsed,
-  onToggleNav,
+  opsItems,
+  adminItems,
+  currentNavItem,
+  onOpenPalette,
 }: {
   user: SessionUser;
   onLogout: () => void;
-  /** Desktop rail is icon-only. Never true while the drawer owns navigation. */
-  collapsed: boolean;
-  /** Collapse / expand the desktop rail. */
-  onToggleNav: () => void;
+  opsItems: NavItem[];
+  adminItems: NavItem[];
+  currentNavItem: NavItem | undefined;
+  onOpenPalette: () => void;
 }) {
   const { t } = useLocale();
   const location = useLocation();
@@ -1022,28 +1049,11 @@ function AppNav({
   const [isMobileViewport, setIsMobileViewport] = useState(isMobileNavViewport);
   const [adminExpanded, setAdminExpanded] = useState(false);
 
-  const visibleNav = useMemo(
-    () => VISIBLE_NAV_ITEMS.filter(
-      (item) => item.roles.includes(user.role) && isPagePathAllowed(user, item.to),
-    ),
-    [user],
-  );
-
-  const { opsItems, adminItems } = useMemo(() => {
-    const ops: NavItem[] = [];
-    const admin: NavItem[] = [];
-    for (const item of visibleNav) {
-      if (item.group === 'operations') ops.push(item);
-      else admin.push(item);
-    }
-    return { opsItems: ops, adminItems: admin };
-  }, [visibleNav]);
-
   const hasAdmin = adminItems.length > 0;
 
   // Keep the active admin route discoverable after direct navigation or reload.
   useEffect(() => {
-    if (adminItems.some((item) => location.pathname === item.to || location.pathname.startsWith(item.to + '/'))) {
+    if (adminItems.some((item) => isNavItemActive(item, location.pathname))) {
       setAdminExpanded(true);
     }
   }, [adminItems, location.pathname]);
@@ -1083,8 +1093,7 @@ function AppNav({
   const toggleAdmin = useCallback(() => setAdminExpanded((prev) => !prev), []);
 
   // While the drawer covers the page, Tab must cycle inside it; focus that
-  // escapes would land on controls hidden behind the overlay. The desktop
-  // rail is a visible inline element, so it never traps.
+  // escapes would land on controls hidden behind the overlay.
   const trapDrawerFocus = useCallback((e: React.KeyboardEvent) => {
     if (e.key !== 'Tab' || !mobileOpen || !isMobileViewport) return;
     const root = drawerRef.current;
@@ -1110,26 +1119,27 @@ function AppNav({
     }
   }, [mobileOpen, isMobileViewport]);
 
-  const renderNavLink = (item: NavItem) => (
-    <li key={item.to}>
-      <NavLink
-        to={item.to}
-        end={item.to === '/'}
-        className={({ isActive }) =>
-          'nav-link' + (isActive ? ' nav-link--active' : '')
-        }
-        onClick={() => closeDrawer('navigate')}
-        title={t(item.key)}
-      >
-        <NavIcon route={item.to} />
-        <span className="nav-link-label">{t(item.key)}</span>
-      </NavLink>
-    </li>
-  );
-  const currentNavItem = VISIBLE_NAV_ITEMS.find((item) =>
-    item.to === '/' ? location.pathname === '/' : location.pathname === item.to || location.pathname.startsWith(item.to + '/'),
-  );
-  const breadcrumbLabel = currentNavItem ? t(currentNavItem.key) : null;
+  const renderNavLink = (item: NavItem) => {
+    const label = t(item.spatialKey ?? item.key);
+    return (
+      <li key={item.to}>
+        <NavLink
+          to={item.to}
+          end={item.to === '/'}
+          className={({ isActive }) =>
+            'nav-link' + (isActive ? ' nav-link--active' : '')
+          }
+          onClick={() => closeDrawer('navigate')}
+          title={label}
+        >
+          <NavIcon route={item.to} />
+          <span className="nav-link-label">{label}</span>
+        </NavLink>
+      </li>
+    );
+  };
+
+  const breadcrumbLabel = currentNavItem ? t(currentNavItem.spatialKey ?? currentNavItem.key) : null;
   const breadcrumb = (
     <nav className="app-breadcrumb" aria-label={t('nav.breadcrumbAria')}>
       <NavLink to="/" className="app-breadcrumb__home" onClick={() => closeDrawer('navigate')}>
@@ -1144,146 +1154,13 @@ function AppNav({
     </nav>
   );
 
-  const navContent = (
-    <>
-      <div className="app-nav__head">
-        <h2 className="app-nav-brand">
-          <span className="app-brand-name">{CONTROL_APP ? 'Web Control' : 'PrintOps'}</span>
-          <AppVersionBadge label={CONTROL_APP ? 'Web Control' : t('app.version')} />
-        </h2>
-        {/* Desktop-only collapse control. Below the rail breakpoint the drawer
-            keeps its own close button and this control is hidden. */}
-        <button
-          type="button"
-          className="nav-collapse-toggle"
-          aria-expanded={!collapsed}
-          aria-controls="app-nav"
-          aria-label={collapsed ? t('nav.menu.expand') : t('nav.menu.collapse')}
-          title={collapsed ? t('nav.menu.expand') : t('nav.menu.collapse')}
-          onClick={onToggleNav}
-        >
-          <svg
-            className={'nav-collapse-icon' + (collapsed ? ' nav-collapse-icon--collapsed' : '')}
-            viewBox="0 0 16 16"
-            width="14"
-            height="14"
-            aria-hidden="true"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.75"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M9.75 3.5 5.25 8l4.5 4.5" />
-          </svg>
-        </button>
-        {!CONTROL_APP && (
-          <div className="app-nav__gateway">
-            <ClientControlStatusBadge iconOnly />
-          </div>
-        )}
-      </div>
-      {breadcrumb}
-      {/* Operations group — always visible */}
-      {opsItems.length > 0 && (
-        <div className="nav-group">
-          <div className="nav-group-label">{t('nav.group.operations')}</div>
-          <ul className="nav-group-list d1-list">
-            {opsItems.map(renderNavLink)}
-          </ul>
-        </div>
-      )}
-
-      {/* Settings & Admin group — collapsible */}
-      {hasAdmin && (
-        <div className="nav-group">
-          {/* In the icon rail the group label is display:none, so without an
-              aria-label the accessible name would fall back to the title and
-              lose which group this control expands. The expanded rail keeps
-              its visible "Settings & Admin" name. */}
-          <button
-            type="button"
-            className="nav-admin-toggle"
-            aria-expanded={adminExpanded}
-            aria-controls="nav-admin-list"
-            onClick={toggleAdmin}
-            title={adminExpanded ? t('nav.admin.collapse') : t('nav.admin.expand')}
-            aria-label={collapsed
-              ? `${t('nav.group.admin')} — ${adminExpanded ? t('nav.admin.collapse') : t('nav.admin.expand')}`
-              : undefined}
-          >
-            <svg
-              className={'nav-admin-chevron' + (adminExpanded ? ' nav-admin-chevron--open' : '')}
-              viewBox="0 0 12 12"
-              width="9"
-              height="9"
-              aria-hidden="true"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M4.5 2.5 L8.5 6 L4.5 9.5" />
-            </svg>
-            <span className="nav-group-label nav-group-label--toggle">
-              {t('nav.group.admin')}
-            </span>
-          </button>
-          {adminExpanded && (
-            <ul id="nav-admin-list" className="nav-group-list d1-list">
-              {adminItems.map(renderNavLink)}
-            </ul>
-          )}
-        </div>
-      )}
-
-      <article className="session-card">
-        <div className="session-card__identity">
-          <span className="session-avatar" aria-hidden="true">
-            {user.name.charAt(0).toUpperCase()}
-          </span>
-          <div className="session-card__info">
-            <div className="session-name">{user.name}</div>
-            <span className="session-role">
-              {t('session.role')}: {t('session.role.' + user.role)}
-            </span>
-          </div>
-        </div>
-        <button
-          type="button"
-          className="session-signout-btn"
-          onClick={onLogout}
-          aria-label={collapsed ? t('common.signOut') : undefined}
-          title={collapsed ? t('common.signOut') : undefined}
-        >
-          <ActionIcon name="logout" />
-          <span className="session-action-label">{t('common.signOut')}</span>
-        </button>
-        <NavLink
-          to="/account/security"
-          className="session-signout-btn"
-          onClick={() => closeDrawer('navigate')}
-          aria-label={collapsed ? t('recovery.manageNav') : undefined}
-          title={collapsed ? t('recovery.manageNav') : undefined}
-        >
-          {/* The rail is icon-only, so the link needs a glyph of its own there;
-              the expanded card keeps its previous text-only row. */}
-          {collapsed && <ActionIcon name="link" />}
-          <span className="session-action-label">{t('recovery.manageNav')}</span>
-        </NavLink>
-      </article>
-    </>
-  );
-
   const navId = 'app-nav';
   const drawerRef = useRef<HTMLDivElement>(null);
   const wasOpenRef = useRef(false);
   const lastFocusedRef = useRef<HTMLElement | null>(null);
 
-  // The drawer is the only place navigation exists below 1024px. It owns focus
-  // on open; on close it hands focus back to the opener — except when the
-  // close was really a navigation, which moves focus into the routed page.
+  // The drawer owns navigation below 861px and renders for SSR tests. It owns
+  // focus on open and restores it cleanly on dismiss vs navigation.
   useEffect(() => {
     if (mobileOpen) {
       wasOpenRef.current = true;
@@ -1370,7 +1247,108 @@ function AppNav({
         >
           <ActionIcon name="close" />
         </button>
-        {navContent}
+
+        <div className="app-nav__head">
+          <h2 className="app-nav-brand">
+            <span className="app-brand-name">{CONTROL_APP ? 'Web Control' : 'PrintOps'}</span>
+            <AppVersionBadge label={CONTROL_APP ? 'Web Control' : t('app.version')} />
+          </h2>
+          {!CONTROL_APP && (
+            <div className="app-nav__gateway">
+              <ClientControlStatusBadge iconOnly />
+            </div>
+          )}
+        </div>
+        {breadcrumb}
+
+        {/* Operations group — always visible */}
+        {opsItems.length > 0 && (
+          <div className="nav-group">
+            <div className="nav-group-label">{t('nav.group.operations')}</div>
+            <ul className="nav-group-list d1-list">
+              {opsItems.map(renderNavLink)}
+            </ul>
+          </div>
+        )}
+
+        {/* Settings & Admin group — collapsible */}
+        {hasAdmin && (
+          <div className="nav-group">
+            <button
+              type="button"
+              className="nav-admin-toggle"
+              aria-expanded={adminExpanded}
+              aria-controls="nav-admin-list"
+              onClick={toggleAdmin}
+              title={adminExpanded ? t('nav.admin.collapse') : t('nav.admin.expand')}
+            >
+              <svg
+                className={'nav-admin-chevron' + (adminExpanded ? ' nav-admin-chevron--open' : '')}
+                viewBox="0 0 12 12"
+                width="9"
+                height="9"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M4.5 2.5 L8.5 6 L4.5 9.5" />
+              </svg>
+              <span className="nav-group-label nav-group-label--toggle">
+                {t('nav.group.admin')}
+              </span>
+            </button>
+            {adminExpanded && (
+              <ul id="nav-admin-list" className="nav-group-list d1-list">
+                {adminItems.map(renderNavLink)}
+              </ul>
+            )}
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="spatial-dock__pill-btn"
+          onClick={() => {
+            closeDrawer('dismiss');
+            onOpenPalette();
+          }}
+          style={{ marginTop: '0.5rem', justifyContent: 'center' }}
+        >
+          <ActionIcon name="search" />
+          <span>{t('nav.commandPalette')}</span>
+        </button>
+
+        <article className="session-card">
+          <div className="session-card__identity">
+            <span className="session-avatar" aria-hidden="true">
+              {user.name.charAt(0).toUpperCase()}
+            </span>
+            <div className="session-card__info">
+              <div className="session-name">{user.name}</div>
+              <span className="session-role">
+                {t('session.role')}: {t('session.role.' + user.role)}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="session-signout-btn"
+            onClick={onLogout}
+          >
+            <ActionIcon name="logout" />
+            <span className="session-action-label">{t('common.signOut')}</span>
+          </button>
+          <NavLink
+            to="/account/security"
+            className="session-signout-btn"
+            onClick={() => closeDrawer('navigate')}
+          >
+            <span className="session-action-label">{t('recovery.manageNav')}</span>
+          </NavLink>
+        </article>
       </nav>
     </>
   );
@@ -1424,45 +1402,135 @@ function PageNotFound({ homeRoute }: { homeRoute: string }) {
 }
 
 /**
- * Desktop chrome: page trail on the left, global state and identity on the
- * right. Hidden below 1024px, where the drawer owns navigation.
+ * Desktop floating dock: brand mark on the left, 5 primary daily routes in
+ * the center pill nav, live stream / command palette / IT & Admin drawer /
+ * locale & operator chip on the right.
  */
-function AppTopbar({ user }: { user: SessionUser }) {
+function AppTopbar({
+  user,
+  onLogout,
+  opsItems,
+  hasItAccess,
+  isAdminRouteActive,
+  itDrawerOpen,
+  onOpenItDrawer,
+  onOpenPalette,
+}: {
+  user: SessionUser;
+  onLogout: () => void;
+  opsItems: NavItem[];
+  hasItAccess: boolean;
+  isAdminRouteActive: boolean;
+  itDrawerOpen: boolean;
+  onOpenItDrawer: () => void;
+  onOpenPalette: () => void;
+}) {
   const { t } = useLocale();
-  const location = useLocation();
-  const currentNavItem = VISIBLE_NAV_ITEMS.find((item) =>
-    item.to === '/' ? location.pathname === '/' : location.pathname === item.to || location.pathname.startsWith(item.to + '/'),
-  );
-  const breadcrumbLabel = currentNavItem ? t(currentNavItem.key) : null;
   return (
     <div className="app-topbar">
-      <nav className="app-breadcrumb" aria-label={t('nav.breadcrumbAria')}>
-        <NavLink to="/" className="app-breadcrumb__home">
-          {CONTROL_APP ? t('nav.controlDevices') : t('nav.dashboard')}
-        </NavLink>
-        {breadcrumbLabel && currentNavItem && currentNavItem.to !== '/' && (
-          <>
-            <span className="app-breadcrumb__sep" aria-hidden="true">/</span>
-            <span className="app-breadcrumb__current" aria-current="page">{breadcrumbLabel}</span>
-          </>
-        )}
-      </nav>
-      <div className="app-topbar__gateway">
-        {!CONTROL_APP && <ClientControlStatusBadge iconOnly />}
-      </div>
-      <div className="app-topbar__tools">
-        <LocaleToggle />
-        <NavLink
-          to="/account/security"
-          className="user-chip"
-          title={`${user.name} · ${t('session.role.' + user.role)}`}
-        >
-          <span className="user-chip__avatar" aria-hidden="true">
-            {user.name.charAt(0).toUpperCase()}
+      <div className="spatial-dock">
+        <div className="spatial-dock__brand">
+          <span className="spatial-dock__mark" aria-hidden="true">
+            <svg
+              viewBox="0 0 16 16"
+              width="15"
+              height="15"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M4.5 6.5v-4h7v4" />
+              <path d="M4.5 12H3A1.5 1.5 0 0 1 1.5 10.5V8A1.5 1.5 0 0 1 3 6.5h10A1.5 1.5 0 0 1 14.5 8v2.5A1.5 1.5 0 0 1 13 12h-1.5" />
+              <rect x="4.5" y="9.75" width="7" height="3.75" rx="0.75" />
+            </svg>
           </span>
-          <span className="user-chip__name">{user.name}</span>
-          <span className="user-chip__role">{t('session.role.' + user.role)}</span>
-        </NavLink>
+          <NavLink to="/" className="app-breadcrumb__home">
+            {CONTROL_APP ? 'Web Control' : 'PrintOps'}
+          </NavLink>
+          <AppVersionBadge label={CONTROL_APP ? 'Web Control' : t('app.version')} />
+        </div>
+
+        <nav id="app-nav" className="app-nav" aria-label={t('nav.ariaLabel')}>
+          <ul className="spatial-dock__nav-list d1-list">
+            {opsItems.map((item) => {
+              const label = t(item.spatialKey ?? item.key);
+              return (
+                <li key={item.to}>
+                  <NavLink
+                    to={item.to}
+                    end={item.to === '/'}
+                    className={({ isActive }) =>
+                      'nav-link' + (isActive ? ' nav-link--active' : '')
+                    }
+                    title={label}
+                  >
+                    <NavIcon route={item.to} />
+                    <span className="nav-link-label">{label}</span>
+                  </NavLink>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
+
+        <div className="app-topbar__tools">
+          {!CONTROL_APP && <LiveStreamPill />}
+          {!CONTROL_APP && (
+            <div className="app-topbar__gateway">
+              <ClientControlStatusBadge iconOnly />
+            </div>
+          )}
+          <button
+            type="button"
+            className="spatial-dock__pill-btn"
+            onClick={onOpenPalette}
+            aria-label={t('nav.commandPalette')}
+            title={`${t('nav.commandPalette')} (${t('nav.commandShortcut')})`}
+          >
+            <ActionIcon name="search" />
+            <kbd className="spatial-dock__kbd">{t('nav.commandShortcut')}</kbd>
+          </button>
+          {hasItAccess && (
+            <button
+              type="button"
+              className={
+                'spatial-dock__pill-btn' +
+                (isAdminRouteActive || itDrawerOpen ? ' spatial-dock__pill-btn--active' : '')
+              }
+              onClick={onOpenItDrawer}
+              aria-expanded={itDrawerOpen}
+              aria-label={t('nav.itMode')}
+              title={t('nav.itMode')}
+            >
+              <NavIcon route="/settings" />
+              <span className="spatial-dock__it-label">{t('nav.itMode')}</span>
+            </button>
+          )}
+          <LocaleToggle />
+          <NavLink
+            to="/account/security"
+            className="user-chip"
+            aria-label={`${user.name} · ${t('session.role.' + user.role)}`}
+            title={`${user.name} · ${t('session.role.' + user.role)}`}
+          >
+            <span className="user-chip__avatar" aria-hidden="true">
+              {user.name.charAt(0).toUpperCase()}
+            </span>
+            <span className="user-chip__name">{user.name}</span>
+            <span className="user-chip__role">{t('session.role.' + user.role)}</span>
+          </NavLink>
+          <button
+            type="button"
+            className="spatial-dock__signout"
+            onClick={onLogout}
+            aria-label={t('common.signOut')}
+            title={t('common.signOut')}
+          >
+            <ActionIcon name="logout" />
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -1471,9 +1539,86 @@ function AppTopbar({ user }: { user: SessionUser }) {
 export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () => void }) {
   const { t } = useLocale();
   const location = useLocation();
-  const currentNavItem = VISIBLE_NAV_ITEMS.find((item) =>
-    item.to === '/' ? location.pathname === '/' : location.pathname === item.to || location.pathname.startsWith(item.to + '/'),
+  const desktopNavViewport = useDesktopNavViewport();
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [itDrawerOpen, setItDrawerOpen] = useState(false);
+
+  const visibleNav = useMemo(
+    () => VISIBLE_NAV_ITEMS.filter(
+      (item) => item.roles.includes(user.role) && isPagePathAllowed(user, item.to),
+    ),
+    [user],
   );
+
+  const { opsItems, adminItems } = useMemo(() => {
+    const ops: NavItem[] = [];
+    const admin: NavItem[] = [];
+    for (const item of visibleNav) {
+      if (item.group === 'operations') ops.push(item);
+      else admin.push(item);
+    }
+    return { opsItems: ops, adminItems: admin };
+  }, [visibleNav]);
+
+  const itGroups = useMemo<ItDrawerGroup[]>(() => {
+    const byGroup = new Map<ItGroup, Array<{ to: string; label: string }>>();
+    for (const item of adminItems) {
+      const bucket = item.itGroup ?? 'administration';
+      const list = byGroup.get(bucket) ?? [];
+      list.push({ to: item.to, label: t(item.key) });
+      byGroup.set(bucket, list);
+    }
+    return IT_GROUP_ORDER
+      .filter((groupId) => (byGroup.get(groupId)?.length ?? 0) > 0)
+      .map((groupId) => ({
+        id: groupId,
+        title: t(`nav.group.${groupId}`),
+        items: byGroup.get(groupId)!,
+      }));
+  }, [adminItems, t]);
+
+  const paletteRoutes = useMemo<CommandPaletteRoute[]>(() => [
+    ...visibleNav.map((item) => ({
+      to: item.to,
+      label: t(item.spatialKey ?? item.key),
+      altLabel: item.spatialKey ? t(item.key) : undefined,
+      groupLabel: item.group === 'operations'
+        ? t('nav.group.operations')
+        : t(`nav.group.${item.itGroup ?? 'administration'}`),
+    })),
+    {
+      to: '/account/security',
+      label: t('recovery.manageNav'),
+      groupLabel: t('nav.group.administration'),
+    },
+  ], [visibleNav, t]);
+
+  const currentNavItem = useMemo(
+    () => VISIBLE_NAV_ITEMS.find((item) => isNavItemActive(item, location.pathname)),
+    [location.pathname],
+  );
+  const isAdminRouteActive = useMemo(
+    () => adminItems.some((item) => isNavItemActive(item, location.pathname)),
+    [adminItems, location.pathname],
+  );
+
+  useEffect(() => {
+    function onKeyDown(event: globalThis.KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setItDrawerOpen(false);
+        setCmdOpen((prev) => !prev);
+      }
+    }
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+
+  useEffect(() => {
+    setItDrawerOpen(false);
+    setCmdOpen(false);
+  }, [location.pathname]);
+
   const pagePath = currentNavItem?.to;
   const roleAllowed = !CONTROL_APP || !currentNavItem || currentNavItem.roles.includes(user.role);
   // An empty list, a legacy list or a list saved by the other build means "no
@@ -1484,31 +1629,35 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
   // `<main>`, which is what happened before that route existed.
   const pageAllowed = roleAllowed && isPagePathAllowed(user, pagePath);
   const controlHomeRoute = firstAllowedNavPath(user);
-  // The rail preference is read once per session and written back on toggle, so
-  // it survives a reload. It only takes visual effect on the desktop rail: the
-  // mobile drawer has no collapsed mode, and `useDesktopNavViewport` keeps the
-  // modifier off the shell below the breakpoint.
-  const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed);
-  const desktopNavViewport = useDesktopNavViewport();
-  const navCollapsedDesktop = navCollapsed && desktopNavViewport;
-  const toggleNav = useCallback(() => {
-    const next = !navCollapsed;
-    writeNavCollapsed(next);
-    setNavCollapsed(next);
-  }, [navCollapsed]);
   return (
     <SessionProvider user={user}>
     <ClientControlStatusProvider>
-    <div className={appShellClassName(navCollapsedDesktop)}>
+    <LiveEventsProvider enabled={!CONTROL_APP}>
+    <div className="app-shell">
       <a className="skip-link" href="#main-content">{t('nav.skipToContent')}</a>
-      <AppNav
-        user={user}
-        onLogout={onLogout}
-        collapsed={navCollapsedDesktop}
-        onToggleNav={toggleNav}
-      />
+      {!desktopNavViewport && (
+        <MobileAppNav
+          user={user}
+          onLogout={onLogout}
+          opsItems={opsItems}
+          adminItems={adminItems}
+          currentNavItem={currentNavItem}
+          onOpenPalette={() => setCmdOpen(true)}
+        />
+      )}
       <div className="app-content">
-        <AppTopbar user={user} />
+        {desktopNavViewport && (
+          <AppTopbar
+            user={user}
+            onLogout={onLogout}
+            opsItems={opsItems}
+            hasItAccess={itGroups.length > 0}
+            isAdminRouteActive={isAdminRouteActive}
+            itDrawerOpen={itDrawerOpen}
+            onOpenItDrawer={() => setItDrawerOpen((prev) => !prev)}
+            onOpenPalette={() => setCmdOpen(true)}
+          />
+        )}
         <main id="main-content" className="app-main" tabIndex={-1}>
         {!pageAllowed ? <div className="not-authorized" role="alert"><h1>{t('auth.notAuthorized.title')}</h1><p>{t('auth.notAuthorized.message')}</p></div> : <Suspense fallback={<div className="loading-text" role="status">{t('common.loading')}</div>}>
           <Routes>
@@ -1589,7 +1738,18 @@ export function AppShell({ user, onLogout }: { user: SessionUser; onLogout: () =
         </Suspense>}
         </main>
       </div>
+      <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        routes={paletteRoutes}
+      />
+      <ItAdminDrawer
+        open={itDrawerOpen}
+        onClose={() => setItDrawerOpen(false)}
+        groups={itGroups}
+      />
     </div>
+    </LiveEventsProvider>
     </ClientControlStatusProvider>
     </SessionProvider>
   );

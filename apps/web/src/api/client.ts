@@ -203,6 +203,19 @@ export function getReadiness(): Promise<ReadinessSnapshot> {
   return apiFetch<ReadinessSnapshot>('/v1/system/readiness');
 }
 
+export async function openEventsStream(signal: AbortSignal): Promise<Response> {
+  const headers = new Headers(authHeaders(false));
+  headers.set('Accept', 'text/event-stream');
+  const res = await fetch(apiUrl('/v1/events/stream'), {
+    method: 'GET',
+    headers,
+    signal,
+    cache: 'no-store',
+  });
+  if (res.status === 401) notifyUnauthorized();
+  return res;
+}
+
 export function healthUrl(): string {
   return (desktopBootstrapOrigin() ?? apiBase()) + '/api/health';
 }

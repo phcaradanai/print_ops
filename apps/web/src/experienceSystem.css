@@ -317,15 +317,16 @@
 }
 
 @media (min-width: 861px) {
+  /* 2026 Spatial Shell: vertical stack with floating frosted-glass dock on top
+     and full-width canvas underneath (no 200px left sidebar). */
+  .app-shell {
+    flex-direction: column;
+  }
 
-  /* The rail is the navigation, so its close affordance and internal trail
-     belong to the drawer layout only. */
   .nav-drawer-close {
     display: none;
   }
 
-  /* Global state (gateway tone, trail, language, identity) lives in the
-     topbar on desktop; the dark rail stays pure navigation. */
   .app-nav__gateway {
     display: none;
   }
@@ -334,37 +335,37 @@
     display: none;
   }
 
-  /* One quiet bar above the content canvas: trail on the left, global state
-     and identity on the right. It replaces the old habit of stacking chrome
-     inside every page. */
   .app-topbar {
     display: flex;
+    width: 100%;
+    max-width: 100%;
     min-width: 0;
+    flex: 0 0 auto;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--spacing-lg);
-    padding: 0 var(--spacing-3xl);
-    border-bottom: 1px solid var(--neutral-border);
-    background: var(--neutral-surface);
-    min-height: 56px;
+    justify-content: center;
+    padding: var(--spacing-sm) var(--spacing-lg);
+    box-sizing: border-box;
+    border-bottom: 0;
+    background: transparent;
+    overflow-x: clip;
+    position: relative;
+    z-index: var(--layer-panel);
   }
 
-  /* Status belongs with the other right-hand chrome, not floating mid-bar. */
   .app-topbar__gateway {
     display: flex;
     align-items: center;
-    margin-inline-start: auto;
   }
 
   .app-topbar__gateway .client-control-status-symbol {
     border-color: var(--neutral-border-strong);
-    background: var(--neutral-subtle);
+    background: var(--neutral-surface);
   }
 
   .app-topbar__gateway .client-control-status-symbol[data-tone='pending'] {
     border-color: var(--neutral-border-strong);
     border-style: dashed;
-    background: var(--neutral-subtle);
+    background: var(--neutral-surface);
   }
 
   .app-topbar__gateway .client-control-status-symbol[data-tone='connected'] {
@@ -388,37 +389,75 @@
 
   .app-topbar__tools {
     display: flex;
+    flex: 0 0 auto;
     align-items: center;
-    gap: var(--spacing-md);
+    gap: var(--spacing-xs);
+    flex-wrap: nowrap;
+  }
+}
+
+@media (min-width: 861px) and (max-width: 1023px) {
+  .app-topbar {
+    padding: var(--spacing-xs) var(--spacing-sm);
   }
 }
 
 body {
-  background: var(--neutral-page);
+  background-color: var(--neutral-page);
+  background-image:
+    radial-gradient(900px 520px at 8% -4%, rgba(14, 165, 233, 0.08), transparent 65%),
+    radial-gradient(840px 520px at 92% 0%, rgba(16, 185, 129, 0.08), transparent 65%);
   color: var(--neutral-text);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
 
-/* The rail is deliberately compact. Labels may wrap rather than forcing the
-   entire application canvas to surrender width. */
 @media (min-width: 861px) {
   .app-nav {
-    width: 200px;
-    flex-basis: 200px;
-    padding: var(--spacing-lg) var(--spacing-md);
-    gap: var(--spacing-xl);
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 auto;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    overflow-x: auto;
+    overflow-y: visible;
+    scrollbar-width: none;
+    border-inline-end: 0;
+    background: transparent;
+    padding: 0;
+    gap: var(--spacing-xs);
+  }
+
+  .app-nav::-webkit-scrollbar {
+    display: none;
   }
 
   .nav-link {
-    min-height: 38px;
-    padding: 0.42rem 0.55rem 0.42rem 0.72rem;
+    min-height: 34px;
+    padding: 0.35rem 0.85rem;
+    border-radius: var(--rounded-pill);
+    color: var(--nav-text);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .nav-link--active {
+    background: var(--primary);
+    color: var(--neutral-surface);
+    font-weight: 600;
+  }
+
+  .nav-link--active:hover {
+    background: var(--primary-hover);
+    color: var(--neutral-surface);
   }
 
   .nav-link-label {
     overflow: visible;
     text-overflow: clip;
-    white-space: normal;
+    white-space: nowrap;
     line-height: 1.35;
   }
 }
@@ -452,6 +491,7 @@ body {
 
 .app-main {
   scrollbar-gutter: stable;
+  background: transparent;
 }
 
 /* Route anatomy */

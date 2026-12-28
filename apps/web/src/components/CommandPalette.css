@@ -1,0 +1,98 @@
+.cmd-palette__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-dialog);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(12vh, 5rem) var(--spacing-lg) var(--spacing-lg);
+  background: rgba(17, 24, 39, 0.45);
+  backdrop-filter: blur(4px);
+}
+
+.cmd-palette__dialog {
+  width: min(36rem, 100%);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-hero);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-floating);
+  overflow: hidden;
+}
+
+.cmd-palette__search {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-md) var(--spacing-lg);
+  border-bottom: 1px solid var(--neutral-border);
+}
+
+.cmd-palette__input {
+  width: 100%;
+  min-height: var(--control-height-standard);
+  border: 0;
+  background: transparent;
+  color: var(--neutral-deep);
+  font-family: var(--font-body-family);
+  font-size: var(--font-body-size);
+  outline: none;
+}
+
+.cmd-palette__list {
+  max-height: 22rem;
+  overflow-y: auto;
+  padding: var(--spacing-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmd-palette__option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  width: 100%;
+  min-height: var(--control-height-touch);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 0;
+  border-radius: var(--rounded-md);
+  background: transparent;
+  color: var(--neutral-text);
+  font-family: var(--font-body-family);
+  font-size: var(--font-body-size);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cmd-palette__option:hover,
+.cmd-palette__option--selected {
+  background: var(--state-info-surface);
+  color: var(--state-info-text);
+}
+
+.cmd-palette__option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.cmd-palette__option-main {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-width: 0;
+  font-weight: 600;
+}
+
+.cmd-palette__option-group {
+  flex: 0 0 auto;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+}
+
+.cmd-palette__empty {
+  padding: var(--spacing-xl);
+  text-align: center;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-body-size);
+}

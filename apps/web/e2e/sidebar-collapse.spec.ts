@@ -2,28 +2,30 @@ import { expect, test, type Page } from '@playwright/test';
 import { hasHorizontalPageScroll, installHarness } from './support.js';
 
 /**
- * Collapsible desktop navigation rail.
+ * Spatial Floating Dock, IT & Admin Drawer, Command Palette (Ctrl+K), and Mobile Drawer.
  *
- * The collapsed rail is a *desktop* affordance: the drawer stays the only
- * navigation below the rail breakpoint (861px), so the mobile case asserts the
- * opposite of the desktop case — no collapse control, no collapsed modifier and
- * a full-width labelled drawer. Selectors are role/name based, except the
- * collapse modifier class itself, which is the state the CSS keys off.
+ * Desktop (`>= 861px`) renders navigation inside `.spatial-dock` with the 5 core
+ * operator routes, moving discovery/routing/webhooks/admin routes into the
+ * `IT & Admin` slide-over drawer and global `CommandPalette`. Viewports
+ * `<= 860px` keep the accessible off-canvas drawer.
  */
-
-const COLLAPSE_LABEL = 'Collapse navigation menu';
-const EXPAND_LABEL = 'Expand navigation menu';
-const COLLAPSE_KEY = 'printops-nav-collapsed';
 
 const jobs = [
   {
-    id: 'sidebar-job-0001', requestId: 'sidebar-request-1', printerId: 'sidebar-printer-1',
-    printerCode: 'SIDEBAR_A', runnerId: 'sidebar-runner-1', status: 'SUCCESS', copies: 1,
-    templateCode: 'SIDEBAR_LABEL', sourceSystem: 'sidebar-suite', createdAt: '2026-08-01T07:00:00.000Z',
+    id: 'spatial-job-0001',
+    requestId: 'spatial-request-1',
+    printerId: 'spatial-printer-1',
+    printerCode: 'SPATIAL_A',
+    runnerId: 'spatial-runner-1',
+    status: 'SUCCESS',
+    copies: 1,
+    templateCode: 'SPATIAL_LABEL',
+    sourceSystem: 'spatial-suite',
+    createdAt: '2026-08-01T07:00:00.000Z',
   },
 ];
 
-async function installSidebarHarness(page: Page) {
+async function installSpatialHarness(page: Page) {
   await installHarness(page, {
     locale: 'en',
     role: 'OWNER',
@@ -37,6 +39,10 @@ async function installSidebarHarness(page: Page) {
         await route.fulfill({ json: [] });
         return true;
       }
+      if (path === '/runners' && method === 'GET') {
+        await route.fulfill({ json: [] });
+        return true;
+      }
       if (path === '/v1/sandbox/templates' && method === 'GET') {
         await route.fulfill({ json: [] });
         return true;
@@ -45,116 +51,96 @@ async function installSidebarHarness(page: Page) {
         await route.fulfill({ json: [] });
         return true;
       }
+      if (path === '/v1/webhooks' && method === 'GET') {
+        await route.fulfill({ json: [] });
+        return true;
+      }
       return false;
     },
   });
 }
 
-const navRail = (page: Page) => page.getByRole('navigation', { name: 'Main navigation' });
-const storedCollapsed = (page: Page) => page.evaluate((key) => localStorage.getItem(key), COLLAPSE_KEY);
-
-async function navWidth(page: Page): Promise<number> {
-  const box = await navRail(page).boundingBox();
-  return box?.width ?? 0;
-}
-
-test.describe('collapsible desktop sidebar', () => {
+test.describe('spatial floating dock & navigation', () => {
   test.beforeEach(async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await installSidebarHarness(page);
+    await installSpatialHarness(page);
   });
 
-  test('collapses to an icon rail, persists across a reload and expands again', async ({ page }) => {
+  test('renders the 5 daily operator routes in the floating dock and moves admin tools into IT & Admin drawer', async ({ page }) => {
     await page.goto('/jobs');
 
-    const collapse = page.getByRole('button', { name: COLLAPSE_LABEL });
-    await expect(collapse).toBeVisible();
-    await expect(collapse).toHaveAttribute('aria-expanded', 'true');
-    const expandedWidth = await navWidth(page);
-    expect(expandedWidth).toBeGreaterThan(150);
+    const dock = page.locator('.spatial-dock');
+    await expect(dock).toBeVisible();
 
-    await collapse.click();
+    const nav = page.getByRole('navigation', { name: 'Main navigation' });
+    await expect(nav.getByRole('link', { name: 'Dashboard' })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Job Queue' })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Printers' })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Paper Profiles' })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Templates' })).toBeVisible();
+    await expect(nav.getByRole('link', { name: 'Runners' })).toHaveCount(0);
 
-    // The same control flips its label and reports the collapsed state.
-    const expand = page.getByRole('button', { name: EXPAND_LABEL });
-    await expect(expand).toBeVisible();
-    await expect(expand).toHaveAttribute('aria-expanded', 'false');
-    await expect(expand).toHaveAttribute('aria-controls', 'app-nav');
+    await expect(dock.locator('.spatial-live-pill')).toBeVisible();
 
-    // Labels leave the rail; every destination keeps its accessible name.
-    const rail = navRail(page);
-    const jobLink = rail.getByRole('link', { name: 'Job Queue' });
-    await expect(jobLink).toBeVisible();
-    // The visible label inside the link is what the rail hides.
-    await expect(jobLink.locator('.nav-link-label')).toBeHidden();
-    await expect(rail.getByRole('link', { name: 'Dashboard' })).toBeVisible();
-    expect(await navWidth(page)).toBeLessThanOrEqual(96);
+    const itBtn = dock.getByRole('button', { name: 'IT & Admin' });
+    await expect(itBtn).toHaveAttribute('aria-expanded', 'false');
+    await itBtn.click();
 
-    // The session card compacts instead of overflowing; logout stays reachable.
-    const signOut = rail.getByRole('button', { name: 'Sign out' });
-    await expect(signOut).toBeVisible();
-    expect((await signOut.boundingBox())?.width ?? 0).toBeLessThanOrEqual(80);
+    const itDialog = page.getByRole('dialog', { name: 'IT & System Administration' });
+    await expect(itDialog).toBeVisible();
+    await expect(itDialog.getByRole('link', { name: 'Runners' })).toBeVisible();
 
-    expect(await storedCollapsed(page)).toBe('true');
+    await itDialog.getByRole('link', { name: 'Webhooks' }).click();
+    await expect(page).toHaveURL(/\/webhooks$/);
+    await expect(itDialog).toBeHidden();
+    await expect(itBtn).toHaveClass(/spatial-dock__pill-btn--active/);
     expect(await hasHorizontalPageScroll(page)).toBe(false);
-
-    await page.reload();
-
-    // The preference survives the reload: still collapsed, toggle still offered.
-    await expect(page.getByRole('button', { name: EXPAND_LABEL })).toHaveAttribute('aria-expanded', 'false');
-    expect(await navWidth(page)).toBeLessThanOrEqual(96);
-    expect(await hasHorizontalPageScroll(page)).toBe(false);
-
-    await page.getByRole('button', { name: EXPAND_LABEL }).click();
-
-    await expect(page.getByRole('button', { name: COLLAPSE_LABEL })).toHaveAttribute('aria-expanded', 'true');
-    await expect(jobLink.locator('.nav-link-label')).toBeVisible();
-    expect(await navWidth(page)).toBeGreaterThan(150);
-    expect(await storedCollapsed(page)).toBe('false');
   });
 
-  test('keeps the canvas free of horizontal overflow at 1440 and 1024', async ({ page }) => {
+  test('opens Command Palette with Ctrl+K, filters destinations, and navigates', async ({ page }) => {
+    await page.goto('/jobs');
+    await expect(page.locator('.spatial-dock')).toBeVisible();
+
+    await page.keyboard.press('Control+k');
+    const palette = page.getByRole('dialog', { name: 'Search / Jump' });
+    await expect(palette).toBeVisible();
+
+    const input = palette.getByRole('searchbox');
+    await input.fill('Paper');
+    await expect(palette.getByRole('option', { name: /Paper Profiles/ })).toBeVisible();
+    await input.press('Enter');
+
+    await expect(palette).toBeHidden();
+    await expect(page).toHaveURL(/\/paper-profiles$/);
+  });
+
+  test('keeps the desktop canvas free of horizontal overflow at 1440, 1024, and 900', async ({ page }) => {
     await page.goto('/jobs');
 
-    for (const width of [1440, 1024]) {
+    for (const width of [1440, 1024, 900]) {
       await page.setViewportSize({ width, height: 800 });
-      expect(await hasHorizontalPageScroll(page), `expanded at ${width}px`).toBe(false);
-
-      await page.getByRole('button', { name: COLLAPSE_LABEL }).click();
-      await expect(page.getByRole('button', { name: EXPAND_LABEL })).toBeVisible();
-      expect(await hasHorizontalPageScroll(page), `collapsed at ${width}px`).toBe(false);
-      expect(await navWidth(page)).toBeLessThanOrEqual(96);
-
-      await page.getByRole('button', { name: EXPAND_LABEL }).click();
-      await expect(page.getByRole('button', { name: COLLAPSE_LABEL })).toBeVisible();
-      expect(await hasHorizontalPageScroll(page), `re-expanded at ${width}px`).toBe(false);
+      await expect(page.locator('.spatial-dock')).toBeVisible();
+      expect(await hasHorizontalPageScroll(page), `floating dock at ${width}px`).toBe(false);
     }
   });
 
-  test('leaves the mobile drawer untouched', async ({ page }) => {
+  test('uses the off-canvas mobile drawer cleanly at 390px', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    // A preference saved on desktop must not leak into the drawer layout.
-    await page.addInitScript((key) => localStorage.setItem(key, 'true'), COLLAPSE_KEY);
     await page.goto('/jobs');
 
-    await expect(page.locator('.app-shell')).not.toHaveClass(/app-shell--nav-collapsed/);
-    await expect(page.getByRole('button', { name: COLLAPSE_LABEL })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: EXPAND_LABEL })).toHaveCount(0);
+    await expect(page.locator('.spatial-dock')).toHaveCount(0);
+    await expect(page.locator('.app-header')).toBeVisible();
 
     await page.getByRole('button', { name: 'Open navigation menu' }).click();
     const drawerPanel = page.locator('#app-nav');
     await expect(drawerPanel).toHaveClass(/app-nav--open/);
     const drawer = page.getByRole('dialog', { name: 'Main navigation' });
     await expect(drawer).toBeVisible();
-    // Full labelled drawer, not the icon rail.
     await expect(drawer.getByRole('link', { name: 'Job Queue' }).locator('.nav-link-label')).toBeVisible();
-    await expect(drawer.getByRole('link', { name: 'Job Queue' })).toBeVisible();
     const drawerWidth = (await drawerPanel.boundingBox())?.width ?? 0;
     expect(drawerWidth).toBeGreaterThan(200);
 
     await drawer.getByRole('button', { name: 'Close navigation menu' }).click();
-    // The closed drawer slides out rather than being removed, so the state is
-    // the open class / aria-expanded pair, not DOM presence.
     await expect(drawerPanel).not.toHaveClass(/app-nav--open/);
     await expect(page.getByRole('button', { name: 'Open navigation menu' })).toHaveAttribute('aria-expanded', 'false');
   });

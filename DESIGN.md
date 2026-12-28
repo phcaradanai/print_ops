@@ -1,20 +1,21 @@
 ---
 name: PrintOps
-description: Hospital print operations — clinical, calm, and precise. Light indigo theme (2026-11-12 concept board).
+description: Hospital print operations — Spatial Hardware Hub & Bento. Calm alabaster canvas, crisp white ceramic cards, frosted floating dock, obsidian controls, and Ocean Teal focus accents.
 colors:
-  primary: "#4f46e5"
-  primary-strong: "#4338ca"
-  primary-hover: "#4338ca"
-  primary-pressed: "#3730a3"
+  primary: "#13161b"
+  primary-strong: "#0d1014"
+  primary-hover: "#262b34"
+  primary-pressed: "#090b0f"
+  accent: "#0e7490"
   neutral-deep: "#101828"
-  neutral-page: "#f6f7fb"
+  neutral-page: "#f1f2ee"
   neutral-surface: "#ffffff"
-  neutral-paper: "#f9fafc"
-  neutral-subtle: "#f2f4f7"
+  neutral-paper: "#f8f9f6"
+  neutral-subtle: "#ebede8"
   neutral-border: "#e7e9f0"
   neutral-border-strong: "#d0d5dd"
   neutral-text: "#344054"
-  neutral-text-muted: "#5d6679"
+  neutral-text-muted: "#525b6c"
   neutral-inverse: "#101828"
   canvas-ink: "#111827"
   canvas-gutter: "#0f172a"
@@ -34,18 +35,18 @@ colors:
   state-warning-text: "#92400e"
   state-success-surface: "#e6f7e6"
   state-success-text: "#2d6a2d"
-  state-info-surface: "#eef0ff"
-  state-info-text: "#3730a3"
+  state-info-surface: "#e8f4f8"
+  state-info-text: "#0e7490"
   danger-action: "#9f1239"
   danger-action-hover: "#830e2e"
   device-ok: "#2d6a2d"
   device-busy: "#c2410c"
   device-down: "#9f1239"
   device-unknown: "#6b7280"
-  nav-bg: "#ffffff"
+  nav-bg: "rgba(255, 255, 255, 0.80)"
   nav-text: "#475467"
-  nav-active: "#4f46e5"
-  nav-button: "#f2f4f7"
+  nav-active: "#13161b"
+  nav-button: "#ebede8"
   status-accepted: "#0e7490"
   status-validated: "#0891b2"
   status-queued: "#1d4ed8"
@@ -97,9 +98,10 @@ typography:
     letterSpacing: "0.012em"
 rounded:
   sm: "6px"
-  md: "8px"
-  lg: "12px"
-  xl: "12px"
+  md: "10px"
+  lg: "16px"
+  xl: "16px"
+  hero: "20px"
   pill: "9999px"
 spacing:
   xs: "0.35rem"
@@ -256,6 +258,15 @@ components:
 ---
 
 # Design System: PrintOps
+
+## 2026-12 Spatial Hardware Hub (supersedes conflicting rules below)
+
+PrintOps upgrades from a persistent left-hand rail to the **2026 Spatial Hardware Hub & Bento** design approved from the Dribbble benchmark and interactive prototype:
+
+- **Palette**: Warm Alabaster canvas (`#f1f2ee`), crisp white ceramic cards (`#ffffff`), frosted-glass floating dock (`rgba(255, 255, 255, 0.80)` with 20px backdrop blur), high-contrast Obsidian primary controls (`#13161b`), and Ocean Teal (`#0e7490`) for keyboard focus rings, links, and active operational callouts.
+- **Navigation Shell**: On desktop (`min-width: 861px`), the 200px left sidebar is retired in favor of a top Floating Frosted-Glass Pill Dock holding the 5 daily operator routes (localized into plain everyday Thai as `ภาพรวม`, `งานพิมพ์`, `เครื่องพิมพ์`, `โปรไฟล์กระดาษ`, `แบบพิมพ์`), paired with a live SSE status pill (`LiveStreamPill`), global `Ctrl+K` `CommandPalette`, and an `IT & Admin` slide-over drawer (`ItAdminDrawer`) housing device discovery, routing/sandbox, webhooks, and administration routes. Mobile viewports (`<= 860px`) keep the accessible focus-trapped off-canvas drawer. All 26 routes and `allowedPages` permission checks remain intact.
+- **Truthful Live Events & Hardware Twins**: Printer and job activity visuals (`PrinterHardwareVisual` and `JobFlowTrack`) consume real `LiveEventsProvider` updates (`GET /api/v1/events/stream`, plus fallback polling) and never fabricate motion or idle animations when idle. Hardware LEDs bind strictly to `--device-*` tokens; job stage pills bind strictly to `--status-*` tokens.
+- **Radii & Accessibility**: Controls stay `10px`, cards `16px`, hero/drawer panels `20px`, and dock/pills `9999px`, while `--neutral-text-muted` (`#525b6c`) maintains WCAG AA contrast (>= 5.80:1 across all light surfaces) and the seven-rung typography scale remains unchanged.
 
 ## 2026-11-12 retheme (supersedes conflicting rules below)
 
