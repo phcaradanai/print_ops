@@ -254,6 +254,7 @@ export interface ControlPaperProfileContent {
   flipHorizontal?: boolean;
   flipVertical?: boolean;
   layout?: import('./template.js').PaperProfileLayout;
+  repeatGroups?: import('./template.js').PaperProfileRepeatGroup[];
   fields: import('./template.js').PaperProfileField[];
 }
 

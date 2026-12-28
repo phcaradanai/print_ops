@@ -44,6 +44,7 @@ export class InMemoryPaperProfileRepository implements PaperProfileRepositoryPor
       // Write the migrated multi-column switch explicitly, exactly like the
       // SQLite read path, so both backends answer the same for a legacy block.
       layout: normaliseStoredPaperLayout(input.layout),
+      repeatGroups: input.repeatGroups ? [...input.repeatGroups] : [],
       id: generateId(),
       createdAt: now,
       updatedAt: now,
@@ -61,6 +62,9 @@ export class InMemoryPaperProfileRepository implements PaperProfileRepositoryPor
       id,
       updatedAt: new Date(),
       layout: normaliseStoredPaperLayout('layout' in patch ? patch.layout : existing.layout),
+      repeatGroups: 'repeatGroups' in patch
+        ? (patch.repeatGroups ? [...patch.repeatGroups] : [])
+        : (existing.repeatGroups ?? []),
     };
     this.store.set(id, updated);
     return updated;

@@ -97,6 +97,25 @@ export type PaperProfileFieldType = 'text' | 'barcode' | 'qrcode' | 'date' | 'nu
  * (QR is always its own symbology). Defaults to 'code128' when unset. */
 export type BarcodeSymbology = 'code128' | 'code39' | 'ean13' | 'datamatrix';
 
+/** Direction consecutive rows advance inside a repeating row group. */
+export type RepeatRowDirection = 'auto' | 'down' | 'right' | 'left' | 'up';
+
+export const REPEAT_ROW_DIRECTIONS: readonly RepeatRowDirection[] = ['auto', 'down', 'right', 'left', 'up'];
+
+export function isRepeatRowDirection(value: unknown): value is RepeatRowDirection {
+  return typeof value === 'string' && (REPEAT_ROW_DIRECTIONS as readonly string[]).includes(value);
+}
+
+/** A fixed-pitch repeating row group on a paper profile (v1 allows at most 1 per profile). */
+export interface PaperProfileRepeatGroup {
+  id: string;
+  name: string;
+  arrayKey: string;
+  rowPitchMm: number;
+  rowsPerPage: number;
+  direction?: RepeatRowDirection;
+}
+
 /**
  * A named print position on a paper profile — set up visually in the paper
  * profile editor, referenced as {{key}} by the profile's companion template.
@@ -107,6 +126,8 @@ export interface PaperProfileField {
   label: string;
   defaultValue: string;
   type: PaperProfileFieldType;
+  /** When set, this field belongs to a repeating row group and `key` resolves against each array item. */
+  repeatGroupId?: string;
   /** Only meaningful when type === 'barcode'. */
   barcodeSymbology?: BarcodeSymbology;
   /** Only meaningful when type === 'barcode'. Bar height in mm. Defaults to 12mm when unset. */
@@ -254,6 +275,8 @@ export interface PaperProfile {
   outputPolicy?: PaperOutputPolicy;
   /** Optional so existing stored profiles remain valid as a one-cell layout. */
   layout?: PaperProfileLayout;
+  /** Optional repeating row groups (v1 allows at most 1 group; stored as an array for future growth). */
+  repeatGroups?: PaperProfileRepeatGroup[];
   fields: PaperProfileField[];
   createdAt: Date;
   updatedAt: Date;
@@ -410,20 +433,19 @@ export type CreateWebhookEndpointInput = Omit<WebhookEndpoint, 'id' | 'createdAt
 /**
  * A render warning a transport can key on, alongside the prose every caller
  * already shows.
- *
- * The only code today is rotation: a native engine that cannot turn a field must
- * say so instead of printing it upright after the operator asked for a turn.
  */
-export type TemplateRenderWarningCode = 'FIELD_ROTATION_UNSUPPORTED';
+export type TemplateRenderWarningCode = 'FIELD_ROTATION_UNSUPPORTED' | 'REPEAT_GROUP_UNSUPPORTED';
 
 export interface TemplateRenderWarning {
   code: TemplateRenderWarningCode;
   /** The engine that produced the warning, e.g. 'ZPL' or 'Datamax DPL'. */
   engine: string;
-  /** Key of the offending field. */
+  /** Key of the offending field or repeat group arrayKey. */
   fieldKey: string;
-  /** The field's stored quarter turn. */
-  rotationDeg: FieldRotation;
+  /** The field's stored quarter turn (for FIELD_ROTATION_UNSUPPORTED). */
+  rotationDeg?: FieldRotation;
+  /** The repeat group id (for REPEAT_GROUP_UNSUPPORTED). */
+  repeatGroupId?: string;
   /** Human-readable prose; the same text is pushed into the plain `warnings`. */
   message: string;
 }
@@ -444,6 +466,23 @@ export function fieldRotationUnsupportedWarning(
   };
 }
 
+/** One warning when a native engine encounters a paper profile with repeating row groups. */
+export function repeatGroupUnsupportedWarning(
+  engine: string,
+  groupName: string,
+  arrayKey: string,
+  repeatGroupId?: string,
+): TemplateRenderWarning {
+  return {
+    code: 'REPEAT_GROUP_UNSUPPORTED',
+    engine,
+    fieldKey: arrayKey,
+    ...(repeatGroupId ? { repeatGroupId } : {}),
+    message: `REPEAT_GROUP_UNSUPPORTED: the ${engine} engine does not support repeating row group '${groupName}' `
+      + `('${arrayKey}'); use an HTML template for repeating rows and multi-page pagination.`,
+  };
+}
+
 /** The prose form of a typed render warning, for the existing `warnings` channel. */
 export function formatRenderWarning(warning: TemplateRenderWarning): string {
   return warning.message;
@@ -455,6 +494,8 @@ export interface RenderPrintPayloadResult {
   warnings: string[];
   /** The same warnings, machine-readable; omitted when there are none. */
   renderWarnings?: TemplateRenderWarning[];
+  /** Total physical label pages emitted for this job (defaults to 1). */
+  pageCount?: number;
   renderTimeMs: number;
 }
 
@@ -467,5 +508,7 @@ export interface TemplatePreview {
   warnings: string[];
   /** Machine-readable subset of `warnings`; omitted when there are none. */
   renderWarnings?: TemplateRenderWarning[];
+  /** Total physical label pages emitted for this preview (defaults to 1). */
+  pageCount?: number;
   renderTimeMs: number;
 }

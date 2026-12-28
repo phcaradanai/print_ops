@@ -42,6 +42,7 @@ function rowToPaperProfile(row: Record<string, unknown>): PaperProfile {
     // Read migration: the multi-column switch is made explicit (absent means
     // "columns > 1"), so no consumer has to derive the mode. Numbers untouched.
     layout: normaliseStoredPaperLayout(fromJson(row['layout'], undefined) as PaperProfile['layout']),
+    repeatGroups: fromJson(row['repeat_groups'], []),
     createdAt: toDate(row['created_at']),
     updatedAt: toDate(row['updated_at']),
   };
@@ -96,8 +97,8 @@ export class SqlitePaperProfileRepository implements PaperProfileRepositoryPort 
     const outputPolicy = toPaperOutputPolicy(input.outputPolicy);
 
     db.run(
-      `INSERT INTO paper_profiles (id, code, name, width_mm, height_mm, gap_mm, margin_top_mm, margin_right_mm, margin_bottom_mm, margin_left_mm, dpi, orientation, unit, rotation, flip_horizontal, flip_vertical, output_policy, fields, layout, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO paper_profiles (id, code, name, width_mm, height_mm, gap_mm, margin_top_mm, margin_right_mm, margin_bottom_mm, margin_left_mm, dpi, orientation, unit, rotation, flip_horizontal, flip_vertical, output_policy, fields, layout, repeat_groups, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         input.code,
@@ -118,6 +119,7 @@ export class SqlitePaperProfileRepository implements PaperProfileRepositoryPort 
         outputPolicy,
         toJson(input.fields ?? []),
         input.layout ? toJson(input.layout) : null,
+        input.repeatGroups && input.repeatGroups.length > 0 ? toJson(input.repeatGroups) : null,
         now,
         now,
       ],
@@ -166,6 +168,9 @@ export class SqlitePaperProfileRepository implements PaperProfileRepositoryPort 
     if ('fields' in patch) add('fields', toJson(patch.fields ?? []));
 
     if ('layout' in patch) add('layout', patch.layout ? toJson(patch.layout) : null);
+    if ('repeatGroups' in patch) {
+      add('repeat_groups', patch.repeatGroups && patch.repeatGroups.length > 0 ? toJson(patch.repeatGroups) : null);
+    }
     add('updated_at', dateStr(new Date()));
 
     const sql = `UPDATE paper_profiles SET ${fields.join(', ')} WHERE id = ?`;

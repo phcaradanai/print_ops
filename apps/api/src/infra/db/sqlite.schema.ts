@@ -1,6 +1,6 @@
 import type { Database } from 'sql.js';
 
-export const CURRENT_SCHEMA_VERSION = 12;
+export const CURRENT_SCHEMA_VERSION = 13;
 
 export function schemaVersion(db: Database): number {
   const result = db.exec('PRAGMA user_version');
@@ -81,6 +81,7 @@ export function runSchemaMigration(db: Database): void {
     if (fromVersion < 10) migrateVersionNineToTen(db);
     if (fromVersion < 11) migrateVersionTenToEleven(db);
     if (fromVersion < 12) migrateVersionElevenToTwelve(db);
+    if (fromVersion < 13) migrateVersionTwelveToThirteen(db);
     ensureOptionalControlExtensions(db);
     db.run(`PRAGMA user_version=${CURRENT_SCHEMA_VERSION}`);
     db.run('COMMIT');
@@ -88,6 +89,15 @@ export function runSchemaMigration(db: Database): void {
     try { db.run('ROLLBACK'); } catch { /* retain the original migration error */ }
     throw error;
   }
+}
+
+/**
+ * Repeating row groups on paper profiles. Nullable so existing v12 databases
+ * upgrade cleanly and read back as an empty array (`[]`).
+ */
+function migrateVersionTwelveToThirteen(db: Database): void {
+  if (db.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'paper_profiles'")[0]?.values.length !== 1) return;
+  ensureColumn(db, 'paper_profiles', 'repeat_groups', 'TEXT');
 }
 
 /**
@@ -666,6 +676,7 @@ function migrateVersionZeroToOne(db: Database): void {
       output_policy TEXT NOT NULL DEFAULT 'actual',
       fields TEXT NOT NULL DEFAULT '[]',
       layout TEXT,
+      repeat_groups TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     )
