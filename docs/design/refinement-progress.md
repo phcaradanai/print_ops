@@ -1,5 +1,34 @@
 # Refinement progress
 
+## 2026-12-25 — Phases 4–6: Spatial Bento Hub, Live Job Pipeline, Guided Printer Wizard & Web Control Spatial Fleet
+
+Completed the final three phases of the PrintOps 2026 UX/UI revamp across both Station and Web Control applications:
+
+- **Phase 4 — Spatial Bento Dashboard & Live JobQueue (`apps/web/src/pages/Dashboard.tsx`, `dashboard.css`, `JobQueue.tsx`, `jobQueueLive.css`, `features/job-list/JobDetailDrawer.tsx`)** — Added an Obsidian Live Station Pipeline card backed by `LiveEventsProvider` + `JobFlowTrack`, a connected hardware twin deck showcasing active printers with real LED states and live motion on active jobs, a Live Print Pipeline spotlight strip above JobQueue filters with quick drawer inspection, and embedded `JobFlowTrack` inside `JobDetailDrawer`.
+- **Phase 5 — Printer Visual Deck, Guided 3-Step Setup Wizard, Printer Detail Twin & Visual Routing (`components/printers/PrinterVisualDeck.tsx`, `GuidedPrinterWizard.tsx`, `pages/Printers.tsx`, `PrinterDetail.tsx`, `printerDetailTwin.css`, `PrintFlowBindings.tsx`, `printFlowVisual.css`)** — Added the physical hardware showcase deck above the Printers table, a 3-step guided setup modal (choose printer kind → connection URI & auto code + live SVG hardware preview → confirm & test-print), live hardware twin hero on `PrinterDetail`, and a 3-node visual print routing pipeline banner on `PrintFlowBindings`.
+- **Phase 6 — Web Control Spatial Fleet (`components/control/StationFleetSummary.tsx`, `StationFleetSummary.css`, `pages/WebControlDevices.tsx`, `WebControlDeviceDetail.tsx`)** — Added a 4-tile Spatial Fleet summary strip (Total, Online, Printing Now, Needs Attention) plus clickable visual station cards on `WebControlDevices` and an Obsidian live station overview hero on `WebControlDeviceDetail`.
+
+## 2026-12-25 — Phase 3: Paper Profile Studio 2.0 (Quick-Start Media Shelf, Precision HUD & Visual Calibrator)
+
+Completed Phase 3 focused on dot-to-mm precision and first-time usability in Paper Profiles:
+
+- **Quick-Start Physical Media Shelf (`apps/web/src/features/paper-profiles/components/QuickStartMediaShelf.tsx`, `QuickStartMediaShelf.css`, `PaperProfileWorkspace.tsx`)** — Added 5 visual ceramic media cards directly above the saved profile library (Pharmacy Label `80×50 mm · 203 DPI · 3mm gap`, Shipping/Specimen Label `100×75 mm`, Barcode Tag `60×40 mm`, Continuous Thermal Slip Roll `80×200 mm`, and A4 Cut Sheet `210×297 mm · 300 DPI`) with proportional SVG media illustrations, gap/continuous/cut-sheet visual cues, and computed printer head dots (`dots` + `dots/mm`). Enabled `mm` rulers (`rulers: true`) by default when entering the studio.
+- **Interactive Visual Offset Calibrator (`apps/web/src/features/paper-profiles/components/VisualOffsetCalibrator.tsx`, `VisualOffsetCalibrator.css`, `CalibrationSection.tsx`)** — Added a live directional nudge pad (`1 dot`, `0.5 mm`, `1 mm` steps + `0,0` reset), real-time `dots ↔ mm` readout, physical alignment mini-twin SVG comparing the original `(0,0)` print area with the shifted frame, and margin boundary clip warnings.
+- **Paper Studio Precision HUD & Drafting Surface (`apps/web/src/features/paper-profiles/PaperStudio.tsx`, `studio/studio-workspace.css`)** — Added a compact Print-head Precision summary card (`mm`, `dots`, `dots/mm`, safe area, feed axis, and 1-click calibrate trigger) inside the Studio inspector, switched the mode bar to a pill toggle with Obsidian active highlight, and upgraded `.pp-studio__canvas` to an architectural dot-grid drafting mat.
+
+**Remaining phases (scheduled next):** Phase 4 (Spatial Bento Dashboard & Live JobQueue), Phase 5 (3-Step Printer Wizard & Visual Routing), Phase 6 (Web Control Spatial Fleet).
+
+## 2026-12-25 — Phase 1 & Phase 2: Spatial Hardware Hub Shell, Real-Time SSE Stream, and Hardware Twins
+
+Implemented Phases 1 and 2 of the PrintOps 2026 UX/UI revamp (Station and Web Control):
+
+- **Design Tokens & Frosted Floating Dock (`apps/web/src/styles.css`, `experienceSystem.css`, `components/SpatialShell.css`, `DESIGN.md`)** — Shifted the canvas palette to Warm Alabaster (`#f1f2ee`), Ceramic White surfaces (`#ffffff`), Obsidian primary controls (`#13161b`), and Ocean Teal (`#0e7490`) focus/link accents while preserving all `--status-*` and `--device-*` two-axis tokens verbatim. Retired the fixed left navigation rail on desktop (`>= 861px`) in favor of a top Floating Frosted-Glass Pill Dock with 5 daily operator routes (including plain everyday Thai labels via `nav.spatial.*`), keeping the focus-trapped off-canvas drawer on `<= 860px`.
+- **IT & Admin Slide-Over Drawer & `Ctrl+K` Command Palette (`apps/web/src/components/ItAdminDrawer.tsx`, `CommandPalette.tsx`, `App.tsx`)** — Moved system administration, runner topology, printer discovery, routing/sandbox, and webhook pages into the categorized `ItAdminDrawer` and global `Ctrl+K` / `Cmd+K` `CommandPalette`, keeping all 26 `<Route>` targets and `allowedPages` enforcement intact. Removed obsolete `appNavCollapse.css`.
+- **Real-Time Live Event Stream (`packages/domain/src/events/index.ts`, `apps/api/src/infra/eventbus/in-memory-eventbus.ts`, `services/get-printer-status.service.ts`, `routes/v1/events.routes.ts`, `apps/web/src/hooks/useLivePrintEvents.tsx`)** — Added `PrinterStatusObserved` domain event, `subscribeAll` wildcard hook on `InMemoryEventBus`, and `GET /api/v1/events/stream` SSE endpoint (JWT/API key authenticated, runner tokens rejected with 403, secret fields redacted via `toSafeLiveEvent`, active stream cleanup on close) consumed by `LiveEventsProvider` and `LiveStreamPill`.
+- **Realistic Hardware Twin SVG & Live 3-Stage Job Track (`apps/web/src/components/hardware/PrinterHardwareVisual.tsx`, `JobFlowTrack.tsx`)** — Added hardware-faithful thermal/document/laser printer illustrations with LED indicators bound strictly to `--device-*` and active job motion driven solely by live `activeJobsByPrinter` state, alongside light/obsidian `JobFlowTrack` progress steps.
+
+**Remaining phases (scheduled next):** Phase 3 (Paper Profile Studio 2.0), Phase 4 (Spatial Bento Dashboard & JobQueue), Phase 5 (3-Step Printer Wizard & Visual Routing), Phase 6 (Web Control Spatial Fleet).
+
 **Second follow-up (published as 0.1.82): one label means one label.** The
 multi-page behaviour printed a document-shaped HTML template as two labels (a
 `footer` label and a `header` label) on a 100 × 75 mm profile, when the operator

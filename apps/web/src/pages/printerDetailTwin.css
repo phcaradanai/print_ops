@@ -1,0 +1,68 @@
+.printer-detail-twin {
+  display: grid;
+  grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+  gap: var(--spacing-xl);
+  padding: var(--spacing-xl);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-hero);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-card);
+  align-items: center;
+}
+
+.printer-detail-twin__visual {
+  padding: var(--spacing-md);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-lg);
+  background: var(--neutral-paper);
+}
+
+.printer-detail-twin__info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  min-width: 0;
+}
+
+.printer-detail-twin__title {
+  margin: 0;
+  color: var(--neutral-deep);
+  font-size: var(--font-subheading-size);
+  font-weight: 700;
+}
+
+.printer-detail-twin__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+
+.printer-detail-twin__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-pill);
+  background: var(--neutral-paper);
+  color: var(--neutral-text);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+}
+
+.printer-detail-twin__uri {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-paper);
+  color: var(--neutral-deep);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 780px) {
+  .printer-detail-twin {
+    grid-template-columns: 1fr;
+  }
+}

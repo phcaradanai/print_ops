@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiFetch, triggerDirectDownload } from '../api/client.js';
 import { useHasPermission } from '../api/session.js';
+import { StationFleetSummary } from '../components/control/StationFleetSummary.js';
 import { useLocale } from '../i18n/index.js';
 import { formatRelativeTime } from '../lib/relativeTime.js';
 import { useApiResource } from '../hooks/useApiResource.js';
@@ -332,6 +333,11 @@ export default function WebControlDevices() {
       )}
       {/* Filter Controls */}
       <Stack gap="md">
+        <StationFleetSummary
+          devices={rawDevices}
+          filteredDevices={filteredDevices}
+          onSelectDevice={(deviceId) => navigate(`/control/devices/${deviceId}`)}
+        />
         <Inline gap="md">
           <Select
             value={onlineFilter}

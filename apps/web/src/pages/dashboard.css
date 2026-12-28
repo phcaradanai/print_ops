@@ -121,3 +121,203 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---- 2026 Spatial Bento Hardware Hub ---- */
+
+.dashboard-bento {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.35fr);
+  gap: var(--spacing-xl);
+  align-items: stretch;
+}
+
+.bento-live-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--spacing-lg);
+  padding: var(--spacing-xl);
+  border: 1px solid var(--surface-obsidian-border);
+  border-radius: var(--rounded-hero);
+  background: var(--surface-obsidian);
+  color: var(--surface-obsidian-text);
+  box-shadow: var(--shadow-obsidian);
+  min-width: 0;
+}
+
+.bento-live-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.bento-live-card__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.65rem;
+  border: 1px solid var(--surface-obsidian-border);
+  border-radius: var(--rounded-pill);
+  background: var(--surface-obsidian-soft);
+  color: var(--surface-obsidian-text);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+}
+
+.bento-live-card__badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--device-unknown);
+}
+
+.bento-live-card__badge--live .bento-live-card__badge-dot {
+  background: var(--device-ok);
+}
+
+.bento-live-card__title {
+  margin: 0;
+  color: var(--surface-obsidian-text);
+  font-size: var(--font-subheading-size);
+  font-weight: 700;
+}
+
+.bento-live-card__subtitle {
+  margin: var(--spacing-2xs) 0 0;
+  color: var(--surface-obsidian-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.45;
+}
+
+.bento-live-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+}
+
+.bento-live-card__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  min-height: 36px;
+  padding: 0.35rem 0.9rem;
+  border: 1px solid var(--surface-obsidian-border);
+  border-radius: var(--rounded-pill);
+  background: var(--surface-obsidian-soft);
+  color: var(--surface-obsidian-text);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.bento-live-card__link:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 24%, var(--surface-obsidian-soft));
+}
+
+.bento-live-card__link--primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--neutral-surface);
+}
+
+.bento-live-card__link--primary:hover {
+  background: color-mix(in srgb, var(--accent) 85%, var(--neutral-surface));
+}
+
+.bento-live-card__link:focus-visible {
+  outline: 2px solid var(--surface-obsidian-text);
+  outline-offset: 2px;
+}
+
+.bento-printers-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  padding: var(--spacing-xl);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-hero);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-card);
+  min-width: 0;
+}
+
+.bento-printers-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-xs);
+}
+
+.bento-printers-card__title {
+  margin: 0;
+  color: var(--neutral-deep);
+  font-size: var(--font-subheading-size);
+  font-weight: 700;
+}
+
+.bento-printers-card__subtitle {
+  margin: var(--spacing-2xs) 0 0;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+}
+
+.bento-printers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11.25rem, 1fr));
+  gap: var(--spacing-md);
+}
+
+.bento-printer-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-lg);
+  background: var(--neutral-paper);
+  color: var(--neutral-text);
+  text-decoration: none;
+  min-width: 0;
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.bento-printer-tile:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-subtle);
+}
+
+.bento-printer-tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.bento-printer-tile__name {
+  color: var(--neutral-deep);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bento-printer-tile__meta {
+  color: var(--neutral-text-muted);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 1024px) {
+  .dashboard-bento {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

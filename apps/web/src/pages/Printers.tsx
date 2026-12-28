@@ -2,7 +2,10 @@ import { useCallback, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ActionIcon } from '../components/ActionIcon.js';
 import { ApiError, apiFetch, getRuntimeArchitecture, readFileBase64 } from '../api/client.js';
+import { useHasPermission } from '../api/session.js';
 import { useLocale } from '../i18n/index.js';
+import { GuidedPrinterWizard } from '../components/printers/GuidedPrinterWizard.js';
+import { PrinterVisualDeck } from '../components/printers/PrinterVisualDeck.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
 import { printerHealth } from '../lib/deviceHealth.js';
@@ -47,6 +50,7 @@ interface Printer {
   id: string; code: string; name: string; location?: string;
   protocol: string; isActive: boolean;
   status?: { code: string; checkedAt: string };
+  metadata?: Record<string, unknown>;
   allowedTemplates?: string[]; maxCopiesPerJob?: number;
 }
 
@@ -179,6 +183,8 @@ export default function Printers() {
   const { t } = useLocale();
   const fetchPrinters = useCallback(() => apiFetch<Printer[]>('/printers'), []);
   const navigate = useNavigate();
+  const canCreatePrinter = useHasPermission('printer:create');
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [search, setSearch] = useState('');
   const printersResource = useApiResource(fetchPrinters);
   const printers = printersResource.data ?? [];
@@ -498,6 +504,11 @@ export default function Printers() {
           <Button variant="secondary" onClick={() => navigate('/discovered-printers')}>
             <ActionIcon name="search" /> {t('page.printers.discover')}
           </Button>
+          {canCreatePrinter && (
+            <Button onClick={() => setWizardOpen(true)}>
+              <ActionIcon name="plus" /> {t('page.printers.wizard.openButton')}
+            </Button>
+          )}
           <Freshness
             lastSuccessAt={printersResource.lastSuccessAt}
             stale={printersResource.stale}
@@ -1106,7 +1117,9 @@ export default function Printers() {
           onRetry={printersResource.refresh}
         />
       ) : (
-        <div className="ui-table-card">
+        <>
+          <PrinterVisualDeck printers={visiblePrinters} />
+          <div className="ui-table-card">
           <ResourceToolbar ariaLabel={columns.health}>
             <SearchField
               label={t('page.printers.search')}
@@ -1182,7 +1195,13 @@ export default function Printers() {
           </tbody>
         </DataTable>
         </div>
+        </>
       )}
+      <GuidedPrinterWizard
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        onCreated={() => printersResource.refresh()}
+      />
     </PageLayout>
   );
 }

@@ -17,6 +17,9 @@ import { errorMessage } from '../api/errors.js';
 import { useHasPermission } from '../api/session.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
+import { useLivePrintEvents } from '../hooks/useLivePrintEvents.js';
+import { JobFlowTrack } from '../components/hardware/index.js';
+import './jobQueueLive.css';
 import { formatCreatedAt } from '../lib/formatCreatedAt.js';
 import { formatPickerDate } from '../lib/datePickerModel.js';
 import { formatMessage as formatMsg } from '../lib/formatMessage.js';
@@ -228,7 +231,21 @@ export default function JobQueue() {
     [],
   );
   const queue = useApiResource(fetchJobs, { intervalMs: QUEUE_POLL_MS });
+  const { lastEvent } = useLivePrintEvents();
+  useEffect(() => {
+    if (!lastEvent || lastEvent.eventType === 'PrinterStatusObserved') return;
+    const timer = window.setTimeout(() => queue.refresh(), 350);
+    return () => window.clearTimeout(timer);
+  }, [lastEvent?.eventId, lastEvent?.eventType, queue.refresh]);
+
   const jobs = useMemo<Job[]>(() => queue.data ?? [], [queue.data]);
+  const featuredJob = useMemo(() => {
+    return jobs.find((j) => ['PRINTING', 'DISPATCHED'].includes(j.status))
+      ?? jobs.find((j) => ['UNVERIFIED', 'FAILED', 'TIMEOUT'].includes(j.status))
+      ?? jobs.find((j) => ['QUEUED', 'ACCEPTED', 'VALIDATED'].includes(j.status))
+      ?? jobs[0]
+      ?? null;
+  }, [jobs]);
 
   // ---- filters and grouping -------------------------------------------------
   // `?status=` is the only filter the URL carries, because the dashboard links
@@ -1357,6 +1374,32 @@ export default function JobQueue() {
                 </div>
               </Inline>
             </Panel>
+
+            {/* Live 3-stage pipeline spotlight for the active or attention job */}
+            {featuredJob && (
+              <div className="jq-live-strip" role="region" aria-label={t('page.jobQueue.live.title')}>
+                <div className="jq-live-strip__head">
+                  <div className="jq-live-strip__identity">
+                    <span className="jq-live-strip__title">{t('page.jobQueue.live.title')}</span>
+                    <StatusBadge status={featuredJob.status} size="sm" />
+                    <span className="jq-live-strip__meta">
+                      {`${featuredJob.requestId || featuredJob.id} · ${featuredJob.printerCode || featuredJob.printerId}${featuredJob.templateCode ? ` · ${featuredJob.templateCode}` : ''}`}
+                    </span>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setDrawerJobId(featuredJob.id)}
+                  >
+                    {t('page.jobQueue.live.inspect')}
+                  </Button>
+                </div>
+                <JobFlowTrack status={featuredJob.status} surface="light" />
+                {featuredJob.status === 'UNVERIFIED' && (
+                  <div className="jq-live-strip__guard">{t('page.jobQueue.live.unverifiedGuard')}</div>
+                )}
+              </div>
+            )}
 
             {/* Status counts: the bucket is applied after the counts. */}
             <Toolbar label={t('control.jobs.countsLabel')}>

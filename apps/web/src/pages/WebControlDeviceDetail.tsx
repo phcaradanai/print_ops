@@ -32,6 +32,8 @@ import {
 } from '../components/ui/index.js';
 import type { ControlCommandProgress } from '@printerops/domain';
 import { RemoteCommandProgress } from '../components/RemoteCommandProgress.js';
+import { ledToneClass } from '../components/control/StationFleetSummary.js';
+import '../components/control/StationFleetSummary.css';
 
 interface CompatibleReleaseOption {
   id?: string;
@@ -296,6 +298,26 @@ export default function WebControlDeviceDetail() {
             {t('control.devices.offlineBody')}
           </Alert>
         )}
+
+        <section className="wc-detail-hero" aria-label={t('control.deviceDetail.hero.title')}>
+          <div className="wc-detail-hero__identity">
+            <span className={`wc-fleet-card__led wc-fleet-card__led--${ledToneClass(device.connectionState)}`} aria-hidden="true" />
+            <div>
+              <h2 className="wc-detail-hero__title">{device.displayName || device.hostname}</h2>
+              <p className="wc-detail-hero__subtitle">{`${device.siteId} · ${device.deviceId}`}</p>
+            </div>
+          </div>
+          <div className="wc-detail-hero__metrics">
+            <div className="wc-detail-hero__metric">
+              <span className="wc-detail-hero__metric-label">{t('control.deviceDetail.hero.installedVersion')}</span>
+              <span className="wc-detail-hero__metric-value">{`v${device.appVersion}`}</span>
+            </div>
+            <div className="wc-detail-hero__metric">
+              <span className="wc-detail-hero__metric-label">{t('control.deviceDetail.hero.printActivity')}</span>
+              <span className="wc-detail-hero__metric-value">{device.printState}</span>
+            </div>
+          </div>
+        </section>
 
         {/* Action Command Bar */}
         <Panel padding="md">

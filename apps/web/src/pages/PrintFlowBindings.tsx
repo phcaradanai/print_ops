@@ -3,6 +3,7 @@ import { apiBase, apiFetch } from '../api/client.js';
 import { useLocale } from '../i18n/index.js';
 import { Link } from 'react-router-dom';
 import { useApiResource } from '../hooks/useApiResource.js';
+import './printFlowVisual.css';
 import {
   Alert,
   Badge,
@@ -337,6 +338,43 @@ export default function PrintFlowBindings() {
       )}
 
       <Stack gap="xl">
+        <section className="pf-visual-strip" aria-label={t('page.printFlow.visual.title')}>
+          <div className="pf-visual-strip__head">
+            <div>
+              <h2 className="pf-visual-strip__title">{t('page.printFlow.visual.title')}</h2>
+              <p className="pf-visual-strip__subtitle">{t('page.printFlow.visual.subtitle')}</p>
+            </div>
+            <Badge tone="info">
+              {t('page.printFlow.visual.activeRules').replace(
+                '{count}',
+                String(bindings.filter((b) => b.enabled).length),
+              )}
+            </Badge>
+          </div>
+          <div className="pf-visual-strip__nodes">
+            <div className="pf-visual-strip__node">
+              <span className="pf-visual-strip__node-title">{t('page.printFlow.visual.intakeNode')}</span>
+              <span className="pf-visual-strip__node-desc">{t('page.printFlow.visual.intakeDesc')}</span>
+            </div>
+            <span className="pf-visual-strip__arrow" aria-hidden="true">→</span>
+            <div className="pf-visual-strip__node pf-visual-strip__node--accent">
+              <span className="pf-visual-strip__node-title">{t('page.printFlow.visual.designNode')}</span>
+              <span className="pf-visual-strip__node-desc">
+                {t('page.printFlow.visual.designDesc')
+                  .replace('{templates}', String(templates.length))
+                  .replace('{profiles}', String(papers.length))}
+              </span>
+            </div>
+            <span className="pf-visual-strip__arrow" aria-hidden="true">→</span>
+            <div className="pf-visual-strip__node">
+              <span className="pf-visual-strip__node-title">{t('page.printFlow.visual.printerNode')}</span>
+              <span className="pf-visual-strip__node-desc">
+                {t('page.printFlow.visual.printerDesc').replace('{printers}', String(printers.length))}
+              </span>
+            </div>
+          </div>
+        </section>
+
         <Panel padding="lg" tone="subtle" aria-label={t('page.printFlow.endpoint')}>
           <Inline gap="sm" className="print-flow-endpoint">
             <Badge tone="info">{httpMethod}</Badge>

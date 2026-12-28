@@ -1,11 +1,13 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiFetch } from '../api/client.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
+import { useLivePrintEvents } from '../hooks/useLivePrintEvents.js';
 import { useHasPermission } from '../api/session.js';
 import { FirstPrintGuide } from '../features/onboarding/FirstPrintGuide.js';
 import type { FirstPrintFacts } from '../features/onboarding/firstPrint.js';
+import { JobFlowTrack, PrinterHardwareVisual } from '../components/hardware/index.js';
 import { printerHealth, runnerHealth } from '../lib/deviceHealth.js';
 import { formatCreatedAt } from '../lib/formatCreatedAt.js';
 import { formatRelativeTime } from '../lib/relativeTime.js';
@@ -50,8 +52,10 @@ interface Printer {
   code: string;
   name?: string;
   location?: string;
+  protocol?: string;
   isActive: boolean;
   status?: { code?: string | null; checkedAt?: string | null };
+  metadata?: Record<string, unknown>;
 }
 interface Runner { id: string; status: string }
 
@@ -126,6 +130,8 @@ export default function Dashboard() {
     .filter((value): value is number => value !== null)
     .reduce<number | null>((oldest, value) => (oldest === null || value < oldest ? value : oldest), null);
 
+  const { connectionState, lastEvent, activeJobsByPrinter, printerStatusOverrides } = useLivePrintEvents();
+
   // Depends on the `refresh` functions, not the resource objects: those are new
   // on every snapshot, so an effect keyed on them would re-run continuously.
   const refreshAll = useCallback(() => {
@@ -133,6 +139,20 @@ export default function Dashboard() {
     printersResource.refresh();
     runnersResource.refresh();
   }, [jobsResource.refresh, printersResource.refresh, runnersResource.refresh]);
+
+  useEffect(() => {
+    if (!lastEvent) return;
+    const timer = window.setTimeout(() => {
+      jobsResource.refresh();
+      printersResource.refresh();
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [lastEvent?.eventId, jobsResource.refresh, printersResource.refresh]);
+
+  const heroJob = jobs.find((j) => ['DISPATCHED', 'PRINTING', 'QUEUED', 'ACCEPTED'].includes(j.status))
+    ?? jobs[0]
+    ?? null;
+  const heroPrinters = printers.slice(0, 6);
 
   const failedJobs = jobs.filter((j) => j.status === 'FAILED').length;
   // UNVERIFIED is a terminal status an operator must act on (paper may have
@@ -273,6 +293,78 @@ export default function Dashboard() {
               {t('page.dashboard.attentionHint')}
             </Text>
           </Panel>
+
+          <section className="dashboard-bento" aria-label={t('page.dashboard.bento.liveTitle')}>
+            <article className="bento-live-card">
+              <div>
+                <div className="bento-live-card__head">
+                  <h2 className="bento-live-card__title">{t('page.dashboard.bento.liveTitle')}</h2>
+                  <span
+                    className={`bento-live-card__badge${connectionState === 'live' ? ' bento-live-card__badge--live' : ''}`}
+                  >
+                    <span className="bento-live-card__badge-dot" aria-hidden="true" />
+                    <span>{t(`live.stream.${connectionState}`)}</span>
+                  </span>
+                </div>
+                <p className="bento-live-card__subtitle">
+                  {heroJob
+                    ? t('page.dashboard.bento.liveActive')
+                        .replace('{id}', heroJob.id)
+                        .replace('{printer}', heroJob.printerCode ?? heroJob.printerId ?? '—')
+                    : t('page.dashboard.bento.liveIdle')}
+                </p>
+              </div>
+
+              <JobFlowTrack status={heroJob?.status ?? 'QUEUED'} surface="obsidian" />
+
+              <div className="bento-live-card__actions">
+                <Link to="/jobs" className="bento-live-card__link bento-live-card__link--primary">
+                  {t('page.dashboard.bento.openQueue')} →
+                </Link>
+                <Link to="/paper-profiles" className="bento-live-card__link">
+                  {t('page.dashboard.bento.tunePaper')}
+                </Link>
+              </div>
+            </article>
+
+            <article className="bento-printers-card">
+              <div className="bento-printers-card__head">
+                <div>
+                  <h2 className="bento-printers-card__title">{t('page.dashboard.bento.printersTitle')}</h2>
+                  <p className="bento-printers-card__subtitle">{t('page.dashboard.bento.printersSubtitle')}</p>
+                </div>
+              </div>
+
+              {heroPrinters.length === 0 ? (
+                <EmptyState title={t('page.dashboard.bento.noPrinters')} />
+              ) : (
+                <div className="bento-printers-grid">
+                  {heroPrinters.map((p) => {
+                    const liveCondition = printerStatusOverrides[p.id]?.statusCode
+                      ?? p.status?.code
+                      ?? (p.isActive ? 'ONLINE' : 'OFFLINE');
+                    return (
+                      <Link key={p.id} to={`/printers/${p.id}`} className="bento-printer-tile">
+                        <PrinterHardwareVisual
+                          compact
+                          inference={{
+                            protocol: p.protocol,
+                            language: String(p.metadata?.commandLanguage ?? p.metadata?.language ?? ''),
+                            model: String(p.metadata?.model ?? ''),
+                            name: p.name ?? p.code,
+                          }}
+                          condition={liveCondition}
+                          activeJob={activeJobsByPrinter[p.id] ?? null}
+                        />
+                        <span className="bento-printer-tile__name">{p.name ?? p.code}</span>
+                        <span className="bento-printer-tile__meta">{p.location ?? p.code}</span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </article>
+          </section>
 
           <Panel padding="md">
             <Stack gap="xs">

@@ -7,6 +7,9 @@ import { useHasPermission } from '../api/session.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
+import { useLivePrintEvents } from '../hooks/useLivePrintEvents.js';
+import { PrinterHardwareVisual } from '../components/hardware/index.js';
+import './printerDetailTwin.css';
 import {
   Alert,
   Button,
@@ -60,6 +63,7 @@ const LANGUAGE_VALUES: readonly string[] = ['zpl', 'tspl', 'escpos'];
 export default function PrinterDetail() {
   const { t } = useLocale();
   const { id } = useParams<{ id: string }>();
+  const { activeJobsByPrinter, printerStatusOverrides } = useLivePrintEvents();
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [refreshedStatus, setRefreshedStatus] = useState<PrinterStatus | null>(null);
   const [draftLanguage, setDraftLanguage] = useState<PrinterLanguageDraft>('');
@@ -202,7 +206,17 @@ export default function PrinterDetail() {
   }
 
   const currentStatus = refreshedStatus ?? printer.status;
-  const statusCode = currentStatus?.code ?? 'unknown';
+  const liveOverride = printerStatusOverrides[printer.id];
+  const statusCode = liveOverride?.statusCode ?? currentStatus?.code ?? 'unknown';
+  const activeJob = activeJobsByPrinter[printer.id] ?? null;
+  const printerLanguage = typeof printer.metadata?.['language'] === 'string'
+    ? printer.metadata['language'] as string
+    : typeof printer.metadata?.['commandLanguage'] === 'string'
+      ? printer.metadata['commandLanguage'] as string
+      : '';
+  const printerModel = typeof printer.metadata?.['model'] === 'string'
+    ? printer.metadata['model'] as string
+    : '';
   const readiness = evaluatePrinterReadiness({
     detected: currentStatus?.detected,
     statusCode: currentStatus?.code,
@@ -276,6 +290,45 @@ export default function PrinterDetail() {
           </span>
         </Alert>
       )}
+
+      <section className="printer-detail-twin" aria-label={t('page.printerDetail.twin.title')}>
+        <div className="printer-detail-twin__visual">
+          <PrinterHardwareVisual
+            inference={{
+              protocol: printer.protocol,
+              language: printerLanguage,
+              model: printerModel,
+              name: printer.name,
+            }}
+            condition={statusCode}
+            paperLabel={printer.code}
+            activeJob={activeJob}
+          />
+        </div>
+        <div className="printer-detail-twin__info">
+          <h2 className="printer-detail-twin__title">{t('page.printerDetail.twin.title')}</h2>
+          <div className="printer-detail-twin__chips">
+            <StatusIndicator condition={statusCode} />
+            <span className="printer-detail-twin__chip">{`${t('page.printerDetail.twin.protocolLabel')}: ${printer.protocol}`}</span>
+            <span className="printer-detail-twin__chip">{printerLanguage ? printerLanguage.toUpperCase() : t('page.printerDetail.twin.languageUnset')}</span>
+            {printer.location && <span className="printer-detail-twin__chip">{printer.location}</span>}
+          </div>
+          <div className="printer-detail-twin__uri">{printer.connectionUri}</div>
+          <Inline gap="sm">
+            <Button variant="secondary" size="sm" onClick={() => runRefreshStatus()} busy={refreshStatus.pending}>
+              {t('page.printerDetail.getStatus')}
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => runTestPrint()}
+              busy={testPrint.pending}
+              disabled={!readiness.ready}
+            >
+              {t('page.printerDetail.testPrint')}
+            </Button>
+          </Inline>
+        </div>
+      </section>
 
       <Grid columns={2}>
         <Panel title={t('page.printerDetail.configuration')}>

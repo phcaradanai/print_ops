@@ -26,6 +26,7 @@ import {
   Text,
 } from '../../components/ui/index.js';
 import { useLocale } from '../../i18n/index.js';
+import { JobFlowTrack } from '../../components/hardware/index.js';
 import { copyTextToClipboard } from '../../lib/clipboard.js';
 import { formatCreatedAt } from '../../lib/formatCreatedAt.js';
 import { formatMessage } from '../../lib/formatMessage.js';
@@ -304,6 +305,7 @@ export function JobDetailDrawer<T extends DrawerJob = DrawerJob>({
     >
       {job && (
         <Stack gap="lg">
+          <JobFlowTrack status={job.status} surface="light" />
           <Stack gap="sm">
             <Inline gap="sm">
               <Mono size="body" weight="semibold" wrap style={{ flex: '1 1 12rem', minWidth: 0 }}>
