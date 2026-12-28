@@ -4,6 +4,7 @@ import { errorMessage } from '../api/errors.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
+import { SpatialPipelineBanner, SpatialStatStrip } from '../components/spatial/index.js';
 import {
   Alert,
   Button,
@@ -19,6 +20,7 @@ import {
   Panel,
   RecordCard,
   RecordList,
+  Stack,
   StateBadge,
   Text,
 } from '../components/ui/index.js';
@@ -94,7 +96,31 @@ export default function RoutePolicies() {
         </Alert>
       )}
 
-      <Panel title={t('page.routePolicies.policies')}>
+      <Stack gap="lg">
+        <SpatialStatStrip
+          label={t('page.routePolicies.spatial.title')}
+          items={[
+            { label: t('page.routePolicies.spatial.total'), value: policies.length, tone: 'obsidian' },
+            { label: t('page.routePolicies.spatial.enabled'), value: policies.filter((p) => p.enabled).length, tone: 'ok' },
+            {
+              label: t('page.routePolicies.spatial.disabled'),
+              value: policies.filter((p) => !p.enabled).length,
+              tone: policies.some((p) => !p.enabled) ? 'warn' : 'neutral',
+            },
+          ]}
+        />
+
+        <SpatialPipelineBanner
+          title={t('page.routePolicies.spatial.title')}
+          subtitle={t('page.routePolicies.spatial.subtitle')}
+          nodes={[
+            { title: t('page.routePolicies.spatial.step1Title'), desc: t('page.routePolicies.spatial.step1Desc') },
+            { title: t('page.routePolicies.spatial.step2Title'), desc: t('page.routePolicies.spatial.step2Desc'), accent: true },
+            { title: t('page.routePolicies.spatial.step3Title'), desc: t('page.routePolicies.spatial.step3Desc') },
+          ]}
+        />
+
+        <Panel title={t('page.routePolicies.policies')}>
         {policiesResource.loading && !policiesResource.data ? (
           <LoadingState />
         ) : policiesResource.error != null && !policiesResource.data ? (
@@ -142,6 +168,7 @@ export default function RoutePolicies() {
           )}
         </FormField>
       </Panel>
+      </Stack>
     </PageLayout>
   );
 }

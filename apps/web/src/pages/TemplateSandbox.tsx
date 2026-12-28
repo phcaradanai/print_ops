@@ -6,6 +6,8 @@ import { errorMessage } from '../api/errors.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { sanitizePreviewHtml } from '../lib/previewHtml.js';
+import { SpatialHeroCard, SpatialPipelineBanner } from '../components/spatial/index.js';
+import { PrinterHardwareVisual } from '../components/hardware/index.js';
 import {
   Alert,
   Badge,
@@ -487,6 +489,35 @@ export default function TemplateSandbox() {
         <Alert tone={toast.type} onDismiss={() => setToast(null)} dismissLabel={t('common.close')}>
           {toast.msg}
         </Alert>
+      )}
+
+      {selectedPrinter ? (
+        <SpatialHeroCard
+          surface="obsidian"
+          label={t('page.sandbox.spatial.title')}
+          title={selectedPrinter.name || selectedPrinter.code}
+          subtitle={`${selectedPrinter.protocol} · ${selectedPrinter.connectionUri}`}
+          badge={<Badge tone="info">{t('page.sandbox.spatial.badgeSafe')}</Badge>}
+          visual={
+            <PrinterHardwareVisual
+              compact
+              inference={{ name: selectedPrinter.name || selectedPrinter.code, protocol: selectedPrinter.protocol }}
+              condition={selectedPrinter.status?.code ?? (selectedPrinter.isActive ? 'ONLINE' : 'OFFLINE')}
+            />
+          }
+        />
+      ) : (
+        <SpatialPipelineBanner
+          title={t('page.sandbox.spatial.title')}
+          subtitle={t('page.sandbox.spatial.subtitle')}
+          badgeText={t('page.sandbox.spatial.badgeSafe')}
+          badgeTone="info"
+          nodes={[
+            { title: t('page.sandbox.spatial.step1Title'), desc: t('page.sandbox.spatial.step1Desc') },
+            { title: t('page.sandbox.spatial.step2Title'), desc: t('page.sandbox.spatial.step2Desc'), accent: true },
+            { title: t('page.sandbox.spatial.step3Title'), desc: t('page.sandbox.spatial.step3Desc') },
+          ]}
+        />
       )}
 
       {/* Physical output. The confirmation restates printer, template and copy

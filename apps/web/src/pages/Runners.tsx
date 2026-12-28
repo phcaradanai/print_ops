@@ -11,6 +11,7 @@ import {
 } from '../lib/runnerLifecycle.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { RunnerStatusBadge } from '../components/RunnerStatusBadge.js';
+import { SpatialStatStrip } from '../components/spatial/index.js';
 import {
   Alert,
   Badge,
@@ -155,7 +156,26 @@ export default function Runners() {
         // used to mount a `<table>` AND a parallel `<ul>` of the same runners,
         // so every row existed twice in the accessibility tree and the two
         // copies had already drifted apart in what they showed.
-        <div className="ui-table-card">
+        <Stack gap="lg">
+          <SpatialStatStrip
+            label={t('page.runners.spatial.title')}
+            items={[
+              { label: t('page.runners.spatial.total'), value: runners.length, tone: 'obsidian' },
+              { label: t('page.runners.spatial.healthy'), value: healthyCount, tone: 'ok' },
+              {
+                label: t('page.runners.spatial.attention'),
+                value: problemCount,
+                tone: problemCount > 0 ? 'warn' : 'neutral',
+              },
+              {
+                label: t('page.runners.spatial.protocols'),
+                value: new Set(runners.flatMap((r) => r.supportedProtocols ?? [])).size,
+                tone: 'info',
+              },
+            ]}
+          />
+
+          <div className="ui-table-card">
           <ResourceToolbar ariaLabel={columns.health}>
             <SearchField
               label={t('page.runners.search')}
@@ -255,6 +275,7 @@ export default function Runners() {
           </tbody>
         </DataTable>
         </div>
+        </Stack>
       )}
 
       <Dialog

@@ -5,6 +5,7 @@ import { errorMessage } from '../api/errors.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
+import { SpatialPipelineBanner, SpatialStatStrip } from '../components/spatial/index.js';
 import {
   Alert,
   Badge,
@@ -157,6 +158,32 @@ export default function PrinterBindings() {
       )}
 
       <Stack gap="xl">
+        <SpatialStatStrip
+          label={t('page.bindings.spatial.title')}
+          items={[
+            { label: t('page.bindings.spatial.total'), value: bindings.length, tone: 'obsidian' },
+            { label: t('page.bindings.spatial.enabled'), value: bindings.filter((b) => b.enabled).length, tone: 'ok' },
+            { label: t('page.bindings.spatial.defaults'), value: bindings.filter((b) => b.isDefault).length, tone: 'info' },
+            {
+              label: t('page.bindings.spatial.disabled'),
+              value: bindings.filter((b) => !b.enabled).length,
+              tone: bindings.some((b) => !b.enabled) ? 'warn' : 'neutral',
+            },
+          ]}
+        />
+
+        <SpatialPipelineBanner
+          title={t('page.bindings.spatial.title')}
+          subtitle={t('page.bindings.spatial.subtitle')}
+          badgeText={t('page.bindings.spatial.badgeActive').replace('{count}', String(bindings.filter((b) => b.enabled).length))}
+          badgeTone={bindings.some((b) => b.enabled) ? 'success' : 'info'}
+          nodes={[
+            { title: t('page.bindings.spatial.step1Title'), desc: t('page.bindings.spatial.step1Desc') },
+            { title: t('page.bindings.spatial.step2Title'), desc: t('page.bindings.spatial.step2Desc'), accent: true },
+            { title: t('page.bindings.spatial.step3Title'), desc: t('page.bindings.spatial.step3Desc') },
+          ]}
+        />
+
         <Panel
           title={editingId ? t('page.bindings.editTitle') : t('page.bindings.title')}
           footer={

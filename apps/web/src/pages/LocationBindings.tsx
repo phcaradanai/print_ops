@@ -4,6 +4,7 @@ import { errorMessage } from '../api/errors.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
+import { SpatialPipelineBanner, SpatialStatStrip } from '../components/spatial/index.js';
 import {
   Alert, Badge, Button, Checkbox, DataCell, DataHead, DataTable, Dialog, EmptyState, ErrorState,
   FormField, Freshness, Grid, Inline, Input, LoadingState, Mono, PageLayout, Panel, Select, Stack, TableEmpty, Text,
@@ -81,6 +82,26 @@ export default function LocationBindings() {
         </Alert>
       )}
       <Stack gap="xl">
+        <SpatialStatStrip
+          label={t('page.locations.spatial.title')}
+          items={[
+            { label: t('page.locations.spatial.totalMappings'), value: rows.length, tone: 'obsidian' },
+            { label: t('page.locations.spatial.uniqueZones'), value: new Set(rows.map((r) => r.locationCode)).size, tone: 'info' },
+            { label: t('page.locations.spatial.resolvedPrinters'), value: rows.filter((r) => Boolean(r.resolvedPrinterCode)).length, tone: 'ok' },
+            { label: t('page.locations.spatial.defaultMappings'), value: rows.filter((r) => r.isDefault).length, tone: 'neutral' },
+          ]}
+        />
+
+        <SpatialPipelineBanner
+          title={t('page.locations.spatial.title')}
+          subtitle={t('page.locations.spatial.subtitle')}
+          nodes={[
+            { title: t('page.locations.spatial.step1Title'), desc: t('page.locations.spatial.step1Desc') },
+            { title: t('page.locations.spatial.step2Title'), desc: t('page.locations.spatial.step2Desc'), accent: true },
+            { title: t('page.locations.spatial.step3Title'), desc: t('page.locations.spatial.step3Desc') },
+          ]}
+        />
+
         <Panel
           title={editingId ? t('page.locations.editTitle') : t('page.locations.title')}
           footer={

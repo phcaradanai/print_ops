@@ -1,5 +1,13 @@
 # Refinement progress
 
+## 2026-12-28 — Phase 9: Spatial Overview Kit Across Routing, Sandbox, Runners & Local Diagnostics
+
+Completed visual & hierarchy upgrades across all 6 routing/IT operations pages:
+
+- **Bindings & Route Policies (`PrinterBindings.tsx`, `LocationBindings.tsx`, `RoutePolicies.tsx`)** — Added `SpatialStatStrip` KPIs and 3-step `SpatialPipelineBanner` flow diagrams explaining template/paper resolution, room/location IP mapping, and webhook JSON routing conditions without disturbing existing edit/delete forms or tables.
+- **Template Sandbox (`TemplateSandbox.tsx`)** — Added an Obsidian `SpatialHeroCard` paired with `PrinterHardwareVisual` when a printer is chosen (falling back to a 3-step safe-testing `SpatialPipelineBanner` before selection), keeping `sandbox-print-result.spec.ts` warning banners and buttons intact.
+- **Runners & Local Diagnostics (`Runners.tsx`, `LocalDiagnostics.tsx`)** — Added `SpatialStatStrip` fleet health KPIs above the single semantic `Runners` table and added both `SpatialStatStrip` + `SpatialPipelineBanner` above the runner filter in `LocalDiagnostics` (rendered strictly from live runner data).
+
 ## 2026-12-28 — Phase 8: Web Control Jobs Live Strip, Content Distribution Pipeline & OTA Release Governance
 
 Extended the Spatial Overview Kit across the remaining Web Control surfaces (`VITE_CONTROL_APP=true`):

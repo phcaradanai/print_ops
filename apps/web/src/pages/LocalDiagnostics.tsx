@@ -7,6 +7,7 @@ import { connectionTypeLabel, runnerHealth, type RunnerHealth } from '../lib/dev
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
 import { RunnerStatusBadge } from '../components/RunnerStatusBadge.js';
+import { SpatialPipelineBanner, SpatialStatStrip } from '../components/spatial/index.js';
 import {
   Alert,
   Badge,
@@ -203,17 +204,43 @@ export default function LocalDiagnostics() {
           renders from a successful response: with `/runners` down there is no
           honest count to offer. */}
       {runnersResource.data !== undefined && runnersResource.data.length > 0 && (
-        <ResourceToolbar ariaLabel={t('page.diagnostics.filterHealth')}>
-          <SelectFilter
-            label={t('page.diagnostics.filterHealth')}
-            value={healthFilter}
-            onValueChange={(value) => setHealthFilter(value as 'ALL' | RunnerHealth)}
-          >
-            <option value="ALL">{t('page.diagnostics.filterAll')} ({runners.length})</option>
-            <option value="healthy">{t('page.diagnostics.filterHealthy')} ({healthyCount})</option>
-            <option value="attention">{t('page.diagnostics.filterProblem')} ({problemCount})</option>
-          </SelectFilter>
-        </ResourceToolbar>
+        <Stack gap="lg">
+          <SpatialStatStrip
+            label={t('page.diagnostics.spatial.title')}
+            items={[
+              { label: t('page.diagnostics.spatial.runners'), value: runners.length, tone: 'obsidian' },
+              { label: t('page.diagnostics.spatial.healthy'), value: healthyCount, tone: 'ok' },
+              {
+                label: t('page.diagnostics.spatial.attention'),
+                value: problemCount,
+                tone: problemCount > 0 ? 'warn' : 'neutral',
+              },
+              { label: t('page.diagnostics.spatial.detectedPrinters'), value: printers.length, tone: 'info' },
+            ]}
+          />
+
+          <SpatialPipelineBanner
+            title={t('page.diagnostics.spatial.title')}
+            subtitle={t('page.diagnostics.spatial.subtitle')}
+            nodes={[
+              { title: t('page.diagnostics.spatial.step1Title'), desc: t('page.diagnostics.spatial.step1Desc') },
+              { title: t('page.diagnostics.spatial.step2Title'), desc: t('page.diagnostics.spatial.step2Desc'), accent: true },
+              { title: t('page.diagnostics.spatial.step3Title'), desc: t('page.diagnostics.spatial.step3Desc') },
+            ]}
+          />
+
+          <ResourceToolbar ariaLabel={t('page.diagnostics.filterHealth')}>
+            <SelectFilter
+              label={t('page.diagnostics.filterHealth')}
+              value={healthFilter}
+              onValueChange={(value) => setHealthFilter(value as 'ALL' | RunnerHealth)}
+            >
+              <option value="ALL">{t('page.diagnostics.filterAll')} ({runners.length})</option>
+              <option value="healthy">{t('page.diagnostics.filterHealthy')} ({healthyCount})</option>
+              <option value="attention">{t('page.diagnostics.filterProblem')} ({problemCount})</option>
+            </SelectFilter>
+          </ResourceToolbar>
+        </Stack>
       )}
 
       <Stack gap="xl">
