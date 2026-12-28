@@ -12,9 +12,11 @@ import type { Translate } from '../components/types.js';
 
 export function CanvasSelectionBar({
   editor,
+  onStartInlineEdit,
   t,
 }: {
   editor: PaperProfileEditor;
+  onStartInlineEdit?: (id: string) => void;
   t: Translate;
 }) {
   const field = editor.selectedField;
@@ -33,6 +35,18 @@ export function CanvasSelectionBar({
       <span className="pp-studio__sel-type">
         {field.type === 'qrcode' ? 'QR' : field.type}
       </span>
+
+      {isTextLike && onStartInlineEdit && !field.locked && (
+        <button
+          type="button"
+          className="pp-studio__sel-btn"
+          aria-label={t('studio.selectionBar.editText')}
+          title={t('studio.selectionBar.editText')}
+          onClick={() => onStartInlineEdit(field.id)}
+        >
+          <PaperProfileIcon name="edit" />
+        </button>
+      )}
 
       {isTextLike && (
         <>

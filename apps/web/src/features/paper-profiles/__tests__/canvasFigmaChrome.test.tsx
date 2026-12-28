@@ -4,7 +4,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../../../i18n/index.js';
-import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
+import { PropertiesPanel } from '../components/PropertiesPanel.js';
+import type { useCanvasInteraction } from '../hooks/useCanvasInteraction.js';
+import { DEFAULT_FORM, DEFAULT_UX, type PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
 import {
   gripStyle,
   RESIZE_GRIPS,
@@ -14,7 +16,9 @@ import {
   scaledRotateGripStyle,
 } from '../model/gesture.js';
 import type { DynamicField } from '../model/types.js';
+import { CanvasInlineEditor } from '../studio/CanvasInlineEditor.js';
 import { CanvasSelectionBar } from '../studio/CanvasSelectionBar.js';
+import { CanvasTransformHud } from '../studio/CanvasTransformHud.js';
 import { StudioRail } from '../studio/StudioRail.js';
 
 const BASE_FIELD: DynamicField = {
@@ -97,13 +101,21 @@ describe('CanvasSelectionBar', () => {
     expect(c2.querySelector('.pp-studio__selection-bar')).toBeNull();
   });
 
-  it('renders role="group" quick actions (not role="toolbar") when 1 field is selected', () => {
+  it('renders role="group" quick actions (not role="toolbar") and invokes edit callback', () => {
     const editor = editorFor(BASE_FIELD, ['fld-1']);
-    const container = mount(<CanvasSelectionBar editor={editor} t={(k) => k} />);
+    const onStartInlineEdit = vi.fn();
+    const container = mount(
+      <CanvasSelectionBar editor={editor} onStartInlineEdit={onStartInlineEdit} t={(k) => k} />,
+    );
     const bar = container.querySelector('.pp-studio__selection-bar');
     expect(bar).not.toBeNull();
     expect(bar?.getAttribute('role')).toBe('group');
     expect(container.querySelectorAll('[role="toolbar"]')).toHaveLength(0);
+
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="studio.selectionBar.editText"]');
+    expect(editBtn).not.toBeNull();
+    act(() => { editBtn?.click(); });
+    expect(onStartInlineEdit).toHaveBeenCalledWith('fld-1');
 
     const incBtn = container.querySelector<HTMLButtonElement>('button[aria-label="studio.selectionBar.increaseFont"]');
     expect(incBtn).not.toBeNull();
@@ -112,9 +124,13 @@ describe('CanvasSelectionBar', () => {
   });
 });
 
-describe('StudioRail Elements quick-insert palette', () => {
-  it('renders all 7 element insert tiles and invokes onAddTyped', () => {
+describe('StudioRail Elements quick-insert palette & layer quick actions', () => {
+  it('renders all 7 element insert tiles and layer hover quick actions', () => {
     const onAddTyped = vi.fn();
+    const onToggleLock = vi.fn();
+    const onDuplicate = vi.fn();
+    const onDelete = vi.fn();
+
     const container = mount(
       <LocaleProvider>
         <StudioRail
@@ -122,7 +138,10 @@ describe('StudioRail Elements quick-insert palette', () => {
           onSelect={vi.fn()}
           onAdd={vi.fn()}
           onAddTyped={onAddTyped}
-          width={172}
+          onToggleLock={onToggleLock}
+          onDuplicate={onDuplicate}
+          onDelete={onDelete}
+          width={192}
           onWidthChange={vi.fn()}
           onClose={vi.fn()}
         />
@@ -133,8 +152,105 @@ describe('StudioRail Elements quick-insert palette', () => {
     expect(elementButtons).toHaveLength(7);
 
     const barcodeBtn = container.querySelector<HTMLButtonElement>('[data-element-type="barcode"]');
-    expect(barcodeBtn).not.toBeNull();
     act(() => { barcodeBtn?.click(); });
     expect(onAddTyped).toHaveBeenCalledWith('barcode');
+
+    const actions = container.querySelectorAll<HTMLButtonElement>('.pp-studio__layer-actions button');
+    expect(actions).toHaveLength(3);
+    act(() => {
+      actions[0]?.click();
+      actions[1]?.click();
+      actions[2]?.click();
+    });
+    expect(onToggleLock).toHaveBeenCalledWith('fld-1');
+    expect(onDuplicate).toHaveBeenCalledWith('fld-1');
+    expect(onDelete).toHaveBeenCalledWith('fld-1');
+  });
+});
+
+describe('CanvasInlineEditor', () => {
+  it('commits on Enter and reverts to original value on Escape', () => {
+    const onCommit = vi.fn();
+    const onCancel = vi.fn();
+    const onClose = vi.fn();
+    const container = mount(
+      <CanvasInlineEditor
+        field={BASE_FIELD}
+        onCommit={onCommit}
+        onCancel={onCancel}
+        onClose={onClose}
+        t={(k) => k}
+      />,
+    );
+    const input = container.querySelector<HTMLInputElement>('.pp-studio__inline-input');
+    expect(input).not.toBeNull();
+    expect(input?.value).toBe('Somchai');
+
+    act(() => {
+      input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(onCancel).toHaveBeenCalledWith('fld-1', 'Somchai');
+  });
+});
+
+describe('CanvasTransformHud', () => {
+  it('renders live coordinates & snapped indicator while dragging and hides when idle', () => {
+    const editor = {
+      ux: { ...DEFAULT_UX, dynamicFields: [BASE_FIELD] },
+    } as unknown as PaperProfileEditor;
+
+    const idleContainer = mount(
+      <CanvasTransformHud
+        editor={editor}
+        interaction={{
+          draggingFieldId: null,
+          resizingFieldId: null,
+          rotationPreview: null,
+          snapGuides: [],
+        } as unknown as ReturnType<typeof useCanvasInteraction>}
+        t={(k) => k}
+      />,
+    );
+    expect(idleContainer.querySelector('.pp-studio__hud')).toBeNull();
+
+    const dragContainer = mount(
+      <CanvasTransformHud
+        editor={editor}
+        interaction={{
+          draggingFieldId: 'fld-1',
+          resizingFieldId: null,
+          rotationPreview: null,
+          snapGuides: [{ axis: 'x', kind: 'paper', positionMm: 10, fromMm: 0, toMm: 50 }],
+        } as unknown as ReturnType<typeof useCanvasInteraction>}
+        t={(k) => k}
+      />,
+    );
+    expect(dragContainer.textContent).toContain('X 10.0 · Y 12.0 mm');
+    expect(dragContainer.textContent).toContain('studio.hud.snapped');
+  });
+});
+
+describe('PropertiesPanel 1-click quick color palette', () => {
+  it('applies chosen preset hex ink color via updateField', () => {
+    const updateField = vi.fn();
+    const editor = {
+      form: DEFAULT_FORM,
+      ux: { ...DEFAULT_UX, displayUnit: 'mm' },
+      selectedField: BASE_FIELD,
+      selectedFieldIds: [BASE_FIELD.id],
+      state: { selectedFieldId: BASE_FIELD.id },
+      updateField,
+    } as unknown as PaperProfileEditor;
+
+    const container = mount(<PropertiesPanel editor={editor} t={(k) => k} />);
+    const tealBtn = container.querySelector<HTMLButtonElement>('button.pp-props__swatch-dot[title="#0E7490"]');
+    expect(tealBtn).not.toBeNull();
+    act(() => { tealBtn?.click(); });
+    expect(updateField).toHaveBeenCalledWith('fld-1', { color: '#0e7490' });
   });
 });

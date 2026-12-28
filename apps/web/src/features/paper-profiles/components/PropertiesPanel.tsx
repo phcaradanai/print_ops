@@ -73,6 +73,15 @@ export function PropertiesPanel({ editor, t, measureSelection, snapOptions, onSn
   return __ppTree;
 }
 
+const QUICK_INK_COLORS = [
+  '#000000',
+  '#0f172a',
+  '#0e7490',
+  '#991b1b',
+  '#166534',
+  '#525b6c',
+] as const;
+
 const ALIGN_ACTIONS: { mode: AlignMode; label: string; path: string }[] = [
   { mode: 'left', label: 'page.paperProfiles.alignSelectionLeft', path: 'M3 2v12M6 5h8M6 11h5' },
   { mode: 'hcenter', label: 'page.paperProfiles.alignSelectionHCenter', path: 'M8 2v12M3 5h10M5 11h6' },
@@ -431,61 +440,6 @@ function FieldProperties({ field, editor, t, measureSelection, snapping }: {
         </div>
       </PanelSection>
 
-      <PanelSection title={t('page.paperProfiles.positionAndSize')}>
-        <div className="pp-props__pair">
-          <Num prefix="X" label={t('page.paperProfiles.fieldXmm')} value={field.xMm} onChange={(xMm) => update({ xMm })} />
-          <Num prefix="Y" label={t('page.paperProfiles.fieldYmm')} value={field.yMm} onChange={(yMm) => update({ yMm })} />
-        </div>
-        {field.type === 'barcode' && (
-          <div className="pp-props__pair">
-            <Num prefix="W" label={t('page.paperProfiles.barcodeWidthMm')} value={field.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM}
-              normalize={(v) => Math.max(4, Math.min(100, v))} onChange={(barcodeWidthMm) => update({ barcodeWidthMm })} />
-            <Num prefix="H" label={t('page.paperProfiles.barcodeHeightMm')} value={field.barcodeHeightMm ?? DEFAULT_BARCODE_HEIGHT_MM}
-              normalize={(v) => Math.max(4, Math.min(60, v))} onChange={(barcodeHeightMm) => update({ barcodeHeightMm })} />
-          </div>
-        )}
-        {field.type === 'qrcode' && (
-          <PropRow>
-            <Num prefix="↔" label={t('page.paperProfiles.qrSizeMm')} value={field.qrSizeMm ?? DEFAULT_QR_SIZE_MM}
-              normalize={(v) => Math.max(4, Math.min(100, v))} onChange={(qrSizeMm) => update({ qrSizeMm })} />
-          </PropRow>
-        )}
-        {isStatic && (
-          <div className="pp-props__pair">
-            <Num prefix="W" label={t('page.paperProfiles.boxWidthMm')} value={field.boxWidthMm ?? DEFAULT_STATIC_BOX_MM.widthMm}
-              normalize={(v) => Math.max(0.2, Math.min(500, v))} onChange={(boxWidthMm) => update({ boxWidthMm })} />
-            <Num prefix="H" label={t('page.paperProfiles.boxHeightMm')} value={field.boxHeightMm ?? DEFAULT_STATIC_BOX_MM.heightMm}
-              normalize={(v) => Math.max(0.2, Math.min(500, v))} onChange={(boxHeightMm) => update({ boxHeightMm })} />
-          </div>
-        )}
-        <PropRow>
-          <IconButton icon={<PaperProfileIcon name="align-horizontal" />} label={t('page.paperProfiles.centerHorizontally')}
-            onClick={() => editor.centerField(field.id, 'horizontal')} />
-          <IconButton icon={<PaperProfileIcon name="align-vertical" />} label={t('page.paperProfiles.centerVertically')}
-            onClick={() => editor.centerField(field.id, 'vertical')} />
-        </PropRow>
-      </PanelSection>
-
-      <PanelSection title={t('page.paperProfiles.fieldRotation')}>
-        <RotationRow field={field} update={update} t={t} />
-      </PanelSection>
-
-      <PanelSection title={t('page.paperProfiles.fieldAlignmentSection')}>
-        <PositionTargetControl form={editor.form} target={positionTarget.target}
-          onChange={changeTarget} t={t} />
-        <PresetPad presetsLabel="page.paperProfiles.fieldAlignmentSection"
-          hint={t('page.paperProfiles.positionPresetHint')}
-          disabled={!measureSelection || Boolean(field.locked)}
-          onPreset={applyPreset} t={t} activePreset={activePreset} />
-      </PanelSection>
-
-      <PanelSection title={t('page.paperProfiles.anchorSection')}>
-        <div className="pp-props__anchor-card">
-          <AnchorControl field={field} t={t} onToggle={toggleAnchor}
-            disabled={!measureSelection || Boolean(field.locked)} />
-        </div>
-      </PanelSection>
-
       {isText && (
         <PanelSection title={t('page.paperProfiles.textSection')}>
           <div className="pp-props__typo-row">
@@ -542,6 +496,23 @@ function FieldProperties({ field, editor, t, measureSelection, snapping }: {
       )}
 
       <PanelSection title={t('page.paperProfiles.appearanceSection')}>
+        <div className="pp-props__swatches" role="group" aria-label={t('studio.inspector.quickColors')}>
+          {QUICK_INK_COLORS.map((hex) => {
+            const active = field.color.toLowerCase() === hex;
+            return (
+              <button
+                key={hex}
+                type="button"
+                className="pp-props__swatch-dot"
+                aria-label={`${t('page.paperProfiles.fieldColor')} ${hex.toUpperCase()}`}
+                aria-pressed={active}
+                title={hex.toUpperCase()}
+                style={{ backgroundColor: hex }}
+                onClick={() => update({ color: hex })}
+              />
+            );
+          })}
+        </div>
         <div className="pp-props__color-list">
           <label className="pp-props__color-chip">
             <input type="color" className="ui-color-field__swatch pp-props__swatch" value={field.color}
@@ -573,6 +544,77 @@ function FieldProperties({ field, editor, t, measureSelection, snapping }: {
                 normalize={(v) => Math.max(0, Math.min(10, v))} onChange={(borderMm) => update({ borderMm })} />
             </PropRow>
           )}
+        </div>
+      </PanelSection>
+
+      <PanelSection title={t('page.paperProfiles.positionAndSize')}>
+        <div className="pp-props__pair">
+          <Num prefix="X" label={t('page.paperProfiles.fieldXmm')} value={field.xMm} onChange={(xMm) => update({ xMm })} />
+          <Num prefix="Y" label={t('page.paperProfiles.fieldYmm')} value={field.yMm} onChange={(yMm) => update({ yMm })} />
+        </div>
+        {field.type === 'barcode' && (
+          <div className="pp-props__pair">
+            <Num prefix="W" label={t('page.paperProfiles.barcodeWidthMm')} value={field.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM}
+              normalize={(v) => Math.max(4, Math.min(100, v))} onChange={(barcodeWidthMm) => update({ barcodeWidthMm })} />
+            <Num prefix="H" label={t('page.paperProfiles.barcodeHeightMm')} value={field.barcodeHeightMm ?? DEFAULT_BARCODE_HEIGHT_MM}
+              normalize={(v) => Math.max(4, Math.min(60, v))} onChange={(barcodeHeightMm) => update({ barcodeHeightMm })} />
+          </div>
+        )}
+        {field.type === 'qrcode' && (
+          <PropRow>
+            <Num prefix="↔" label={t('page.paperProfiles.qrSizeMm')} value={field.qrSizeMm ?? DEFAULT_QR_SIZE_MM}
+              normalize={(v) => Math.max(4, Math.min(100, v))} onChange={(qrSizeMm) => update({ qrSizeMm })} />
+          </PropRow>
+        )}
+        {isStatic && (
+          <div className="pp-props__pair">
+            <Num prefix="W" label={t('page.paperProfiles.boxWidthMm')} value={field.boxWidthMm ?? DEFAULT_STATIC_BOX_MM.widthMm}
+              normalize={(v) => Math.max(0.2, Math.min(500, v))} onChange={(boxWidthMm) => update({ boxWidthMm })} />
+            <Num prefix="H" label={t('page.paperProfiles.boxHeightMm')} value={field.boxHeightMm ?? DEFAULT_STATIC_BOX_MM.heightMm}
+              normalize={(v) => Math.max(0.2, Math.min(500, v))} onChange={(boxHeightMm) => update({ boxHeightMm })} />
+          </div>
+        )}
+        <div className="pp-props__center-row">
+          <button
+            type="button"
+            className="pp-props__center-btn"
+            aria-label={t('page.paperProfiles.centerHorizontally')}
+            title={t('page.paperProfiles.centerHorizontally')}
+            onClick={() => editor.centerField(field.id, 'horizontal')}
+          >
+            <PaperProfileIcon name="align-horizontal" />
+            <span>{t('studio.inspector.centerH')}</span>
+          </button>
+          <button
+            type="button"
+            className="pp-props__center-btn"
+            aria-label={t('page.paperProfiles.centerVertically')}
+            title={t('page.paperProfiles.centerVertically')}
+            onClick={() => editor.centerField(field.id, 'vertical')}
+          >
+            <PaperProfileIcon name="align-vertical" />
+            <span>{t('studio.inspector.centerV')}</span>
+          </button>
+        </div>
+      </PanelSection>
+
+      <PanelSection title={t('page.paperProfiles.fieldRotation')}>
+        <RotationRow field={field} update={update} t={t} />
+      </PanelSection>
+
+      <PanelSection title={t('page.paperProfiles.fieldAlignmentSection')}>
+        <PositionTargetControl form={editor.form} target={positionTarget.target}
+          onChange={changeTarget} t={t} />
+        <PresetPad presetsLabel="page.paperProfiles.fieldAlignmentSection"
+          hint={t('page.paperProfiles.positionPresetHint')}
+          disabled={!measureSelection || Boolean(field.locked)}
+          onPreset={applyPreset} t={t} activePreset={activePreset} />
+      </PanelSection>
+
+      <PanelSection title={t('page.paperProfiles.anchorSection')}>
+        <div className="pp-props__anchor-card">
+          <AnchorControl field={field} t={t} onToggle={toggleAnchor}
+            disabled={!measureSelection || Boolean(field.locked)} />
         </div>
       </PanelSection>
 

@@ -35,6 +35,8 @@ import { DynamicArrayHelp } from './studio/DynamicArrayHelp.js';
 import { StudioRail } from './studio/StudioRail.js';
 import { StudioToolbar } from './studio/StudioToolbar.js';
 import { CanvasSelectionBar } from './studio/CanvasSelectionBar.js';
+import { CanvasInlineEditor } from './studio/CanvasInlineEditor.js';
+import { CanvasTransformHud } from './studio/CanvasTransformHud.js';
 import { PresetMenu } from './components/PresetMenu.js';
 import { CanvasViewControls } from './components/CanvasToolbar.js';
 import { getStudioZoomCommands, canvasZoomLimits, useStudioZoomReadout } from './hooks/useCanvasViewport.js';
@@ -146,6 +148,7 @@ export function PaperStudio({
   const [inspectorWidth, setInspectorWidth] = useState(INSPECTOR_MIN_PX);
   const [split, setSplit] = useState(0.5);
   const [focusMode, setFocusMode] = useState(false);
+  const [inlineEditFieldId, setInlineEditFieldId] = useState<string | null>(null);
   const zoom = useStudioZoomReadout();
   // The production preview memo depends on this object's identity: rebuilding it per
   // render reloaded the sandboxed iframe on every pointer move (the flicker).
@@ -199,6 +202,20 @@ export function PaperStudio({
   const contextLabel = selectionCount === 0
     ? t('studio.inspector.paperContext')
     : selectionCount === 1 ? t('studio.inspector.elementContext') : t('studio.inspector.multiContext');
+
+  const inlineEditField = useMemo(() => {
+    if (!inlineEditFieldId) return null;
+    const found = editor.ux.dynamicFields.find((f) => f.id === inlineEditFieldId);
+    if (!found || found.locked) return null;
+    if (found.type === 'barcode' || found.type === 'qrcode' || found.type === 'shape' || found.type === 'image') return null;
+    return found;
+  }, [editor.ux.dynamicFields, inlineEditFieldId]);
+
+  useEffect(() => {
+    if (inlineEditFieldId && (!inlineEditField || editor.state.selectedFieldId !== inlineEditFieldId)) {
+      setInlineEditFieldId(null);
+    }
+  }, [editor.state.selectedFieldId, inlineEditFieldId, inlineEditField]);
 
   const layers = useMemo(() => editor.ux.dynamicFields.map((field, index) => ({
     id: field.id,
@@ -298,6 +315,9 @@ export function PaperStudio({
             onSelect={(id) => editor.selectField(id)}
             onAdd={() => editor.addField()}
             onAddTyped={(type) => editor.addField(type)}
+            onToggleLock={(id) => editor.toggleLock(id)}
+            onDuplicate={(id) => editor.duplicateField(id)}
+            onDelete={(id) => editor.deleteField(id)}
             width={railWidth}
             onWidthChange={setRailWidth}
             onClose={() => setRailOpen(false)}
@@ -316,9 +336,48 @@ export function PaperStudio({
             <PreviewPanel
               editor={editor} popups={popups} interaction={interaction}
               options={options} setOptions={setOptions} sheetRef={sheetRef}
-              artwork={artwork} layoutDiagnostic={layoutDiagnostic} t={t}
+              artwork={artwork} layoutDiagnostic={layoutDiagnostic}
+              onFieldDoubleClick={(id) => setInlineEditFieldId(id)}
+              t={t}
             />
-            <CanvasSelectionBar editor={editor} t={t} />
+            {inlineEditField ? (
+              <CanvasInlineEditor
+                field={inlineEditField}
+                onCommit={(id, defaultValue) => editor.updateField(id, { defaultValue })}
+                onCancel={(id, defaultValue) => editor.updateField(id, { defaultValue })}
+                onClose={() => setInlineEditFieldId(null)}
+                t={t}
+              />
+            ) : (
+              <CanvasSelectionBar
+                editor={editor}
+                onStartInlineEdit={(id) => setInlineEditFieldId(id)}
+                t={t}
+              />
+            )}
+            <CanvasTransformHud editor={editor} interaction={interaction} t={t} />
+            {editor.ux.dynamicFields.length === 0 && mode !== 'output' && (
+              <div className="pp-studio__empty-guide" onPointerDown={(event) => event.stopPropagation()}>
+                <div className="pp-studio__empty-copy">
+                  <strong>{t('studio.emptyCanvas.title')}</strong>
+                  <span>{t('studio.emptyCanvas.hint')}</span>
+                </div>
+                <div className="pp-studio__empty-actions">
+                  <button type="button" className="pp-studio__empty-btn" onClick={() => editor.addField('text')}>
+                    <PaperProfileIcon name="type" />
+                    <span>{t('studio.elements.text')}</span>
+                  </button>
+                  <button type="button" className="pp-studio__empty-btn" onClick={() => editor.addField('barcode')}>
+                    <PaperProfileIcon name="barcode" />
+                    <span>{t('studio.elements.barcode')}</span>
+                  </button>
+                  <button type="button" className="pp-studio__empty-btn" onClick={() => editor.addField('qrcode')}>
+                    <PaperProfileIcon name="qrcode" />
+                    <span>{t('studio.elements.qrcode')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
           {mode === 'split' && (
             <div

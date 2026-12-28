@@ -76,8 +76,8 @@ export function StudioInspector({
         </IconButton>
       </div>
       <div className="pp-studio__inspector-body">
-        {help}
         {children}
+        {help}
         {advanced && (
           <details className="pp-studio__disclosure">
             <summary>{t('studio.inspector.advanced')}</summary>

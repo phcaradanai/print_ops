@@ -17,7 +17,7 @@ import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
 import { perfBegin, perfEnd, perfEndCycle, perfSpan } from '../model/perfTrace.js';
 
-export function PreviewPanel({ editor, popups, interaction, options, setOptions, sheetRef, artwork, layoutDiagnostic = null, t }: {
+export function PreviewPanel({ editor, popups, interaction, options, setOptions, sheetRef, artwork, layoutDiagnostic = null, onFieldDoubleClick, t }: {
   editor: PaperProfileEditor;
   popups: PaperProfilePopups;
   interaction: ReturnType<typeof useCanvasInteraction>;
@@ -27,6 +27,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   artwork?: { objectUrl: string; fitMode: 'contain' | 'cover' | 'stretch' };
   /** Shared layout diagnostic, for the canvas boundary highlight. */
   layoutDiagnostic?: PaperLayoutDiagnostic | null;
+  onFieldDoubleClick?: (id: string) => void;
   t: Translate;
 }) {
   const __ppRenderStart = perfBegin('PreviewPanel');
@@ -253,6 +254,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
                     onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale, snapGesture, viewRotation)}
                     onFieldResizePointerDown={(event, id) => interaction.startResize(event, id, effectiveScale, sheetRef.current, snapGesture, viewRotation)}
                     onFieldRotatePointerDown={(event, id) => interaction.startRotate(event, id, sheetRef.current, effectiveScale, snapGesture, viewRotation)}
+                    onFieldDoubleClick={onFieldDoubleClick}
                     rotationPreview={interaction.rotationPreview}
                   onFieldSelect={(id, event) => {
                     // Modifier clicks already toggled the selection on pointerdown; a

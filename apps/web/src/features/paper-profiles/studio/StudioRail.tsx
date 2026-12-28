@@ -1,7 +1,6 @@
 /**
  * Left Studio Rail: Canva-style Quick Elements insert grid above the Figma
- * Layers stack. Collapsible and resizable; the header's last button stays the
- * collapse control for Playwright & responsive tests.
+ * Layers stack with hover/selected layer quick actions (Lock / Duplicate / Delete).
  */
 
 import { useCallback, useRef } from 'react';
@@ -40,12 +39,24 @@ const LAYER_ICON_BY_TYPE: Record<string, PaperProfileIconName> = {
 };
 
 export function StudioRail({
-  layers, onSelect, onAdd, onAddTyped, width, onWidthChange, onClose,
+  layers,
+  onSelect,
+  onAdd,
+  onAddTyped,
+  onToggleLock,
+  onDuplicate,
+  onDelete,
+  width,
+  onWidthChange,
+  onClose,
 }: {
   layers: StudioLayerItem[];
   onSelect: (id: string) => void;
   onAdd: () => void;
   onAddTyped?: (type: DynamicFieldType) => void;
+  onToggleLock?: (id: string) => void;
+  onDuplicate?: (id: string) => void;
+  onDelete?: (id: string) => void;
   width: number;
   onWidthChange: (width: number) => void;
   onClose: () => void;
@@ -67,6 +78,8 @@ export function StudioRail({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   }, [onWidthChange, width]);
+
+  const hasLayerActions = Boolean(onToggleLock || onDuplicate || onDelete);
 
   return (
     <aside className="pp-studio__rail" aria-label={t('studio.layers.title')} ref={railRef} style={{ width }}>
@@ -113,7 +126,11 @@ export function StudioRail({
             {layers.map((layer) => {
               const iconName = LAYER_ICON_BY_TYPE[layer.type] ?? 'type';
               return (
-                <li key={layer.id}>
+                <li
+                  key={layer.id}
+                  className="pp-studio__layer-item"
+                  data-selected={layer.selected ? 'true' : undefined}
+                >
                   <button
                     type="button"
                     role="option"
@@ -126,12 +143,50 @@ export function StudioRail({
                       <PaperProfileIcon name={iconName} />
                     </span>
                     <span className="pp-studio__layer-name" title={layer.name}>{layer.name}</span>
-                    {layer.locked && (
+                    {layer.locked && !hasLayerActions && (
                       <span className="pp-studio__layer-lock" aria-label={t('studio.layers.lock')}>
                         <PaperProfileIcon name="lock" />
                       </span>
                     )}
                   </button>
+                  {hasLayerActions && (
+                    <div className="pp-studio__layer-actions" data-locked={layer.locked ? 'true' : undefined}>
+                      {onToggleLock && (
+                        <button
+                          type="button"
+                          className="pp-studio__layer-act"
+                          aria-pressed={Boolean(layer.locked)}
+                          aria-label={t(layer.locked ? 'studio.layers.unlock' : 'studio.layers.lock')}
+                          title={t(layer.locked ? 'studio.layers.unlock' : 'studio.layers.lock')}
+                          onClick={() => onToggleLock(layer.id)}
+                        >
+                          <PaperProfileIcon name={layer.locked ? 'lock' : 'unlock'} />
+                        </button>
+                      )}
+                      {onDuplicate && (
+                        <button
+                          type="button"
+                          className="pp-studio__layer-act"
+                          aria-label={t('page.paperProfiles.duplicateField')}
+                          title={t('page.paperProfiles.duplicateField')}
+                          onClick={() => onDuplicate(layer.id)}
+                        >
+                          <PaperProfileIcon name="copy" />
+                        </button>
+                      )}
+                      {onDelete && (
+                        <button
+                          type="button"
+                          className="pp-studio__layer-act pp-studio__layer-act--danger"
+                          aria-label={t('page.paperProfiles.remove')}
+                          title={t('page.paperProfiles.remove')}
+                          onClick={() => onDelete(layer.id)}
+                        >
+                          <PaperProfileIcon name="trash" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </li>
               );
             })}

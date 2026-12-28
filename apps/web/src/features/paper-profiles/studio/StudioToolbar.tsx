@@ -59,6 +59,7 @@ export function StudioToolbar({
   // inspector and allowed two popovers (this one and Presets) to be open at
   // once. Every dismissal path now closes it.
   const menuRef = useRef<HTMLDetailsElement>(null);
+  const shortcutsRef = useRef<HTMLDetailsElement>(null);
   const closeMenu = useCallback((restoreFocus = false) => {
     const menu = menuRef.current;
     if (!menu?.open) return;
@@ -67,18 +68,34 @@ export function StudioToolbar({
       requestAnimationFrame(() => menu.querySelector<HTMLElement>('summary')?.focus());
     }
   }, []);
+  const closeShortcuts = useCallback((restoreFocus = false) => {
+    const popover = shortcutsRef.current;
+    if (!popover?.open) return;
+    popover.open = false;
+    if (restoreFocus) {
+      requestAnimationFrame(() => popover.querySelector<HTMLElement>('summary')?.focus());
+    }
+  }, []);
   useEffect(() => {
-    const menu = menuRef.current;
-    if (!menu) return undefined;
     const onPointerDown = (event: PointerEvent) => {
-      if (!menu.open) return;
-      if (event.target instanceof Node && !menu.contains(event.target)) menu.open = false;
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (menuRef.current?.open && !menuRef.current.contains(target)) menuRef.current.open = false;
+      if (shortcutsRef.current?.open && !shortcutsRef.current.contains(target)) shortcutsRef.current.open = false;
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!menu.open || event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeMenu(true);
+      if (event.key !== 'Escape') return;
+      if (menuRef.current?.open) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu(true);
+        return;
+      }
+      if (shortcutsRef.current?.open) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeShortcuts(true);
+      }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
@@ -86,9 +103,18 @@ export function StudioToolbar({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [closeMenu]);
-  // A mode switch is a document-level action that leaves the menu meaningless.
-  useEffect(() => { closeMenu(); }, [mode, closeMenu]);
+  }, [closeMenu, closeShortcuts]);
+  useEffect(() => { closeMenu(); closeShortcuts(); }, [mode, closeMenu, closeShortcuts]);
+
+  const shortcuts: ReadonlyArray<{ kbd: string; desc: string }> = [
+    { kbd: t('studio.shortcuts.doubleClick'), desc: t('studio.shortcuts.doubleClickDesc') },
+    { kbd: t('studio.shortcuts.nudge'), desc: t('studio.shortcuts.nudgeDesc') },
+    { kbd: t('studio.shortcuts.duplicate'), desc: t('studio.shortcuts.duplicateDesc') },
+    { kbd: t('studio.shortcuts.undoRedo'), desc: t('studio.shortcuts.undoRedoDesc') },
+    { kbd: t('studio.shortcuts.pan'), desc: t('studio.shortcuts.panDesc') },
+    { kbd: t('studio.shortcuts.zoom'), desc: t('studio.shortcuts.zoomDesc') },
+    { kbd: t('studio.shortcuts.delete'), desc: t('studio.shortcuts.deleteDesc') },
+  ];
   const modeLabel = (value: StudioMode) => (value === 'design'
     ? t('studio.mode.design')
     : value === 'output' ? t('studio.mode.preview') : t('studio.mode.split'));
@@ -150,6 +176,22 @@ export function StudioToolbar({
         >
           <PaperProfileIcon name="expand" />
         </IconButton>
+        <details className="pp-studio__shortcuts" ref={shortcutsRef}>
+          <summary aria-label={t('studio.shortcuts.title')} title={t('studio.shortcuts.title')}>
+            <span aria-hidden="true">?</span>
+          </summary>
+          <div className="pp-studio__shortcuts-sheet">
+            <div className="pp-studio__shortcuts-head">{t('studio.shortcuts.title')}</div>
+            <dl className="pp-studio__shortcuts-list">
+              {shortcuts.map((item) => (
+                <div key={item.kbd} className="pp-studio__shortcuts-row">
+                  <dt><kbd>{item.kbd}</kbd></dt>
+                  <dd>{item.desc}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </details>
         <details className="pp-studio__menu" ref={menuRef}>
           <summary aria-label={t('studio.menu.label')} title={t('studio.menu.label')}>
             <PaperProfileIcon name="more" />

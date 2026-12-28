@@ -1,5 +1,14 @@
 # Refinement progress
 
+## 2026-12-28 — Paper Profile Studio UX Pass (Inline Canvas Editing, Transform HUD, Quick Colors, Layer Actions & Shortcuts)
+
+Deepened operator ergonomics across the Paper Profile Studio (`apps/web/src/features/paper-profiles/`) while preserving all layout contracts:
+
+- **Double-Click Inline Canvas Editing (`CanvasInlineEditor.tsx`, `PaperCanvas.tsx`, `PreviewPanel.tsx`, `CanvasSelectionBar.tsx`)** — Double-clicking any unlocked text/date/number field (or clicking Edit in the floating Canva bar) opens a focused live input that updates the canvas in real time, confirms on `Enter`, and restores the original text on `Escape`.
+- **Live Obsidian Transform HUD (`CanvasTransformHud.tsx`, `PaperStudio.tsx`)** — Displays live millimetre `X / Y`, `W × H` / `pt`, or `⟳ deg°` feedback plus a `Snapped` badge during canvas drag/resize/rotate gestures without duplicating the status footer.
+- **Operator-First Inspector & 1-Click Color Dots (`PropertiesPanel.tsx`, `StudioInspector.tsx`, `studio-workspace.css`)** — Moved Content, Typography, Text Alignment, and Appearance (with 6 one-click quick ink swatches alongside 24×24 px hex chips) above Position/Rotation/Anchor; relocated `DynamicArrayHelp` below primary controls; fixed `"p\nt"` prefix wrapping; and upgraded Center-H / Center-V to full-label pill buttons.
+- **Layer Hover Actions, Empty Onboarding & Shortcuts (`StudioRail.tsx`, `StudioToolbar.tsx`, `PaperStudio.tsx`)** — Added hover/selected Lock, Duplicate, and Delete quick buttons per layer row (collapsed cleanly under narrow rails), an empty-canvas quick-start strip (`+ Text`, `+ Barcode`, `+ QR`), and a toolbar `?` Keyboard Shortcuts cheatsheet popover.
+
 ## 2026-12-28 — Paper Profile Studio: Figma/Canva Overhaul (Inverse-Scaled Handles, Elements Rail, Floating Bar & Inspector)
 
 Redesigned Paper Profile Studio (`apps/web/src/features/paper-profiles/`) using Figma and Canva patterns while preserving all unit/E2E contracts:

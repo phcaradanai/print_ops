@@ -603,6 +603,7 @@ export interface CanvasFieldProps {
   canResize: boolean;
   onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>, id: string) => void;
   onSelect: (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => void;
+  onDoubleClick?: (id: string) => void;
   onNudge?: (id: string, deltaVisualXmm: number, deltaVisualYmm: number) => void;
   onResizeStart?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
   /**
@@ -665,6 +666,7 @@ export const CanvasField = memo(function CanvasField({
   canResize,
   onPointerDown,
   onSelect,
+  onDoubleClick,
   onNudge,
   onResizeStart,
   rotationPreview,
@@ -743,6 +745,10 @@ export const CanvasField = memo(function CanvasField({
       disabled={!interactive}
       onPointerDown={interactive ? (event) => onPointerDown(event, field.id) : undefined}
       onClick={interactive ? (event) => onSelect(field.id, event) : undefined}
+      onDoubleClick={interactive && !locked && !symbol && onDoubleClick ? (event) => {
+        event.stopPropagation();
+        onDoubleClick(field.id);
+      } : undefined}
       onKeyDown={onNudge ? (event) => {
         const stepMm = event.shiftKey ? 1 : 0.1;
         const delta = event.key === 'ArrowLeft' ? [-stepMm, 0]
@@ -910,6 +916,7 @@ export function PaperCanvas({
   selectedFieldIds,
   onFieldPointerDown,
   onFieldSelect,
+  onFieldDoubleClick,
   onFieldNudge,
   onFieldResizePointerDown,
   onFieldRotatePointerDown,
@@ -935,6 +942,7 @@ export function PaperCanvas({
   selectedFieldIds?: string[];
   onFieldPointerDown?: (event: ReactPointerEvent<HTMLButtonElement>, id: string) => void;
   onFieldSelect?: (id: string, event?: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => void;
+  onFieldDoubleClick?: (id: string) => void;
   onFieldNudge?: (id: string, deltaVisualXmm: number, deltaVisualYmm: number) => void;
   onFieldResizePointerDown?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
   onFieldRotatePointerDown?: (event: ReactPointerEvent<HTMLElement>, id: string) => void;
@@ -997,6 +1005,7 @@ export function PaperCanvas({
   const fieldHandlersRef = useRef({
     onFieldPointerDown,
     onFieldSelect,
+    onFieldDoubleClick,
     onFieldNudge,
     onFieldResizePointerDown,
     onFieldRotatePointerDown,
@@ -1004,6 +1013,7 @@ export function PaperCanvas({
   fieldHandlersRef.current = {
     onFieldPointerDown,
     onFieldSelect,
+    onFieldDoubleClick,
     onFieldNudge,
     onFieldResizePointerDown,
     onFieldRotatePointerDown,
@@ -1013,6 +1023,9 @@ export function PaperCanvas({
   }, []);
   const handleFieldSelect = useCallback((id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
     fieldHandlersRef.current.onFieldSelect?.(id, event);
+  }, []);
+  const handleFieldDoubleClick = useCallback((id: string) => {
+    fieldHandlersRef.current.onFieldDoubleClick?.(id);
   }, []);
   const handleFieldNudge = useCallback((id: string, deltaVisualXmm: number, deltaVisualYmm: number) => {
     fieldHandlersRef.current.onFieldNudge?.(id, deltaVisualXmm, deltaVisualYmm);
@@ -1253,6 +1266,7 @@ export function PaperCanvas({
             canResize={canResize}
             onPointerDown={handleFieldPointerDown}
             onSelect={handleFieldSelect}
+            onDoubleClick={onFieldDoubleClick ? handleFieldDoubleClick : undefined}
             rotationPreview={rotationPreview && rotationPreview.id === f.id ? rotationPreview.degrees : undefined}
             onNudge={onFieldNudge ? handleFieldNudge : undefined}
             onResizeStart={canResize ? handleFieldResizeStart : undefined}
