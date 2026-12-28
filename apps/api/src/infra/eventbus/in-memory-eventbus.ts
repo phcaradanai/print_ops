@@ -15,6 +15,7 @@ import type { AnyDomainEvent, EventBusPort, EventHandler } from '@printerops/dom
  */
 export class InMemoryEventBus implements EventBusPort {
   private handlers = new Map<string, EventHandler[]>();
+  private wildcardHandlers = new Set<EventHandler<AnyDomainEvent>>();
   private inFlight = new Set<Promise<void>>();
   private onHandlerError?: (event: AnyDomainEvent, err: unknown) => void;
 
@@ -23,7 +24,10 @@ export class InMemoryEventBus implements EventBusPort {
   }
 
   publish(event: AnyDomainEvent): void {
-    const handlers = this.handlers.get(event.eventType) ?? [];
+    const handlers = [
+      ...(this.handlers.get(event.eventType) ?? []),
+      ...this.wildcardHandlers,
+    ];
     for (const handler of handlers) {
       let result: void | Promise<void>;
       try {
@@ -51,6 +55,17 @@ export class InMemoryEventBus implements EventBusPort {
     const existing = this.handlers.get(eventType) ?? [];
     existing.push(handler as EventHandler);
     this.handlers.set(eventType, existing);
+  }
+
+  /**
+   * Subscribe to every published domain event, returning an unsubscribe callback.
+   * Intended for long-lived streams (such as SSE clients) that disconnect.
+   */
+  subscribeAll(handler: EventHandler<AnyDomainEvent>): () => void {
+    this.wildcardHandlers.add(handler);
+    return () => {
+      this.wildcardHandlers.delete(handler);
+    };
   }
 
   /**

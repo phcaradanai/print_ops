@@ -103,6 +103,7 @@ import { exportRoutes } from './routes/export.routes.js';
 import { v1PrintJobRoutes } from './routes/v1/print-jobs.routes.js';
 import { v1PrinterPrintRoutes } from './routes/v1/printer-print.routes.js';
 import { v1PrinterRoutes } from './routes/v1/printers.routes.js';
+import { v1EventsRoutes } from './routes/v1/events.routes.js';
 import { v1ExportRoutes } from './routes/v1/exports.routes.js';
 import { v1RunnerPrinterRoutes } from './routes/v1/runner-printers.routes.js';
 import { v1NetworkPrinterSearchRoutes } from './routes/v1/network-printer-search.routes.js';
@@ -622,7 +623,7 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
 
   // Services
   const createPrinter = new CreatePrinterService(printerRepo, eventBus, auditRepo);
-  const getPrinterStatus = new GetPrinterStatusService(printerRepo, registry);
+  const getPrinterStatus = new GetPrinterStatusService(printerRepo, registry, eventBus);
   const cupsProvisioning = cups
     ? new CupsProvisioningService(cups, printerRepo, createPrinter, auditRepo)
     : undefined;
@@ -1565,6 +1566,7 @@ export async function buildApp(opts: { jwtSecret?: string } = {}) {
       runtimeArchitecture,
     });
     await v1PrinterRoutes(v1, { printers: printerRepo, getPrinterStatus, apiKeyHook });
+    await v1EventsRoutes(v1, { eventBus, apiKeyHook, corsOrigin });
     await v1ExportRoutes(v1, { exportJobs, audit: auditRepo, exporter, apiKeyHook });
     await v1RunnerPrinterRoutes(v1, { discoveredPrinters: discoveredPrinterRepo, syncDiscovery, registerDiscovered });
     await v1NetworkPrinterSearchRoutes(v1, { searches: networkSearches });

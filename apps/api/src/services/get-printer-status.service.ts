@@ -1,14 +1,16 @@
 import type {
+  EventBusPort,
   PrinterRepositoryPort,
   PrinterStatus,
 } from '@printerops/domain';
 import type { AdapterRegistry } from '@printerops/adapters';
-import { NotFoundError } from '@printerops/shared';
+import { generateId, NotFoundError } from '@printerops/shared';
 
 export class GetPrinterStatusService {
   constructor(
     private printers: PrinterRepositoryPort,
-    private registry: AdapterRegistry
+    private registry: AdapterRegistry,
+    private events?: EventBusPort,
   ) {}
 
   async execute(printerId: string): Promise<PrinterStatus> {
@@ -25,6 +27,22 @@ export class GetPrinterStatusService {
     });
 
     await this.printers.update(printerId, { status });
+    if (this.events) {
+      const eventId = generateId();
+      void this.events.publish({
+        eventId,
+        eventType: 'PrinterStatusObserved',
+        traceId: eventId,
+        correlationId: printerId,
+        occurredAt: new Date(),
+        printerId,
+        printerCode: printer.code,
+        statusCode: status.code,
+        detected: status.detected,
+        workOffline: status.workOffline,
+        rawState: status.rawState,
+      });
+    }
     return status;
   }
 }

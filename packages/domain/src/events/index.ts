@@ -12,6 +12,16 @@ export interface PrinterRegistered extends DomainEvent {
   printerName: string;
 }
 
+export interface PrinterStatusObserved extends DomainEvent {
+  eventType: 'PrinterStatusObserved';
+  printerId: string;
+  printerCode?: string;
+  statusCode: string;
+  detected?: boolean;
+  workOffline?: boolean | null;
+  rawState?: string;
+}
+
 export interface JobAccepted extends DomainEvent {
   eventType: 'JobAccepted';
   jobId: string;
@@ -190,6 +200,7 @@ export interface TraceRecorded extends DomainEvent {
 
 export type AnyDomainEvent =
   | PrinterRegistered
+  | PrinterStatusObserved
   | JobAccepted
   | JobCreated
   | JobValidated
