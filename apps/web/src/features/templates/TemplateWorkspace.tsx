@@ -8,6 +8,7 @@ import {
 import { TransferIcon } from '../../components/TransferIcon.js';
 import { TemplateIcon } from './components/TemplateIcon.js';
 import { TemplateLibrary } from './components/TemplateLibrary.js';
+import { TemplateStarterShelf } from './components/TemplateStarterShelf.js';
 import { TemplateEditor } from './components/TemplateEditor.js';
 import { TemplatePreview } from './components/TemplatePreview.js';
 import { sanitizePreviewHtml } from '../../lib/previewHtml.js';
@@ -142,7 +143,10 @@ export function TemplateWorkspaceInner() {
           </WorkspaceSplit>
         </Stack>
       ) : (
-        <TemplateLibrary />
+        <Stack gap="lg">
+          <TemplateStarterShelf />
+          <TemplateLibrary />
+        </Stack>
       )}
 
       <Dialog

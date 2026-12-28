@@ -6,6 +6,9 @@ import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
 import { connectionTypeLabel } from '../lib/deviceHealth.js';
 import { NetworkPrinterSearch } from '../features/printer-discovery/network-printer-search.js';
+import { SpatialStatStrip } from '../components/spatial/index.js';
+import { PrinterHardwareVisual } from '../components/hardware/index.js';
+import './discoveredPrinters.css';
 import {
   Alert,
   Badge,
@@ -140,6 +143,64 @@ export default function DiscoveredPrinters() {
 
       {!printersResource.loading && printersResource.error == null && printers.length === 0 && (
         <EmptyState title={t('page.discovery.empty')} />
+      )}
+
+      {printers.length > 0 && (
+        <div className="dp-visual-section">
+          <SpatialStatStrip
+            label={t('page.discovery.visual.title')}
+            items={[
+              { label: t('page.discovery.visual.totalFound'), value: printers.length, tone: 'obsidian' },
+              {
+                label: t('page.discovery.visual.readyToAdd'),
+                value: unregisteredCount,
+                tone: unregisteredCount > 0 ? 'warn' : 'ok',
+              },
+              { label: t('page.discovery.visual.alreadyAdded'), value: registeredCount, tone: 'ok' },
+            ]}
+          />
+
+          {visiblePrinters.length > 0 && (
+            <div className="dp-visual-grid" role="region" aria-label={t('page.discovery.visual.title')}>
+              {visiblePrinters.slice(0, 6).map((p) => {
+                const connLabel = connectionTypeLabel(p.connectionType);
+                const cardLabel = `${connLabel} · ${p.localPrinterName}`;
+                return (
+                  <div key={`card-${p.id}`} className="dp-visual-card">
+                    <PrinterHardwareVisual
+                      compact
+                      inference={{
+                        name: p.localPrinterName,
+                        protocol: p.connectionType,
+                        language: p.driverName,
+                      }}
+                      condition={p.registeredPrinterId ? 'ONLINE' : 'UNKNOWN'}
+                    />
+                    <h3 className="dp-visual-card__title" title={cardLabel}>{cardLabel}</h3>
+                    <div className="dp-visual-card__meta" title={p.driverName || p.portName || '—'}>
+                      {p.driverName || p.portName || '—'}
+                    </div>
+                    <div className="dp-visual-card__foot">
+                      <Badge>{connLabel}</Badge>
+                      {p.registeredPrinterId ? (
+                        <Badge tone="success">{t('page.discovery.visual.registeredTag')}</Badge>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          busy={register.pending}
+                          onClick={() => setPendingRegister(p)}
+                        >
+                          {t('page.discovery.visual.quickAdd')}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       )}
 
       {printers.length > 0 && (

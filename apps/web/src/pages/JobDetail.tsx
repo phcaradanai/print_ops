@@ -6,6 +6,9 @@ import { useHasPermission } from '../api/session.js';
 import { useLocale } from '../i18n/index.js';
 import { useApiResource } from '../hooks/useApiResource.js';
 import { useApiAction } from '../hooks/useApiAction.js';
+import { useLivePrintEvents } from '../hooks/useLivePrintEvents.js';
+import { JobFlowTrack, PrinterHardwareVisual } from '../components/hardware/index.js';
+import './jobDetailHero.css';
 import { shouldPollJobDetail, type JobDetailPollingInput } from '../lib/jobDetailPolling.js';
 import {
   getJobVerdict,
@@ -1162,6 +1165,27 @@ export default function JobDetail() {
     deliveriesResource.refresh();
   }, [jobResource.refresh, traceResource.refresh, deliveriesResource.refresh]);
 
+  const {
+    connectionState,
+    activeJobsByPrinter,
+    printerStatusOverrides,
+    subscribe,
+  } = useLivePrintEvents();
+
+  useEffect(() => {
+    if (!id) return undefined;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsub = subscribe((event) => {
+      if (event.jobId !== id) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => refreshAll(), 350);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      unsub();
+    };
+  }, [id, refreshAll, subscribe]);
+
   // First load still running: a spinner is honest here.
   if (!job && jobResource.loading) {
     return (
@@ -1277,6 +1301,16 @@ export default function JobDetail() {
     );
   }
 
+  const livePrinterJob = activeJobsByPrinter[job.printerId];
+  const liveStatus = (livePrinterJob && livePrinterJob.jobId === job.id)
+    ? livePrinterJob.status
+    : job.status;
+  const liveHardwareCondition = printerStatusOverrides[job.printerId]?.statusCode
+    ?? (liveStatus === 'FAILED' ? 'ERROR' : 'ONLINE');
+  const activeHardwareJob = liveStatus === 'PRINTING' || liveStatus === 'DISPATCHED'
+    ? { jobId: job.id, status: liveStatus, updatedAt: Date.now() }
+    : null;
+
   return (
     <PageLayout
       className="job-detail"
@@ -1342,6 +1376,48 @@ export default function JobDetail() {
           }
           actions={verdictActions.length > 0 ? verdictActions : undefined}
         />
+
+        {/* Live 3-stage print pipeline & hardware destination twin */}
+        <div className="jd-twin-hero" role="region" aria-label={t('page.jobDetail.twin.title')}>
+          <div className="jd-twin-hero__visual">
+            <PrinterHardwareVisual
+              compact
+              inference={{ name: job.printerCode ?? job.printerId }}
+              condition={liveHardwareCondition}
+              activeJob={activeHardwareJob}
+            />
+          </div>
+          <div className="jd-twin-hero__panel">
+            <div className="jd-twin-hero__head">
+              <h2 className="jd-twin-hero__title">{t('page.jobDetail.twin.title')}</h2>
+              <span className={`jd-twin-hero__live${connectionState === 'live' ? ' jd-twin-hero__live--ok' : ''}`}>
+                <span className="jd-twin-hero__live-dot" aria-hidden="true" />
+                <span>{t(`live.stream.${connectionState}`)}</span>
+              </span>
+            </div>
+            <JobFlowTrack status={liveStatus} surface="obsidian" />
+            <div className="jd-twin-hero__meta">
+              <div className="jd-twin-hero__chips">
+                <span className="jd-twin-hero__chip">
+                  {`${t('page.jobDetail.twin.destinationLabel')}: ${job.printerCode ?? job.printerId}`}
+                </span>
+                {template && (
+                  <span className="jd-twin-hero__chip">
+                    {`${t('page.jobDetail.twin.templateLabel')}: ${template}`}
+                  </span>
+                )}
+                {typeof job.copies === 'number' && job.copies > 0 && (
+                  <span className="jd-twin-hero__chip">
+                    {t('page.jobDetail.twin.copiesLabel').replace('{count}', String(job.copies))}
+                  </span>
+                )}
+              </div>
+              <Link className="jd-twin-hero__printer-link" to={`/printers/${job.printerId}`}>
+                {t('page.jobDetail.twin.openPrinter')}
+              </Link>
+            </div>
+          </div>
+        </div>
 
         {/* The failure's own words + operator physical troubleshooting advice */}
         {job.errorCode && (

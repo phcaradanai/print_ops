@@ -1,0 +1,104 @@
+.tpl-starter-shelf {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  padding: var(--spacing-lg);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-lg);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.tpl-starter-shelf__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.tpl-starter-shelf__title {
+  margin: 0;
+  color: var(--neutral-deep);
+  font-size: var(--font-subheading-size);
+  font-weight: 700;
+}
+
+.tpl-starter-shelf__subtitle {
+  margin: 2px 0 0;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.45;
+}
+
+.tpl-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(15.5rem, 1fr));
+  gap: var(--spacing-md);
+}
+
+.tpl-starter-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-md);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-lg);
+  background: var(--neutral-paper);
+  text-align: start;
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.tpl-starter-card:hover {
+  border-color: var(--accent);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-subtle);
+}
+
+.tpl-starter-card__preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 5.75rem;
+  padding: var(--spacing-sm);
+  border-radius: var(--rounded-md);
+  border: 1px solid var(--neutral-border);
+  background: var(--neutral-surface);
+}
+
+.tpl-starter-card__svg {
+  display: block;
+  width: auto;
+  height: 4.5rem;
+  max-width: 100%;
+}
+
+.tpl-starter-card__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-xs);
+}
+
+.tpl-starter-card__title {
+  margin: 0;
+  color: var(--neutral-deep);
+  font-size: var(--font-body-size);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.tpl-starter-card__desc {
+  margin: 0;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.45;
+  flex: 1 1 auto;
+}
+
+.tpl-starter-card__action {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: var(--spacing-xs);
+}

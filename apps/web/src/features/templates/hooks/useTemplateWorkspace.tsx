@@ -104,6 +104,7 @@ interface TemplateWorkspaceState {
   importTemplates: (file: File) => Promise<void>;
   startEdit: (tpl: Template) => void;
   newTemplate: () => void;
+  newTemplateFromPreset: (preset: Partial<typeof EMPTY_FORM>) => void;
   requestCloseWorkspace: () => void;
   closeWorkspace: () => void;
 }
@@ -133,6 +134,7 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
     [canCreate, canUpdate, canPublish, canDelete],
   );
   const [form, setForm] = useState({ ...EMPTY_FORM });
+  const [presetBaseline, setPresetBaseline] = useState<typeof EMPTY_FORM | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -180,7 +182,7 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
     engine: editingTemplate.engine,
     content: editingTemplate.content,
     paperProfileId: editingTemplate.paperProfileId ?? '',
-  } : EMPTY_FORM, [editingTemplate]);
+  } : (presetBaseline ?? EMPTY_FORM), [editingTemplate, presetBaseline]);
 
   const formDirty = Object.keys(EMPTY_FORM).some((key) => form[key as keyof typeof form] !== baselineForm[key as keyof typeof baselineForm]);
 
@@ -285,6 +287,7 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
       }
       previewRequestIdRef.current += 1;
       setForm({ ...EMPTY_FORM });
+      setPresetBaseline(null);
       setEditingId(null);
       await load();
       setWorkspaceOpen(false);
@@ -304,6 +307,7 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
     setPreviewHtml('');
     setPreviewNote('');
     setPreviewError('');
+    setPresetBaseline(null);
     setForm({
       templateCode: tpl.templateCode,
       name: tpl.name,
@@ -322,14 +326,34 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
     setPreviewHtml('');
     setPreviewNote('');
     setPreviewError('');
+    setPresetBaseline(null);
     setForm({ ...EMPTY_FORM });
   }, []);
+
+  const newTemplateFromPreset = useCallback((preset: Partial<typeof EMPTY_FORM>) => {
+    if (!canCreate) {
+      setMessage({ tone: 'error', text: t('permission.disabledHint') });
+      return;
+    }
+    previewRequestIdRef.current += 1;
+    const nextForm = { ...EMPTY_FORM, ...preset };
+    setWorkspaceOpen(true);
+    setEditingId(null);
+    setSelectedId(null);
+    setPreview(null);
+    setPreviewHtml('');
+    setPreviewNote('');
+    setPreviewError('');
+    setPresetBaseline(nextForm);
+    setForm(nextForm);
+  }, [canCreate, t]);
 
   const closeWorkspace = useCallback(() => {
     previewRequestIdRef.current += 1;
     setWorkspaceOpen(false);
     setEditingId(null);
     setSelectedId(null);
+    setPresetBaseline(null);
     setForm({ ...EMPTY_FORM });
     setPreview(null);
     setPreviewHtml('');
@@ -538,7 +562,7 @@ export function TemplateWorkspaceProvider({ children }: { children: ReactNode })
     search, setSearch, chip, setChip, sortDesc, setSortDesc, page, setPage, pageSize, setPageSize,
     pendingDelete, setPendingDelete, confirmDiscard, setConfirmDiscard,
     showLocalPreview, renderServerPreview, refreshPreview, submit, duplicate, publish,
-    confirmDelete, exportTemplates, importTemplates, startEdit, newTemplate,
+    confirmDelete, exportTemplates, importTemplates, startEdit, newTemplate, newTemplateFromPreset,
     requestCloseWorkspace, closeWorkspace
   };
 

@@ -1,0 +1,258 @@
+.spatial-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11.5rem, 1fr));
+  gap: var(--spacing-md);
+}
+
+.spatial-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--spacing-md) var(--spacing-lg);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-lg);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-subtle);
+  min-width: 0;
+}
+
+.spatial-stat--obsidian {
+  background: var(--surface-obsidian);
+  border-color: var(--surface-obsidian-border);
+  color: var(--surface-obsidian-text);
+  box-shadow: var(--shadow-obsidian);
+}
+
+.spatial-stat--ok {
+  background: color-mix(in srgb, var(--state-success-surface) 45%, var(--neutral-surface));
+}
+
+.spatial-stat--info {
+  background: color-mix(in srgb, var(--state-info-surface) 50%, var(--neutral-surface));
+}
+
+.spatial-stat--warn {
+  background: color-mix(in srgb, var(--state-warning-surface) 48%, var(--neutral-surface));
+}
+
+.spatial-stat__label {
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.spatial-stat--obsidian .spatial-stat__label,
+.spatial-stat--obsidian .spatial-stat__hint {
+  color: var(--surface-obsidian-muted);
+}
+
+.spatial-stat__value {
+  color: var(--neutral-deep);
+  font-size: var(--font-stat-size);
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.spatial-stat--obsidian .spatial-stat__value {
+  color: var(--surface-obsidian-text);
+}
+
+.spatial-stat--ok .spatial-stat__value {
+  color: var(--state-success-text);
+}
+
+.spatial-stat--info .spatial-stat__value {
+  color: var(--accent);
+}
+
+.spatial-stat--warn .spatial-stat__value {
+  color: var(--state-warning-text);
+}
+
+.spatial-stat__hint {
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.35;
+}
+
+/* 3-node Spatial Pipeline Banner */
+.spatial-pipeline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  padding: var(--spacing-lg);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-lg);
+  background: var(--neutral-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.spatial-pipeline__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.spatial-pipeline__title {
+  margin: 0;
+  color: var(--neutral-deep);
+  font-size: var(--font-subheading-size);
+  font-weight: 700;
+}
+
+.spatial-pipeline__subtitle {
+  margin: 2px 0 0;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.45;
+}
+
+.spatial-pipeline__nodes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: var(--spacing-sm);
+}
+
+.spatial-pipeline__step {
+  display: flex;
+  flex: 1 1 12rem;
+  align-items: center;
+  gap: var(--spacing-sm);
+  min-width: 0;
+}
+
+.spatial-pipeline__arrow {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: var(--font-subheading-size);
+  font-weight: 700;
+}
+
+.spatial-pipeline__node {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 3px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-paper);
+  min-width: 0;
+}
+
+.spatial-pipeline__node--accent {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--neutral-border));
+  background: var(--state-info-surface);
+}
+
+.spatial-pipeline__node-title {
+  color: var(--neutral-deep);
+  font-size: var(--font-action-size);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.spatial-pipeline__node-desc {
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.4;
+}
+
+.spatial-pipeline__node-meta {
+  color: var(--accent);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* Spatial Hero Card (Obsidian or Ceramic) */
+.spatial-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--spacing-lg);
+  padding: var(--spacing-lg);
+  border-radius: var(--rounded-hero);
+  border: 1px solid var(--neutral-border);
+}
+
+.spatial-hero--with-visual {
+  grid-template-columns: minmax(13rem, 15.5rem) minmax(0, 1fr);
+  align-items: center;
+}
+
+.spatial-hero--obsidian {
+  background: var(--surface-obsidian);
+  border-color: var(--surface-obsidian-border);
+  color: var(--surface-obsidian-text);
+  box-shadow: var(--shadow-obsidian);
+}
+
+.spatial-hero--ceramic {
+  background: var(--neutral-surface);
+  color: var(--neutral-text);
+  box-shadow: var(--shadow-card);
+}
+
+.spatial-hero__visual {
+  min-width: 0;
+}
+
+.spatial-hero__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  min-width: 0;
+}
+
+.spatial-hero__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.spatial-hero__title {
+  margin: 0;
+  color: inherit;
+  font-size: var(--font-subheading-size);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.spatial-hero__subtitle {
+  margin: 2px 0 0;
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.45;
+}
+
+.spatial-hero--obsidian .spatial-hero__subtitle {
+  color: var(--surface-obsidian-muted);
+}
+
+@media (max-width: 760px) {
+  .spatial-hero--with-visual {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .spatial-pipeline__nodes {
+    flex-direction: column;
+  }
+
+  .spatial-pipeline__step {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .spatial-pipeline__arrow {
+    align-self: center;
+    transform: rotate(90deg);
+  }
+}

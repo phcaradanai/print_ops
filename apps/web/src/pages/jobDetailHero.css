@@ -1,0 +1,112 @@
+.jd-twin-hero {
+  display: grid;
+  grid-template-columns: minmax(13rem, 15.5rem) minmax(0, 1fr);
+  gap: var(--spacing-md);
+  align-items: stretch;
+}
+
+.jd-twin-hero__visual {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+
+.jd-twin-hero__panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--spacing-md);
+  padding: var(--spacing-lg);
+  border-radius: var(--rounded-hero);
+  background: var(--surface-obsidian);
+  border: 1px solid var(--surface-obsidian-border);
+  color: var(--surface-obsidian-text);
+  box-shadow: var(--shadow-obsidian);
+  min-width: 0;
+}
+
+.jd-twin-hero__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.jd-twin-hero__title {
+  margin: 0;
+  color: var(--surface-obsidian-text);
+  font-size: var(--font-subheading-size);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.jd-twin-hero__live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 0.2rem 0.65rem;
+  border-radius: var(--rounded-pill);
+  border: 1px solid var(--surface-obsidian-border);
+  background: var(--surface-obsidian-soft);
+  color: var(--surface-obsidian-muted);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+}
+
+.jd-twin-hero__live--ok {
+  color: var(--state-success-text);
+  background: var(--state-success-surface);
+}
+
+.jd-twin-hero__live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.jd-twin-hero__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.jd-twin-hero__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-xs);
+}
+
+.jd-twin-hero__chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--rounded-pill);
+  border: 1px solid var(--surface-obsidian-border);
+  background: var(--surface-obsidian-soft);
+  color: var(--surface-obsidian-text);
+  font-size: var(--font-label-size);
+  font-weight: 500;
+}
+
+.jd-twin-hero__printer-link {
+  color: var(--surface-obsidian-text);
+  font-size: var(--font-action-size);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.jd-twin-hero__printer-link:hover {
+  color: var(--semantic-info);
+}
+
+@media (max-width: 780px) {
+  .jd-twin-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

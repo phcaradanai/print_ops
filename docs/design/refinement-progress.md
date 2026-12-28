@@ -1,5 +1,14 @@
 # Refinement progress
 
+## 2026-12-28 — Phase 7: Reusable Spatial Overview Kit, Templates Starter Shelf, Job Detail Live Twin & Discovered Printer Cards
+
+Continued full-app UX/UI coverage across the primary operator routes:
+
+- **Reusable Spatial Overview Kit (`apps/web/src/components/spatial/SpatialOverview.tsx`, `SpatialOverview.css`)** — Added token-strict `SpatialStatStrip`, `SpatialPipelineBanner` (3-node flow banner), and `SpatialHeroCard` (Obsidian & Ceramic surfaces) using `<div role="region">` landmarks so every operator screen shares one visual language without colliding with page `<section>` landmark contracts.
+- **Templates Quick-Start Shelf (`apps/web/src/features/templates/components/TemplateStarterShelf.tsx`, `hooks/useTemplateWorkspace.tsx`, `TemplateWorkspace.tsx`)** — Added template status summary KPIs plus 3 visual starter cards (Hospital Pharmacy HTML Label, ZPL Specimen/Asset Barcode Sticker, and 80 mm Thermal Receipt) that open the editor pre-filled via `newTemplateFromPreset`.
+- **Job Detail Live Pipeline & Hardware Twin (`apps/web/src/pages/JobDetail.tsx`, `jobDetailHero.css`)** — Connected `JobDetail` to `useLivePrintEvents()` for SSE-triggered status refreshes and added an Obsidian live pipeline hero with `PrinterHardwareVisual` + `JobFlowTrack` below `JobVerdictBand`.
+- **Discovered Printers Hardware Visuals (`apps/web/src/pages/DiscoveredPrinters.tsx`, `discoveredPrinters.css`)** — Added summary metrics and hardware twin preview cards with 1-click quick registration above the candidate table while keeping strict table selector labels intact (`network-printer-search.spec.ts`).
+
 ## 2026-12-25 — Phases 4–6: Spatial Bento Hub, Live Job Pipeline, Guided Printer Wizard & Web Control Spatial Fleet
 
 Completed the final three phases of the PrintOps 2026 UX/UI revamp across both Station and Web Control applications:
