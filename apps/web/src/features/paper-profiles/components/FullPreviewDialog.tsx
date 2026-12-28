@@ -19,7 +19,7 @@ import {
 } from './PaperCanvas.js';
 import { canvasViewSizeMm, docBoundsToViewBounds } from '../model/fieldGeometry.js';
 import { Button, IconButton as SharedIconButton, Input, Textarea } from '../../../components/ui/index.js';
-import { applySampleData } from '../model/sampleData.js';
+import { applySampleData, parseSamplePayload } from '../model/sampleData.js';
 import type { DynamicField } from '../model/types.js';
 import { IconButton } from './editorPrimitives.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
@@ -65,6 +65,7 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
   // Preview-only: a pasted job payload replaces the sample values; nothing is saved.
   const [sampleJson, setSampleJson] = useState('');
   const sample = useMemo(() => applySampleData(editor.ux.dynamicFields, sampleJson), [editor.ux.dynamicFields, sampleJson]);
+  const parsedSample = useMemo(() => parseSamplePayload(sampleJson), [sampleJson]);
   // True physical scale is the viewport's base scale: at 100% one millimetre on
   // the sheet is one millimetre on screen, and first paint fits the page when the
   // paper is larger than the stage.
@@ -181,6 +182,7 @@ export function FullPreviewDialog({ editor, popups, interaction, options, setOpt
                     scale={CSS_PX_PER_MM} viewRotation={viewRotation}>
                     <PaperCanvas form={editor.form} ux={{ ...editor.ux, dynamicFields: sample.fields }} scale={CSS_PX_PER_MM} sheetRef={sheetRef}
                       viewRotation={viewRotation}
+                      samplePayload={parsedSample.payload}
                       selectedFieldId={selectedFieldId}
                       selectedFieldIds={editor.selectedFieldIds}
                       onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, viewport.effectiveScale, snapGesture, viewRotation)}

@@ -105,6 +105,7 @@ export function DynamicArrayHelp({
         </div>
         <Text size="label" tone="muted">{t('page.paperProfiles.arrayHelpEmpty')}</Text>
         <Text size="label" tone="muted">{t('page.paperProfiles.arrayHelpBarcode')}</Text>
+        <Text size="label" tone="muted">{t('studio.repeatGroup.helpCrossReference')}</Text>
         <button type="button" className="pp-studio__link" onClick={onOpenFields}>
           <PaperProfileIcon name="plus" />
           <Text as="span" size="label">{t('page.paperProfiles.arrayHelpOpenFields').replace('{fields}', fieldsLabel)}</Text>

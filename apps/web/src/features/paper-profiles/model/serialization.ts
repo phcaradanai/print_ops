@@ -41,6 +41,7 @@ export interface PaperProfileExport {
       | 'flipVertical'
       | 'outputPolicy'
       | 'layout'
+      | 'repeatGroups'
       | 'fields'
     >
   >;
@@ -72,6 +73,9 @@ export function serializeProfiles(
       ...(profile.flipVertical !== undefined ? { flipVertical: profile.flipVertical } : {}),
       ...(profile.outputPolicy !== undefined ? { outputPolicy: profile.outputPolicy } : {}),
       ...(profile.layout ? { layout: { ...profile.layout } } : {}),
+      ...(profile.repeatGroups && profile.repeatGroups.length > 0
+        ? { repeatGroups: profile.repeatGroups.map((group) => ({ ...group })) }
+        : {}),
       fields: profile.fields ?? [],
     })),
   };

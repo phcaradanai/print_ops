@@ -17,7 +17,7 @@ import { PaperProfileIcon } from './PaperProfileIcon.js';
 import type { Translate } from './types.js';
 import { perfBegin, perfEnd, perfEndCycle, perfSpan } from '../model/perfTrace.js';
 
-export function PreviewPanel({ editor, popups, interaction, options, setOptions, sheetRef, artwork, layoutDiagnostic = null, onFieldDoubleClick, t }: {
+export function PreviewPanel({ editor, popups, interaction, options, setOptions, sheetRef, artwork, layoutDiagnostic = null, onFieldDoubleClick, samplePayload = null, t }: {
   editor: PaperProfileEditor;
   popups: PaperProfilePopups;
   interaction: ReturnType<typeof useCanvasInteraction>;
@@ -28,6 +28,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
   /** Shared layout diagnostic, for the canvas boundary highlight. */
   layoutDiagnostic?: PaperLayoutDiagnostic | null;
   onFieldDoubleClick?: (id: string) => void;
+  samplePayload?: Record<string, unknown> | null;
   t: Translate;
 }) {
   const __ppRenderStart = perfBegin('PreviewPanel');
@@ -249,6 +250,7 @@ export function PreviewPanel({ editor, popups, interaction, options, setOptions,
                   <PaperCanvas form={form} ux={ux} scale={scale} sheetRef={sheetRef}
                     viewRotation={viewRotation}
                     zoom={viewport.zoom}
+                    samplePayload={samplePayload}
                     selectedFieldId={editor.state.selectedFieldId}
                     selectedFieldIds={editor.selectedFieldIds}
                     onFieldPointerDown={(event, id) => interaction.startDrag(event, id, sheetRef.current, effectiveScale, snapGesture, viewRotation)}

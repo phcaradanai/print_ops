@@ -1,10 +1,10 @@
-import type { FieldRotation, PaperOutputPolicy } from '@printerops/domain';
+import type { FieldRotation, PaperOutputPolicy, PaperProfileRepeatGroup, RepeatRowDirection } from '@printerops/domain';
 
 /**
  * How an output that does not fit the fed sheet is resolved. The type is the
  * domain's, so the editor, the API and every transport whitelist one list.
  */
-export type { FieldRotation, PaperOutputPolicy };
+export type { FieldRotation, PaperOutputPolicy, PaperProfileRepeatGroup, RepeatRowDirection };
 
 export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
 export type PaperOrientation = 'portrait' | 'landscape';
@@ -112,13 +112,10 @@ export interface DynamicField {
    * re-projects the field so the named relationship survives that resize.
    */
   anchor?: FieldAnchor;
-  /**
-   * Quarter turn of this field about its own anchor, independent of the paper's
-   * rotation. The type is the domain's, so the editor, the API and every
-   * transport share one vocabulary; the canvas draws it with the shared
-   * `fieldTransformCss` / `fieldTransformOrigin` pair. Omitted means upright.
-   */
+  /** Quarter turn of this field about its own anchor, independent of the paper's rotation. */
   rotation?: FieldRotation;
+  /** Optional repeating row group id; `key` resolves relative to each array item. */
+  repeatGroupId?: string;
 }
 
 export interface PaperProfileLayout {
@@ -160,6 +157,7 @@ export interface PaperForm {
    */
   outputPolicy?: PaperOutputPolicy;
   layout?: PaperProfileLayout;
+  repeatGroups?: PaperProfileRepeatGroup[];
 }
 
 export interface PaperProfile extends Omit<PaperForm, 'rotation' | 'flipHorizontal' | 'flipVertical' | 'outputPolicy'> {

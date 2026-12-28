@@ -2,7 +2,7 @@ import { memo, useRef } from 'react';
 import { clampFontSize } from '../model/geometry.js';
 import type { DynamicField, PaperForm } from '../model/types.js';
 import type { PaperProfileEditor } from '../hooks/usePaperProfileEditor.js';
-import { Alert, Checkbox, IconButton, Input, Select } from '../../../components/ui/index.js';
+import { Alert, Badge, Checkbox, IconButton, Input, Select } from '../../../components/ui/index.js';
 import { FieldBarcodePreview, FieldTypeControls } from './PaperCanvas.js';
 import { DraftNumberInput } from './DraftNumberInput.js';
 import type { Translate } from './types.js';
@@ -69,6 +69,11 @@ function FieldCardImpl({ field, editor, form, selected, inSelection, t }: {
       onKeyDown={selectFieldFromKeyboard}>
       <div className="pp-field-row__header">
         <span className="pp-field-type-badge">{field.type === 'qrcode' ? 'QR' : field.type}</span>
+        {field.repeatGroupId && (
+          <Badge tone="info">
+            {form.repeatGroups?.find((group) => group.id === field.repeatGroupId)?.name || t('studio.repeatGroup.layerBadge')}
+          </Badge>
+        )}
         <Input
           controlSize="sm"
           mono

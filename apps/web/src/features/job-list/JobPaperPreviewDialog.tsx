@@ -18,6 +18,7 @@ import {
   Inline,
   LoadingState,
   Mono,
+  Pagination,
   Stack,
   StatusBadge,
   Text,
@@ -116,6 +117,7 @@ export function JobPaperPreviewDialog<T extends DrawerJob = DrawerJob>({
   const [fitMode, setFitMode] = useState(true);
   const [manualZoom, setManualZoom] = useState(1);
   const [stageWidthPx, setStageWidthPx] = useState(0);
+  const [currentPage, setCurrentPage] = useState(1);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const requestIdRef = useRef(0);
@@ -151,6 +153,7 @@ export function JobPaperPreviewDialog<T extends DrawerJob = DrawerJob>({
     }
     setFitMode(true);
     setManualZoom(1);
+    setCurrentPage(1);
     void fetchPreview(job);
   }, [job?.id, fetchPreview]);
 
@@ -173,6 +176,17 @@ export function JobPaperPreviewDialog<T extends DrawerJob = DrawerJob>({
     () => (preview?.available && preview.renderedPreview ? sanitizePreviewHtml(preview.renderedPreview) : ''),
     [preview],
   );
+  const previewPages = useMemo(() => {
+    if (!sanitizedHtml || typeof DOMParser === 'undefined') return [];
+    const doc = new DOMParser().parseFromString(sanitizedHtml, 'text/html');
+    const sections = Array.from(doc.querySelectorAll('section[data-printops-page]'));
+    if (sections.length <= 1) return [];
+    const fontStyle = doc.querySelector('style[data-printops-font]')?.outerHTML ?? '';
+    return sections.map((section) => `${fontStyle}${section.innerHTML}`);
+  }, [sanitizedHtml]);
+  const totalPages = previewPages.length > 1 ? previewPages.length : 1;
+  const activePage = Math.min(currentPage, totalPages);
+  const activeHtml = previewPages.length > 1 ? previewPages[activePage - 1]! : sanitizedHtml;
 
   const paper = preview?.paper;
   const effectiveZoom = useMemo(() => {
@@ -349,6 +363,23 @@ export function JobPaperPreviewDialog<T extends DrawerJob = DrawerJob>({
                 <Alert tone="info">{t('control.jobs.previewRawNote')}</Alert>
               )}
 
+              {totalPages > 1 && (
+                <div className="wcj-paper-preview-pagination">
+                  <Pagination
+                    ariaLabel={t('studio.repeatGroup.paginationLabel')}
+                    page={activePage}
+                    totalPages={totalPages}
+                    previousLabel={t('studio.repeatGroup.prevPage')}
+                    nextLabel={t('studio.repeatGroup.nextPage')}
+                    status={t('studio.repeatGroup.pageStatus')
+                      .replace('{page}', String(activePage))
+                      .replace('{total}', String(totalPages))}
+                    onPrevious={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    onNext={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  />
+                </div>
+              )}
+
               <div
                 ref={stageRef}
                 className="wcj-paper-preview-stage"
@@ -377,7 +408,7 @@ export function JobPaperPreviewDialog<T extends DrawerJob = DrawerJob>({
                             }
                           : undefined
                       }
-                      dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
+                      dangerouslySetInnerHTML={{ __html: activeHtml }}
                     />
                   </div>
                 </div>

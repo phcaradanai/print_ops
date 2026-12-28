@@ -1,7 +1,19 @@
 import type { ReactNode } from 'react';
 import { qrQuietZoneMm, renderBarcodeSvg, type BarcodeKind, type BarcodeSymbology } from '../../../lib/barcode.js';
 import type { PaperProfileOption, SampleMode } from '../model/types.js';
-import { formatPayloadValue, getOrientedPaperGeometry, readPayloadPath, resolveRenderTransform, resolveRenderTransformFrame, wrapHtmlWithRenderTransform, writePayloadPath } from '@printerops/shared';
+import {
+  formatPayloadValue,
+  getOrientedPaperGeometry,
+  hasRepeatGroupMarker,
+  readPayloadPath,
+  RenderPageLimitExceededError,
+  renderLabelPagesHtml,
+  resolveRenderTransform,
+  resolveRenderTransformFrame,
+  wrapHtmlWithRenderTransform,
+  writePayloadPath,
+  type LabelDesignProfile,
+} from '@printerops/shared';
 
 export const ENGINES = ['RAW_TEXT', 'DPL', 'ZPL', 'HTML', 'JSON_LAYOUT', 'TSPL', 'EPL', 'PDF_LIKE_PREVIEW'] as const;
 
@@ -25,7 +37,7 @@ export const ENGINE_ICON: Record<typeof ENGINES[number], TemplateIconName> = {
 const DEFAULT_BARCODE_HEIGHT_MM = 12;
 const DEFAULT_BARCODE_WIDTH_MM = 28;
 const DEFAULT_QR_SIZE_MM = 20;
-const COMBINED_PREVIEW_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]*]+)|([a-zA-Z0-9_.\-\[\]*]+))\s*\}\}/g;
+const COMBINED_PREVIEW_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]*$]+)|([a-zA-Z0-9_.\-\[\]*$]+))\s*\}\}/g;
 
 function isDynamicArrayKey(key: string): boolean {
   return key.includes('*') || key.includes('[]');
@@ -65,8 +77,21 @@ export function buildSample(
   let payload: Record<string, unknown> = {};
   if (mode === 'profile') {
     if (!profile) return {};
+    const group = profile.repeatGroups?.[0];
     for (const field of profile.fields ?? []) {
-      if (field.key) payload = setSampleValue(payload, field.key, field.defaultValue || field.label || field.key);
+      if (group && field.repeatGroupId === group.id) continue;
+      if (field.key && !field.key.startsWith('$')) {
+        payload = setSampleValue(payload, field.key, field.defaultValue || field.label || field.key);
+      }
+    }
+    if (group && group.arrayKey) {
+      const members = (profile.fields ?? []).filter((f) => f.repeatGroupId === group.id);
+      const makeRow = (n: number) => Object.fromEntries(
+        members
+          .filter((f) => f.key && !f.key.startsWith('$'))
+          .map((f) => [f.key, f.defaultValue || f.label || `${f.key} ${n}`]),
+      );
+      payload = writePayloadPath(payload, group.arrayKey, [makeRow(1), makeRow(2)]);
     }
     return payload;
   }
@@ -125,6 +150,40 @@ export function localPreview(
   }
 
   const isHtml = engine === 'HTML';
+  if (
+    isHtml
+    && profile?.widthMm
+    && profile?.heightMm
+    && profile.repeatGroups
+    && profile.repeatGroups.length > 0
+    && hasRepeatGroupMarker(content)
+  ) {
+    try {
+      const rendered = renderLabelPagesHtml(profile as unknown as LabelDesignProfile, {
+        values: sample,
+        fallbackToLabel: true,
+        applyFormat: true,
+        renderSymbol: (req) => {
+          const svg = renderBarcodeSvg(req.value, req.kind, req.symbology as BarcodeSymbology | undefined);
+          if (!svg) return undefined;
+          const bytes = new TextEncoder().encode(svg);
+          let binary = '';
+          for (const byte of bytes) binary += String.fromCharCode(byte);
+          const quietZoneMm = req.kind === 'qrcode' ? qrQuietZoneMm(req.value, req.heightMm) : undefined;
+          return {
+            image: `data:image/svg+xml;base64,${btoa(binary)}`,
+            ...(quietZoneMm !== undefined ? { quietZoneMm } : {}),
+          };
+        },
+      });
+      return rendered.html;
+    } catch (error) {
+      if (error instanceof RenderPageLimitExceededError) {
+        return `<div style="padding:4mm;font-family:sans-serif;font-size:10pt;color:#92400e;background:#fef3c7">${escapeHtml(error.message)}</div>`;
+      }
+      throw error;
+    }
+  }
   let body: string;
 
   if (isHtml) {

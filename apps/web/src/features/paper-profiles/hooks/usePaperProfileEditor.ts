@@ -17,7 +17,7 @@ import { isUsableFieldAnchor, rebaseAnchorAfterMove } from '../model/fieldPlacem
 import { snapFootprintForBoxes, snapPoint, type SnapOptions } from '../model/snapping.js';
 import type { PlacementRectMm } from '../model/fieldPlacement.js';
 import type { FieldMove } from '../model/align.js';
-import type { DynamicField, DynamicFieldType, FieldAnchor, PaperForm, PaperProfile, PaperProfileUx } from '../model/types.js';
+import type { DynamicField, DynamicFieldType, FieldAnchor, PaperForm, PaperProfile, PaperProfileRepeatGroup, PaperProfileUx } from '../model/types.js';
 import { editorReducer } from '../state/editorReducer.js';
 import { createEditorState, type SectionKey } from '../state/editorState.js';
 import { selectSelectedField } from '../state/selectors.js';
@@ -357,6 +357,21 @@ export function usePaperProfileEditor() {
   const clearFieldAnchors = useCallback((ids: string[]) => {
     dispatch({ type: 'CLEAR_FIELD_ANCHOR', ids });
   }, []);
+  const createRepeatGroup = useCallback((group: PaperProfileRepeatGroup, fieldIds: string[]) => {
+    dispatch({ type: 'CREATE_REPEAT_GROUP', group, fieldIds });
+  }, []);
+  const updateRepeatGroup = useCallback((id: string, patch: Partial<Omit<PaperProfileRepeatGroup, 'id'>>) => {
+    dispatch({ type: 'UPDATE_REPEAT_GROUP', id, patch });
+  }, []);
+  const deleteRepeatGroup = useCallback((id: string) => {
+    dispatch({ type: 'DELETE_REPEAT_GROUP', id });
+  }, []);
+  const assignFieldsToRepeatGroup = useCallback((groupId: string, fieldIds: string[]) => {
+    dispatch({ type: 'ASSIGN_FIELDS_TO_REPEAT_GROUP', groupId, fieldIds });
+  }, []);
+  const removeFieldsFromRepeatGroup = useCallback((fieldIds: string[]) => {
+    dispatch({ type: 'REMOVE_FIELDS_FROM_REPEAT_GROUP', fieldIds });
+  }, []);
 
   return useMemo(() => ({
     state,
@@ -393,6 +408,11 @@ export function usePaperProfileEditor() {
     nudgeField,
     setFieldAnchors,
     clearFieldAnchors,
+    createRepeatGroup,
+    updateRepeatGroup,
+    deleteRepeatGroup,
+    assignFieldsToRepeatGroup,
+    removeFieldsFromRepeatGroup,
     setSnapRuntime,
     startEditing,
     resetEditor,
@@ -401,7 +421,7 @@ export function usePaperProfileEditor() {
     saveFailed: (error: string) => dispatch({ type: 'SAVE_FAILED', error }),
     dismissSaveError: () => dispatch({ type: 'DISMISS_SAVE_ERROR' }),
   }), [
-    addField, anchorPatchForMove, applyPreset, breakHistory, centerField, clearFieldAnchors, copySelection, deleteField, deleteFields, duplicateField, moveFields, pasteFields, reorderFields, setFieldAnchors, setSnapRuntime, toggleLock, nudgeField, redo, setSelection, toggleFieldSelection, undo, updateFields, patchForm, patchUx,
+    addField, anchorPatchForMove, applyPreset, assignFieldsToRepeatGroup, breakHistory, centerField, clearFieldAnchors, copySelection, createRepeatGroup, deleteField, deleteFields, deleteRepeatGroup, duplicateField, moveFields, pasteFields, removeFieldsFromRepeatGroup, reorderFields, setFieldAnchors, setSnapRuntime, toggleLock, nudgeField, redo, setSelection, toggleFieldSelection, undo, updateFields, updateRepeatGroup, patchForm, patchUx,
     resetEditor, selectField, setAllSections, setSection, setMultiColumn, startEditing, state, updateField,
   ]);
 }

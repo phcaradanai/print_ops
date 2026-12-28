@@ -16,6 +16,7 @@ export interface StudioLayerItem {
   type: DynamicFieldType | string;
   selected: boolean;
   locked?: boolean;
+  repeatGroupName?: string;
 }
 
 const ELEMENT_PALETTE: ReadonlyArray<{ type: DynamicFieldType; icon: PaperProfileIconName; labelKey: string }> = [
@@ -143,6 +144,11 @@ export function StudioRail({
                       <PaperProfileIcon name={iconName} />
                     </span>
                     <span className="pp-studio__layer-name" title={layer.name}>{layer.name}</span>
+                    {layer.repeatGroupName && (
+                      <span className="pp-repeat-layer-tag" title={layer.repeatGroupName}>
+                        {t('studio.repeatGroup.layerBadge')}
+                      </span>
+                    )}
                     {layer.locked && !hasLayerActions && (
                       <span className="pp-studio__layer-lock" aria-label={t('studio.layers.lock')}>
                         <PaperProfileIcon name="lock" />

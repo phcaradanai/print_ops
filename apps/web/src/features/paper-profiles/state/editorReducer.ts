@@ -3,7 +3,7 @@ import { resolveSelectionAfterDelete } from '../model/fieldGeometry.js';
 import { anchoredPrintablePosition, isUsableFieldAnchor } from '../model/fieldPlacement.js';
 import { getDesignPaperGeometry, mapPrintablePointToVisual, mapVisualPointToPrintable } from '../model/geometry.js';
 import { disableMultiColumnLayout, enableMultiColumnLayout } from '../model/layout.js';
-import type { DynamicField, FieldAnchor, PaperForm, PaperProfile, PaperProfileUx, SaveStatus } from '../model/types.js';
+import type { DynamicField, FieldAnchor, PaperForm, PaperProfile, PaperProfileRepeatGroup, PaperProfileUx, SaveStatus } from '../model/types.js';
 import type { EditorSnapshot, EditorState, SectionKey } from './editorState.js';
 
 export function nextSaveStatus(
@@ -58,6 +58,12 @@ export type EditorAction =
   | { type: 'SET_FIELD_ANCHOR'; placements: { id: string; anchor: FieldAnchor; xMm: number; yMm: number }[] }
   /** Back to free positioning: the stored X/Y stay exactly where the field is. */
   | { type: 'CLEAR_FIELD_ANCHOR'; ids: string[] }
+  /** Repeating row group management (v1 allows at most 1 group per profile). */
+  | { type: 'CREATE_REPEAT_GROUP'; group: PaperProfileRepeatGroup; fieldIds: string[] }
+  | { type: 'UPDATE_REPEAT_GROUP'; id: string; patch: Partial<Omit<PaperProfileRepeatGroup, 'id'>> }
+  | { type: 'DELETE_REPEAT_GROUP'; id: string }
+  | { type: 'ASSIGN_FIELDS_TO_REPEAT_GROUP'; groupId: string; fieldIds: string[] }
+  | { type: 'REMOVE_FIELDS_FROM_REPEAT_GROUP'; fieldIds: string[] }
   | { type: 'MARK_DIRTY' }
   | { type: 'SAVE_STARTED' }
   | { type: 'SAVE_SUCCEEDED'; profileId?: string }
@@ -74,12 +80,15 @@ const HISTORY_LIMIT = 100;
 function historyKeyFor(action: EditorAction): string | null | undefined {
   switch (action.type) {
     case 'UPDATE_FIELD': return `field:${action.id}:${Object.keys(action.patch).sort().join(',')}`;
+    case 'UPDATE_REPEAT_GROUP': return `repeatGroup:${action.id}:${Object.keys(action.patch).sort().join(',')}`;
     case 'UPDATE_FIELDS': return `fields:${action.patches.map((p) => `${p.id}=${Object.keys(p.patch).sort().join(',')}`).join(';')}`;
     case 'ADD_FIELDS': case 'DELETE_FIELDS': case 'REORDER_FIELDS': return null;
     case 'PATCH_FORM': return `form:${Object.keys(action.patch).sort().join(',')}`;
     case 'ADD_FIELD': case 'DELETE_FIELD': case 'APPLY_PRESET': case 'SET_LAYOUT_ENABLED':
     // Anchoring is a document change like any other: one press, one undo step.
-    case 'SET_FIELD_ANCHOR': case 'CLEAR_FIELD_ANCHOR': return null;
+    case 'SET_FIELD_ANCHOR': case 'CLEAR_FIELD_ANCHOR':
+    case 'CREATE_REPEAT_GROUP': case 'DELETE_REPEAT_GROUP':
+    case 'ASSIGN_FIELDS_TO_REPEAT_GROUP': case 'REMOVE_FIELDS_FROM_REPEAT_GROUP': return null;
     default: return undefined;
   }
 }
@@ -169,6 +178,7 @@ function baseReducer(state: EditorState, action: EditorAction): EditorState {
           // `actual` back over a profile the operator set to rotate-media/fit.
           outputPolicy: action.profile.outputPolicy ?? 'actual',
           layout: action.profile.layout ? { ...action.profile.layout } : undefined,
+          repeatGroups: action.profile.repeatGroups ? action.profile.repeatGroups.map((group) => ({ ...group })) : [],
         },
         ux: { ...state.ux, dynamicFields: [...(action.profile.fields ?? [])] },
         selectedFieldId: null,
@@ -361,6 +371,94 @@ function baseReducer(state: EditorState, action: EditorAction): EditorState {
           dynamicFields: state.ux.dynamicFields.map((field) => (
             ids.has(field.id) && field.anchor ? { ...field, anchor: undefined } : field
           )),
+        },
+        saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
+      };
+    }
+    case 'CREATE_REPEAT_GROUP': {
+      if ((state.form.repeatGroups ?? []).length >= 1) return state;
+      const ids = new Set(action.fieldIds);
+      return {
+        ...state,
+        form: {
+          ...state.form,
+          repeatGroups: [{ ...action.group }],
+        },
+        ux: {
+          ...state.ux,
+          dynamicFields: ids.size === 0
+            ? state.ux.dynamicFields
+            : state.ux.dynamicFields.map((field) => (
+              ids.has(field.id) ? { ...field, repeatGroupId: action.group.id } : field
+            )),
+        },
+        saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
+      };
+    }
+    case 'UPDATE_REPEAT_GROUP': {
+      const current = state.form.repeatGroups ?? [];
+      if (!current.some((group) => group.id === action.id)) return state;
+      return {
+        ...state,
+        form: {
+          ...state.form,
+          repeatGroups: current.map((group) => (
+            group.id === action.id ? { ...group, ...action.patch, id: group.id } : group
+          )),
+        },
+        saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
+      };
+    }
+    case 'DELETE_REPEAT_GROUP': {
+      const current = state.form.repeatGroups ?? [];
+      if (!current.some((group) => group.id === action.id)) return state;
+      // Deleting the group restores member fields to ordinary static fields (never deletes them).
+      return {
+        ...state,
+        form: {
+          ...state.form,
+          repeatGroups: current.filter((group) => group.id !== action.id),
+        },
+        ux: {
+          ...state.ux,
+          dynamicFields: state.ux.dynamicFields.map((field) => {
+            if (field.repeatGroupId !== action.id) return field;
+            const { repeatGroupId: _removed, ...rest } = field;
+            return rest;
+          }),
+        },
+        saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
+      };
+    }
+    case 'ASSIGN_FIELDS_TO_REPEAT_GROUP': {
+      if (!(state.form.repeatGroups ?? []).some((group) => group.id === action.groupId)) return state;
+      const ids = new Set(action.fieldIds);
+      if (!state.ux.dynamicFields.some((field) => ids.has(field.id) && field.repeatGroupId !== action.groupId)) {
+        return state;
+      }
+      return {
+        ...state,
+        ux: {
+          ...state.ux,
+          dynamicFields: state.ux.dynamicFields.map((field) => (
+            ids.has(field.id) ? { ...field, repeatGroupId: action.groupId } : field
+          )),
+        },
+        saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
+      };
+    }
+    case 'REMOVE_FIELDS_FROM_REPEAT_GROUP': {
+      const ids = new Set(action.fieldIds);
+      if (!state.ux.dynamicFields.some((field) => ids.has(field.id) && field.repeatGroupId)) return state;
+      return {
+        ...state,
+        ux: {
+          ...state.ux,
+          dynamicFields: state.ux.dynamicFields.map((field) => {
+            if (!ids.has(field.id) || !field.repeatGroupId) return field;
+            const { repeatGroupId: _removed, ...rest } = field;
+            return rest;
+          }),
         },
         saveStatus: nextSaveStatus(state.saveStatus, 'dirty'),
       };

@@ -7,10 +7,15 @@ import {
   maxFieldContentMm,
   maxFieldSymbolSizeMm,
   MAX_LAYOUT_COLUMNS,
+  MAX_REPEAT_GROUPS_PER_PROFILE,
+  MAX_REPEAT_ROWS_PER_PAGE,
   normaliseFieldRotation,
+  offsetFieldForRow,
+  PRINT_LINE_HEIGHT,
   qrQuietZoneUpperBoundMm,
   resolvePaperLayoutDiagnostic,
   resolveRenderTransform,
+  resolveRepeatStepMm,
   type PaperLayoutFieldBox,
   resolveRenderTransformFrame,
   type FieldContentBounds,
@@ -20,7 +25,7 @@ import {
   isStaticFieldType,
   staticBoxMm,
 } from '@printerops/shared';
-import { PAPER_OUTPUT_POLICIES } from '@printerops/domain';
+import { isRepeatRowDirection, PAPER_OUTPUT_POLICIES } from '@printerops/domain';
 import type { DynamicField, PaperForm, ValidationIssue } from './types.js';
 import { DEFAULT_BARCODE_HEIGHT_MM, DEFAULT_BARCODE_WIDTH_MM, DEFAULT_QR_SIZE_MM } from './defaults.js';
 import { getDesignPaperGeometry } from './geometry.js';
@@ -396,7 +401,107 @@ export function validateDynamicFieldDiagnostics(form: PaperForm, fields: Dynamic
       },
     });
   }
+  errors.push(...validateRepeatGroups(form, fields));
   return { errors, warnings };
+}
+
+/** Validates repeating row groups and checks the final row (`rowsPerPage - 1`) fits the paper. */
+export function validateRepeatGroups(form: PaperForm, fields: DynamicField[]): ValidationIssue[] {
+  const groups = form.repeatGroups ?? [];
+  const issues: ValidationIssue[] = [];
+  if (groups.length === 0) {
+    for (const field of fields) {
+      if (field.repeatGroupId) {
+        issues.push({
+          field: `fields.${field.id}`,
+          messageKey: 'validation.repeatGroupDanglingField',
+          params: { name: field.label || field.key || field.id },
+        });
+      }
+    }
+    return issues;
+  }
+  if (groups.length > MAX_REPEAT_GROUPS_PER_PROFILE) {
+    issues.push({
+      field: 'repeatGroups',
+      messageKey: 'validation.repeatGroupMaxCount',
+      params: { max: MAX_REPEAT_GROUPS_PER_PROFILE },
+    });
+  }
+  const validIds = new Set(groups.map((g) => g.id));
+  for (const field of fields) {
+    if (field.repeatGroupId && !validIds.has(field.repeatGroupId)) {
+      issues.push({
+        field: `fields.${field.id}`,
+        messageKey: 'validation.repeatGroupDanglingField',
+        params: { name: field.label || field.key || field.id },
+      });
+    }
+  }
+
+  const geometry = getDesignPaperGeometry(form);
+  const transform = resolveRenderTransform(form);
+  for (const group of groups) {
+    if (!group.name.trim()) {
+      issues.push({ field: `repeatGroups.${group.id}.name`, messageKey: 'validation.repeatGroupNameRequired' });
+    }
+    if (!group.arrayKey.trim()) {
+      issues.push({ field: `repeatGroups.${group.id}.arrayKey`, messageKey: 'validation.repeatGroupArrayKeyRequired' });
+    }
+    if (!Number.isFinite(group.rowPitchMm) || group.rowPitchMm <= 0) {
+      issues.push({ field: `repeatGroups.${group.id}.rowPitchMm`, messageKey: 'validation.repeatGroupPitchPositive' });
+      continue;
+    }
+    if (!Number.isInteger(group.rowsPerPage) || group.rowsPerPage < 1 || group.rowsPerPage > MAX_REPEAT_ROWS_PER_PAGE) {
+      issues.push({
+        field: `repeatGroups.${group.id}.rowsPerPage`,
+        messageKey: 'validation.repeatGroupRowsRange',
+        params: { max: MAX_REPEAT_ROWS_PER_PAGE },
+      });
+      continue;
+    }
+    if (group.direction !== undefined && !isRepeatRowDirection(group.direction)) {
+      issues.push({ field: `repeatGroups.${group.id}.direction`, messageKey: 'validation.repeatGroupDirection' });
+    }
+
+    const members = fields.filter((field) => field.repeatGroupId === group.id);
+    if (members.length === 0 || group.rowsPerPage <= 1) continue;
+    const step = resolveRepeatStepMm(group, members);
+    const lastRowIndex = group.rowsPerPage - 1;
+    for (const member of members) {
+      const shifted = offsetFieldForRow(member, step, lastRowIndex);
+      const isText = !isMachineReadableField(member);
+      const lines = isText && member.displayWidthMm && member.maxLines && member.maxLines > 1 ? member.maxLines : 1;
+      const baseSize = isText
+        ? {
+          widthMm: member.displayWidthMm ?? 0,
+          heightMm: ((member.fontSize * 25.4 * PRINT_LINE_HEIGHT) / 72) * lines,
+        }
+        : getDynamicFieldSize(member);
+      const box: FieldContentBox = {
+        xMm: shifted.xMm,
+        yMm: shifted.yMm,
+        widthMm: baseSize.widthMm,
+        heightMm: baseSize.heightMm,
+        align: member.align,
+        rotationDeg: normaliseFieldRotation(member.rotation),
+      };
+      if (!fieldContentFitsPaper(geometry, transform, { ...box, widthMm: 0, heightMm: 0 })
+        || !fieldContentFitsPaper(geometry, transform, box)) {
+        issues.push({
+          field: `repeatGroups.${group.id}.rowsPerPage`,
+          messageKey: 'validation.repeatGroupLastRowOverflow',
+          params: {
+            group: group.name || group.id,
+            name: member.label || member.key || member.id,
+            row: group.rowsPerPage,
+          },
+        });
+        break;
+      }
+    }
+  }
+  return issues;
 }
 
 /** Blocking field problems only. */

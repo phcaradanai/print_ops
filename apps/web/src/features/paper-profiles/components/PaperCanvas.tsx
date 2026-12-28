@@ -34,6 +34,7 @@ import type { CanvasViewportBounds } from '../hooks/useCanvasViewport.js';
 
 import { IconButton } from './editorPrimitives.js';
 import { DraftNumberInput } from './DraftNumberInput.js';
+import { CanvasRepeatGhostRows } from './CanvasRepeatGhostRows.js';
 import { perfBegin, perfBump, perfEnd } from '../model/perfTrace.js';
 
 /** On-screen thickness of the ruler strips, kept constant at every zoom. */
@@ -932,6 +933,7 @@ export function PaperCanvas({
   layoutDiagnostic = null,
   viewRotation = 0,
   zoom,
+  samplePayload = null,
 }: {
   form: PaperForm;
   ux: UxOptions;
@@ -971,6 +973,8 @@ export function PaperCanvas({
   viewRotation?: QuarterTurn;
   /** Viewport zoom multiplier used to keep canvas grips and hairlines screen-crisp. */
   zoom?: number;
+  /** Optional parsed sample JSON payload so repeating-row ghost rows show real preview rows. */
+  samplePayload?: Record<string, unknown> | null;
 }) {
   const __ppRenderStart = perfBegin('PaperCanvas');
   const safeZoom = zoom !== undefined && zoom > 0 ? zoom : 1;
@@ -1252,6 +1256,14 @@ export function PaperCanvas({
               : { top: guide.positionMm * scale, left: guide.fromMm * scale, width: (guide.toMm - guide.fromMm) * scale }}
           />
         ))}
+
+        <CanvasRepeatGhostRows
+          form={form}
+          fields={ux.dynamicFields}
+          scale={scale}
+          pointFor={pointFor}
+          samplePayload={samplePayload}
+        />
 
         {ux.dynamicFields.map((f) => (
           <CanvasField

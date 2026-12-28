@@ -11,6 +11,8 @@ import {
   isTilingLayout,
   pageOrientationForCell,
   renderLabelDocumentHtml,
+  RenderPageLimitExceededError,
+  renderLabelPagesDocumentHtml,
   resolveLabelGeometry,
   summarizeLabelOutput,
   type LabelCalibrationDots,
@@ -177,6 +179,11 @@ export interface PrintPreviewModel {
   summary: LabelOutputSummary;
   /** The exact document the printer receives — the preview renders this verbatim. */
   html: string;
+  /** Individual standalone HTML page documents (1..N) for page-by-page preview. */
+  pageDocuments: string[];
+  pageCount: number;
+  warnings: string[];
+  pageLimitExceeded?: { pageCount: number; maxPages: number };
   issues: LabelGeometry['issues'];
 }
 
@@ -200,16 +207,42 @@ export function buildPrintPreview(
   const renderSymbol = options.renderSymbol === null
     ? undefined
     : options.renderSymbol ?? renderPreviewSymbol;
-  return {
-    geometry,
-    summary: summarizeLabelOutput(geometry),
-    html: renderLabelDocumentHtml(profile, {
-      ...(options.values ? { values: options.values } : {}),
-      ...(options.calibration ? { calibration: options.calibration } : {}),
-      ...(options.transform ? { transform: options.transform } : {}),
-      ...(options.outputPolicy ? { outputPolicy: options.outputPolicy } : {}),
-      ...(renderSymbol ? { renderSymbol } : {}),
-    }),
-    issues: geometry.issues,
+  const pageOptions = {
+    ...(options.values ? { values: options.values } : {}),
+    ...(options.calibration ? { calibration: options.calibration } : {}),
+    ...(options.transform ? { transform: options.transform } : {}),
+    ...(options.outputPolicy ? { outputPolicy: options.outputPolicy } : {}),
+    ...(renderSymbol ? { renderSymbol } : {}),
   };
+  try {
+    const rendered = renderLabelPagesDocumentHtml(profile, {
+      ...pageOptions,
+      fallbackToLabel: true,
+      applyFormat: true,
+    });
+    return {
+      geometry,
+      summary: summarizeLabelOutput(geometry),
+      html: rendered.html,
+      pageDocuments: rendered.pageDocuments,
+      pageCount: rendered.pageCount,
+      warnings: rendered.warnings,
+      issues: geometry.issues,
+    };
+  } catch (error) {
+    if (error instanceof RenderPageLimitExceededError) {
+      const fallbackDoc = renderLabelDocumentHtml({ ...profile, repeatGroups: undefined }, pageOptions);
+      return {
+        geometry,
+        summary: summarizeLabelOutput(geometry),
+        html: fallbackDoc,
+        pageDocuments: [fallbackDoc],
+        pageCount: error.pageCount,
+        warnings: [error.message],
+        pageLimitExceeded: { pageCount: error.pageCount, maxPages: error.maxPages },
+        issues: geometry.issues,
+      };
+    }
+    throw error;
+  }
 }

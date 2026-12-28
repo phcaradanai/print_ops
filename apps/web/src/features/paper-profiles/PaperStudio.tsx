@@ -31,6 +31,7 @@ import { MarginsSection } from './components/MarginsSection.js';
 import { GeometryInspector } from './components/GeometryInspector.js';
 import { PaperProfileIcon } from './components/PaperProfileIcon.js';
 import { StudioInspector } from './studio/StudioInspector.js';
+import { RepeatGroupSection } from './studio/RepeatGroupInspector.js';
 import { DynamicArrayHelp } from './studio/DynamicArrayHelp.js';
 import { StudioRail } from './studio/StudioRail.js';
 import { StudioToolbar } from './studio/StudioToolbar.js';
@@ -46,7 +47,8 @@ import {
 import { resolveFormGeometry } from './model/labelGeometry.js';
 import { paperLayoutDiagnostic } from './model/validation.js';
 import { outputPolicyLabel } from './model/outputPolicy.js';
-import { formatFieldValue, hasFieldFormat } from '@printerops/shared';
+import { parseSamplePayload } from './model/sampleData.js';
+import { formatFieldValue, hasFieldFormat, readPayloadPath, writePayloadPath } from '@printerops/shared';
 import { OUTPUT_POLICIES, isOutputPolicy } from './model/outputPolicy.js';
 import type { PaperOutputPolicy } from './model/types.js';
 import type { Translate } from './components/types.js';
@@ -149,10 +151,34 @@ export function PaperStudio({
   const [split, setSplit] = useState(0.5);
   const [focusMode, setFocusMode] = useState(false);
   const [inlineEditFieldId, setInlineEditFieldId] = useState<string | null>(null);
+  const [sampleJson, setSampleJson] = useState('');
+  const parsedSample = useMemo(() => parseSamplePayload(sampleJson), [sampleJson]);
   const zoom = useStudioZoomReadout();
   // The production preview memo depends on this object's identity: rebuilding it per
   // render reloaded the sandboxed iframe on every pointer move (the flicker).
-  const previewValues = useMemo(() => sampleValues(editor.ux.dynamicFields), [editor.ux.dynamicFields]);
+  const previewValues = useMemo<Record<string, unknown>>(() => {
+    const base: Record<string, unknown> = sampleValues(editor.ux.dynamicFields);
+    if (parsedSample.payload) {
+      Object.assign(base, parsedSample.payload);
+    }
+    const group = editor.form.repeatGroups?.[0];
+    if (group && group.arrayKey && readPayloadPath(base, group.arrayKey) === undefined) {
+      const members = editor.ux.dynamicFields.filter((f) => f.repeatGroupId === group.id);
+      if (members.length > 0) {
+        const sampleRow = (n: number) => {
+          const item: Record<string, unknown> = {};
+          for (const member of members) {
+            const key = member.key.trim();
+            if (!key || key.startsWith('$')) continue;
+            item[key] = member.defaultValue || member.label || `${key} ${n}`;
+          }
+          return item;
+        };
+        return writePayloadPath(base, group.arrayKey, [sampleRow(1), sampleRow(2)]);
+      }
+    }
+    return base;
+  }, [editor.ux.dynamicFields, editor.form.repeatGroups, parsedSample.payload]);
   const zoomLimits = canvasZoomLimits(zoom / 100);
   // Split View compares the design with the printed page, so both panes share one
   // display scale by default; an operator can still let the output pane fit itself.
@@ -217,13 +243,20 @@ export function PaperStudio({
     }
   }, [editor.state.selectedFieldId, inlineEditFieldId, inlineEditField]);
 
+  const repeatGroupNameById = useMemo(
+    () => new Map((editor.form.repeatGroups ?? []).map((group) => [group.id, group.name])),
+    [editor.form.repeatGroups],
+  );
   const layers = useMemo(() => editor.ux.dynamicFields.map((field, index) => ({
     id: field.id,
     name: field.label || field.key || t('studio.layers.untitled').replace('{n}', String(index + 1)),
     type: field.type,
     selected: editor.selectedFieldIds.includes(field.id),
     ...(field.locked ? { locked: true } : {}),
-  })), [editor.ux.dynamicFields, editor.selectedFieldIds, t]);
+    ...(field.repeatGroupId && repeatGroupNameById.has(field.repeatGroupId)
+      ? { repeatGroupName: repeatGroupNameById.get(field.repeatGroupId)! }
+      : {}),
+  })), [editor.ux.dynamicFields, editor.selectedFieldIds, repeatGroupNameById, t]);
 
   const startSplitDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -337,6 +370,7 @@ export function PaperStudio({
               editor={editor} popups={popups} interaction={interaction}
               options={options} setOptions={setOptions} sheetRef={sheetRef}
               artwork={artwork} layoutDiagnostic={layoutDiagnostic}
+              samplePayload={parsedSample.payload}
               onFieldDoubleClick={(id) => setInlineEditFieldId(id)}
               t={t}
             />
@@ -444,6 +478,9 @@ export function PaperStudio({
                 onOpenCalibration={onOpenCalibration}
                 options={options}
                 setOptions={setOptions}
+                sampleJson={sampleJson}
+                onSampleJsonChange={setSampleJson}
+                sampleError={parsedSample.error}
               />
             ) : (
               <PropertiesPanel
@@ -584,6 +621,7 @@ export function PaperStudio({
  */
 function PaperSettings({
   editor, t, geometry, outputPolicy, onOutputPolicyChange, onOpenCalibration, options, setOptions,
+  sampleJson, onSampleJsonChange, sampleError,
 }: {
   editor: PaperProfileEditor;
   t: Translate;
@@ -594,6 +632,9 @@ function PaperSettings({
   /** The canvas switches; the snapping group writes to them. */
   options: CanvasOptions;
   setOptions: (patch: Partial<CanvasOptions>) => void;
+  sampleJson: string;
+  onSampleJsonChange: (value: string) => void;
+  sampleError: boolean;
 }) {
   const { t: translate } = useLocale();
   const anchorRef = useRef<HTMLDivElement>(null);
@@ -632,6 +673,13 @@ function PaperSettings({
       </section>
       <DimensionsSection editor={editor} t={t} anchorRef={anchorRef} />
       <MarginsSection editor={editor} t={t} anchorRef={anchorRef} />
+      <RepeatGroupSection
+        editor={editor}
+        sampleJson={sampleJson}
+        onSampleJsonChange={onSampleJsonChange}
+        sampleError={sampleError}
+        t={t}
+      />
       <section className="pp-studio__group" aria-label={t('page.paperProfiles.rotation')}>
         <h3 className="pp-studio__group-title">{t('studio.inspector.transform')}</h3>
         <div className="pp-studio__row">

@@ -1,3 +1,4 @@
+import type { PaperProfileRepeatGroup } from '@printerops/domain';
 import { BarcodeSymbology } from '../../../lib/barcode.js';
 
 export interface Template {
@@ -24,6 +25,7 @@ export interface PaperProfileField {
   barcodeHeightMm?: number;
   barcodeWidthMm?: number;
   qrSizeMm?: number;
+  repeatGroupId?: string;
 }
 
 export interface PaperProfileOption {
@@ -44,6 +46,7 @@ export interface PaperProfileOption {
   flipHorizontal?: boolean;
   flipVertical?: boolean;
   layout?: { columns: number; cellWidthMm: number; cellHeightMm: number };
+  repeatGroups?: PaperProfileRepeatGroup[];
   fields: PaperProfileField[];
 }
 
@@ -51,6 +54,7 @@ export interface PreviewResponse {
   renderedPreview: string;
   renderedPrintPayload: string;
   warnings: string[];
+  pageCount?: number;
   renderTimeMs: number;
 }
 

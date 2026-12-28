@@ -27,7 +27,7 @@ import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState
 import type { PaperOutputPolicy } from '@printerops/domain';
 import { getErrorAdvice } from '../../../lib/jobErrorAdvice.js';
 import { useLocale } from '../../../i18n/index.js';
-import { Badge, Inline, Panel, Stack, Text } from '../../../components/ui/index.js';
+import { Alert, Badge, Inline, Pagination, Panel, Stack, Text } from '../../../components/ui/index.js';
 import { type DynamicField, type PaperForm } from '../model/types.js';
 import { buildPrintPreview, type ResolvePaperGeometryOptions } from '../model/labelGeometry.js';
 import { outputPolicyLabel } from '../model/outputPolicy.js';
@@ -140,19 +140,23 @@ export function PrintPreview({
     }),
     [deferredForm, deferredFields, calibration, values, outputPolicy],
   );
-  const { geometry, summary, issues } = preview;
+  const { geometry, summary, issues, pageCount, pageDocuments, pageLimitExceeded } = preview;
+  const [page, setPage] = useState(1);
+  const effectiveTotalPages = pageLimitExceeded ? 1 : Math.max(1, pageCount);
+  const currentPage = Math.min(page, effectiveTotalPages);
+  const activeHtml = pageDocuments[currentPage - 1] ?? preview.html;
   // Hold the last committed document: a new document is swapped in on the next frame,
   // so the pane never blanks between renders. React compares the string, so an
   // unchanged document never touches the iframe at all.
   // Commit policy: a discrete edit reaches the production preview immediately, but no
   // swap happens while a pointer gesture is in flight - the document is committed once
   // on release, so dragging and resizing never re-load the sandboxed document.
-  const [committedHtml, setCommittedHtml] = useState(preview.html);
+  const [committedHtml, setCommittedHtml] = useState(activeHtml);
   const gestureRef = useRef(false);
   const commitTimesRef = useRef<number[]>([]);
   const trailingRef = useRef<number | null>(null);
   useLayoutEffect(() => {
-    if (preview.html === committedHtml || gestureRef.current) return undefined;
+    if (activeHtml === committedHtml || gestureRef.current) return undefined;
     const now = Date.now();
     const recent = commitTimesRef.current.filter((time) => now - time < BURST_WINDOW_MS);
     commitTimesRef.current = recent;
@@ -163,14 +167,14 @@ export function PrintPreview({
       trailingRef.current = window.setTimeout(() => {
         trailingRef.current = null;
         commitTimesRef.current.push(Date.now());
-        setCommittedHtml(preview.html);
+        setCommittedHtml(activeHtml);
       }, TRAILING_COMMIT_MS);
       return undefined;
     }
     recent.push(now);
-    setCommittedHtml(preview.html);
+    setCommittedHtml(activeHtml);
     return undefined;
-  }, [preview.html, committedHtml]);
+  }, [activeHtml, committedHtml]);
   useEffect(() => () => {
     if (trailingRef.current !== null) window.clearTimeout(trailingRef.current);
   }, []);
@@ -180,7 +184,7 @@ export function PrintPreview({
     const end = () => {
       if (!gestureRef.current) return;
       gestureRef.current = false;
-      setCommittedHtml((current) => (current === preview.html ? current : preview.html));
+      setCommittedHtml((current) => (current === activeHtml ? current : activeHtml));
     };
     const start = (event: PointerEvent) => {
       if (event.button !== 0) return;
@@ -194,7 +198,7 @@ export function PrintPreview({
       document.removeEventListener('pointerup', end, true);
       document.removeEventListener('pointercancel', end, true);
     };
-  }, [preview.html]);
+  }, [activeHtml]);
   const fit = useFitZoom(layout === 'fit', geometry.output.widthMm, geometry.output.heightMm);
   // Linked scale: the sheet is displayed at exactly the design canvas's zoom, so the
   // two panes can be compared without a mental conversion.
@@ -214,6 +218,31 @@ export function PrintPreview({
       data-printops-print-preview="true"
       data-output-policy={geometry.outputPolicy}
     >
+      {pageLimitExceeded && (
+        <div className="pp-repeat-limit-alert">
+          <Alert tone="warning">
+            {t('studio.repeatGroup.pageLimitExceeded')
+              .replace('{pages}', String(pageLimitExceeded.pageCount))
+              .replace('{max}', String(pageLimitExceeded.maxPages))}
+          </Alert>
+        </div>
+      )}
+      {!pageLimitExceeded && effectiveTotalPages > 1 && (
+        <div className="pp-repeat-pagination" data-testid="print-preview-pagination">
+          <Pagination
+            ariaLabel={t('studio.repeatGroup.paginationLabel')}
+            page={currentPage}
+            totalPages={effectiveTotalPages}
+            previousLabel={t('studio.repeatGroup.prevPage')}
+            nextLabel={t('studio.repeatGroup.nextPage')}
+            status={t('studio.repeatGroup.pageStatus')
+              .replace('{page}', String(currentPage))
+              .replace('{total}', String(effectiveTotalPages))}
+            onPrevious={() => setPage((current) => Math.max(1, current - 1))}
+            onNext={() => setPage((current) => Math.min(effectiveTotalPages, current + 1))}
+          />
+        </div>
+      )}
       <div className="print-preview__stage" ref={fit.stageRef}>
         <div className="print-preview__paper" style={{ zoom,
           // The iframe is sized in real CSS millimetres: 100% zoom is 1:1 with the

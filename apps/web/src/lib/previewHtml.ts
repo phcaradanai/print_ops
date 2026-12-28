@@ -21,7 +21,7 @@ const GLOBAL_ATTRIBUTES = new Set([
   'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'd', 'x', 'y', 'x1',
   'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'points', 'transform',
   'text-anchor', 'dominant-baseline', 'font-family', 'font-size', 'font-weight',
-  'xmlns',
+  'xmlns', 'data-printops-page', 'data-printops-label-page',
 ]);
 
 function isSafeStyle(value: string): boolean {

@@ -34,6 +34,7 @@ import type {
 import { DraftNumberInput } from './DraftNumberInput.js';
 import { IconButton } from './editorPrimitives.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
+import { RepeatGroupSelectionAction } from '../studio/RepeatGroupInspector.js';
 import type { Translate } from './types.js';
 import { perfBegin, perfEnd } from '../model/perfTrace.js';
 
@@ -166,6 +167,7 @@ function SelectionProperties({ editor, t, measureSelection, snapping }: {
           hint={t('page.paperProfiles.positionPresetHint')}
           disabled={!measureSelection} onPreset={applyPreset} t={t} />
       </PanelSection>
+      <RepeatGroupSelectionAction editor={editor} t={t} />
       {snapping}
     </>
   );
@@ -617,6 +619,8 @@ function FieldProperties({ field, editor, t, measureSelection, snapping }: {
             disabled={!measureSelection || Boolean(field.locked)} />
         </div>
       </PanelSection>
+
+      <RepeatGroupSelectionAction editor={editor} field={field} t={t} />
 
       {snapping}
     </>
