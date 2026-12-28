@@ -7,6 +7,7 @@ import { useApiResource } from '../hooks/useApiResource.js';
 import type { DeviceListItem } from './WebControlDevices.js';
 import type { ControlCommandProgress, ControlContentBundle, ControlContentIndex, ControlContentKind } from '@printerops/domain';
 import { RemoteCommandProgress } from '../components/RemoteCommandProgress.js';
+import { SpatialPipelineBanner, SpatialStatStrip } from '../components/spatial/index.js';
 import {
   Alert,
   Badge,
@@ -434,6 +435,46 @@ export default function WebControlContent() {
         <Alert tone="info" title={t('control.content.networkTitle')}>
           {t('control.content.networkBody')}
         </Alert>
+
+        <SpatialStatStrip
+          label={t('control.content.flow.title')}
+          items={[
+            { label: t('control.content.flow.statProfiles'), value: profiles.length, tone: 'obsidian' },
+            { label: t('control.content.flow.statTemplates'), value: templates.length, tone: 'info' },
+            {
+              label: t('control.content.flow.statSyncReady'),
+              value: compatibleOnlineDevices.length,
+              tone: compatibleOnlineDevices.length > 0 ? 'ok' : 'warn',
+            },
+          ]}
+        />
+
+        <SpatialPipelineBanner
+          title={t('control.content.flow.title')}
+          subtitle={t('control.content.flow.subtitle')}
+          badgeText={t('control.content.flow.badgeReady')
+            .replace('{ready}', String(compatibleOnlineDevices.length))
+            .replace('{total}', String(devices.length))}
+          badgeTone={compatibleOnlineDevices.length > 0 ? 'success' : 'info'}
+          nodes={[
+            {
+              title: t('control.content.flow.step1Title'),
+              desc: t('control.content.flow.step1Desc')
+                .replace('{profiles}', String(profiles.length))
+                .replace('{templates}', String(templates.length)),
+            },
+            {
+              title: t('control.content.flow.step2Title'),
+              desc: t('control.content.flow.step2Desc')
+                .replace('{ready}', String(compatibleOnlineDevices.length)),
+              accent: true,
+            },
+            {
+              title: t('control.content.flow.step3Title'),
+              desc: t('control.content.flow.step3Desc'),
+            },
+          ]}
+        />
 
         <Panel padding="md">
           <Stack gap="md">

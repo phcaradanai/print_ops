@@ -5,6 +5,7 @@ import { compareVersions } from '@printerops/domain';
 import { useLocale } from '../i18n/index.js';
 import { formatRelativeTime } from '../lib/relativeTime.js';
 import { useApiResource } from '../hooks/useApiResource.js';
+import { SpatialPipelineBanner, SpatialStatStrip } from '../components/spatial/index.js';
 import {
   Alert,
   Badge,
@@ -560,7 +561,56 @@ export default function WebControlReleases() {
       ) : releases.length === 0 ? (
         <EmptyState title={t('control.releases.noReleases')} />
       ) : (
-        <DataTable label={t('control.releases.catalogLabel')} responsive>
+        <Stack gap="lg">
+          <SpatialStatStrip
+            label={t('control.releases.overview.title')}
+            items={[
+              {
+                label: t('control.releases.overview.latestVersion'),
+                value: latestAvailableRelease?.version ? `v${latestAvailableRelease.version}` : '—',
+                tone: 'obsidian',
+              },
+              {
+                label: t('control.releases.overview.availableCount'),
+                value: releases.filter((r) => r.status === 'AVAILABLE').length,
+                tone: 'ok',
+              },
+              {
+                label: t('control.releases.overview.deployedStations'),
+                value: devices.filter((d) => d.connectionState === 'ONLINE').length,
+                tone: 'info',
+              },
+              {
+                label: t('control.releases.overview.revokedCount'),
+                value: releases.filter((r) => r.status !== 'AVAILABLE').length,
+                tone: releases.some((r) => r.status !== 'AVAILABLE') ? 'warn' : 'neutral',
+              },
+            ]}
+          />
+
+          <SpatialPipelineBanner
+            title={t('control.releases.overview.pipelineTitle')}
+            subtitle={t('control.releases.overview.pipelineSubtitle')}
+            badgeText={t('control.releases.overview.otaGuardBadge')}
+            badgeTone="success"
+            nodes={[
+              {
+                title: t('control.releases.overview.step1Title'),
+                desc: t('control.releases.overview.step1Desc'),
+              },
+              {
+                title: t('control.releases.overview.step2Title'),
+                desc: t('control.releases.overview.step2Desc'),
+                accent: true,
+              },
+              {
+                title: t('control.releases.overview.step3Title'),
+                desc: t('control.releases.overview.step3Desc'),
+              },
+            ]}
+          />
+
+          <DataTable label={t('control.releases.catalogLabel')} responsive>
           <thead>
             <tr>
               <DataHead>{t('control.releases.colVersion')}</DataHead>
@@ -645,6 +695,7 @@ export default function WebControlReleases() {
             })}
           </tbody>
         </DataTable>
+        </Stack>
       )}
 
       {/* Register Release Dialog */}

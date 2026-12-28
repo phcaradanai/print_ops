@@ -1,5 +1,13 @@
 # Refinement progress
 
+## 2026-12-28 — Phase 8: Web Control Jobs Live Strip, Content Distribution Pipeline & OTA Release Governance
+
+Extended the Spatial Overview Kit across the remaining Web Control surfaces (`VITE_CONTROL_APP=true`):
+
+- **Web Control Incoming Jobs (`apps/web/src/pages/WebControlJobs.tsx`, `webControlJobsLive.css`)** — Added a single-band live fleet activity spotlight (`JobFlowTrack` + status pill + station/request meta + quick drawer trigger) above status filter chips while keeping the first table row strictly above the fold at `1024×768` (`web-control-jobs.spec.ts`).
+- **Central Content Distribution (`apps/web/src/pages/WebControlContent.tsx`)** — Added a 3-tile catalog readiness summary (`SpatialStatStrip`) and a 3-step distribution pipeline banner (`Central catalog → Target stations → Atomic sync & pull`) without altering sibling select/button row alignment (`web-control-content-layout.spec.ts`).
+- **OTA Release Governance (`apps/web/src/pages/WebControlReleases.tsx`)** — Added Obsidian latest-version KPI, available/online/revoked counts, and a 3-step Ed25519-verified breakaway OTA rollout diagram above the release table.
+
 ## 2026-12-28 — Phase 7: Reusable Spatial Overview Kit, Templates Starter Shelf, Job Detail Live Twin & Discovered Printer Cards
 
 Continued full-app UX/UI coverage across the primary operator routes:

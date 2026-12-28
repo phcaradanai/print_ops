@@ -130,6 +130,8 @@ import {
 // announced range and the clamp can never disagree.
 import { MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH } from '../features/job-list/JobTable.js';
 import { SelectionBar } from '../features/job-list/SelectionBar.js';
+import { JobFlowTrack } from '../components/hardware/index.js';
+import './webControlJobsLive.css';
 import {
   CINEMA_MAX_FIELDS,
   CINEMA_PANELS,
@@ -666,6 +668,21 @@ export default function WebControlJobs() {
     () => baseJobs.reduce((total, job) => (job.reviewedAt ? total + 1 : total), 0),
     [baseJobs],
   );
+
+  const spotlightJob = useMemo(
+    () =>
+      baseJobs.find((job) => job.status === 'PRINTING' || job.status === 'DISPATCHED')
+      ?? baseJobs.find((job) => needsReview(job))
+      ?? baseJobs[0]
+      ?? null,
+    [baseJobs, needsReview],
+  );
+
+  const spotlightStationLabel = useMemo(() => {
+    if (!spotlightJob) return '';
+    const station = devices.find((d) => d.deviceId === spotlightJob.deviceId);
+    return station?.displayName || station?.hostname || spotlightJob.deviceId;
+  }, [devices, spotlightJob]);
 
   const bucketCounts = useMemo<Record<StatusBucket, number>>(
     () => ({
@@ -2054,6 +2071,29 @@ export default function WebControlJobs() {
               />
             ) : (
               <>
+                {/* Compact real-time pipeline strip kept single-band so the first table row stays above the fold at 1024x768 */}
+                {spotlightJob && (
+                  <div className="wcj-live-strip" role="region" aria-label={t('control.jobs.spotlight.label')}>
+                    <div className="wcj-live-strip__identity">
+                      <span className="wcj-live-strip__title">{t('control.jobs.spotlight.label')}</span>
+                      <StatusBadge status={spotlightJob.status} size="sm" />
+                      <span className="wcj-live-strip__meta">
+                        {`${spotlightStationLabel} · ${spotlightJob.requestId || spotlightJob.id} · ${spotlightJob.printerCode || spotlightJob.printerId}`}
+                      </span>
+                    </div>
+                    <div className="wcj-live-strip__track">
+                      <JobFlowTrack status={spotlightJob.status} surface="light" />
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setDrawerJobId(spotlightJob.id)}
+                    >
+                      {t('control.jobs.spotlight.inspect')}
+                    </Button>
+                  </div>
+                )}
+
                 {/* Status counts: the bucket is applied after the counts. */}
                 <Toolbar label={t('control.jobs.countsLabel')}>
                   {(['ALL', 'NEEDS_REVIEW', 'IN_PROGRESS', 'PRINTED'] as StatusBucket[]).map(
