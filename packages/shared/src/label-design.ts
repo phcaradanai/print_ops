@@ -15,6 +15,8 @@
 
 import {
   DEFAULT_STATIC_BOX_MM,
+  formatFieldValue,
+  hasFieldFormat,
   isStaticFieldType,
   staticBoxMm,
 } from './field-format.js';
@@ -30,9 +32,18 @@ import {
   type LabelOutputPolicy,
   type LabelRectMm,
 } from './label-geometry.js';
+import {
+  MAX_LABEL_PAGES,
+  offsetFieldForRow,
+  REPEAT_GROUP_MARKER_ATTR,
+  RenderPageLimitExceededError,
+  resolveRepeatStepMm,
+  type LabelRepeatGroup,
+} from './label-repeat-group.js';
 import { isMultiColumnEnabled } from './paper-layout.js';
-import { readPayloadText } from './payload-path.js';
-import { PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, withPrintFontFace } from './rendering.js';
+import { readPayloadPath, readPayloadText } from './payload-path.js';
+import { hoistPrintFontFace, PRINT_FONT_FAMILY, PRINT_LINE_HEIGHT, withPrintFontFace } from './rendering.js';
+import { applyShrinkToFit } from './text-fit.js';
 
 export type LabelFieldType =
   | 'text' | 'date' | 'number' | 'barcode' | 'qrcode' | 'shape' | 'image';
@@ -70,12 +81,21 @@ export interface LabelDesignField {
   boxHeightMm?: number;
   /** Rotation of this element about its own anchor, in degrees. */
   rotation?: number;
+  /** Optional repeating row group id; when set, `key` resolves relative to each array item. */
+  repeatGroupId?: string;
+  /** Optional print-time formatting metadata (used by multi-page repeat rendering). */
+  prefix?: string;
+  suffix?: string;
+  decimals?: number;
+  thousands?: boolean;
+  dateFormat?: string;
 }
 
 /** The structural subset of a paper profile this renderer needs. */
 export interface LabelDesignProfile extends LabelGeometryInput {
   code?: string;
   name?: string;
+  repeatGroups?: LabelRepeatGroup[];
   fields?: LabelDesignField[];
 }
 
@@ -152,6 +172,32 @@ export interface LabelPageOptions {
   className?: string | undefined;
 }
 
+/** Options for multi-page label rendering (`renderLabelPagesHtml`). */
+export interface LabelPagesOptions extends LabelPageOptions {
+  /**
+   * When true (studio preview), missing static fields fall back to their label/key.
+   * When false (production print render), missing static fields render empty string
+   * and push a `Missing field: <key>` warning. Defaults to false for repeat groups.
+   */
+  fallbackToLabel?: boolean | undefined;
+  /** Apply field prefix/suffix/date/number formatting inside repeat-group rendering. Defaults to true. */
+  applyFormat?: boolean | undefined;
+}
+
+export interface RenderedLabelPages {
+  html: string;
+  pages: string[];
+  pageCount: number;
+  warnings: string[];
+}
+
+export interface RenderedLabelPagesDocument {
+  html: string;
+  pageDocuments: string[];
+  pageCount: number;
+  warnings: string[];
+}
+
 const DEFAULT_BARCODE_WIDTH_MM = 28;
 const DEFAULT_BARCODE_HEIGHT_MM = 12;
 const DEFAULT_QR_SIZE_MM = 20;
@@ -165,7 +211,7 @@ function cssMm(value: number): string {
 }
 
 /** A field key the `{{kind:key}}` template token can carry. */
-const TEMPLATE_TOKEN_KEY = /^[A-Za-z0-9_.-]+$/;
+const TEMPLATE_TOKEN_KEY = /^[A-Za-z0-9_.$-]+$/;
 
 /**
  * The template token the companion template stores for a machine-readable
@@ -464,10 +510,70 @@ export function renderLabelFieldsHtml(
 ): string {
   const geometry = resolveLabelPageGeometry(profile);
   const mapPoint = (xMm: number, yMm: number) => printableToDesignPoint(geometry, xMm, yMm);
-  return (profile.fields ?? [])
-    .map((field) => renderFieldHtml(field, geometry.design, values, mapPoint, renderSymbol))
-    .filter(Boolean)
-    .join('\n');
+  const fields = profile.fields ?? [];
+  const group = values === undefined ? profile.repeatGroups?.[0] : undefined;
+  if (!group) {
+    return fields
+      .map((field) => renderFieldHtml(field, geometry.design, values, mapPoint, renderSymbol))
+      .filter(Boolean)
+      .join('\n');
+  }
+  const staticParts = fields
+    .filter((field) => field.repeatGroupId !== group.id)
+    .map((field) => renderFieldHtml(field, geometry.design, undefined, mapPoint, renderSymbol))
+    .filter(Boolean);
+  const rowParts = fields
+    .filter((field) => field.repeatGroupId === group.id)
+    .map((field) => renderFieldHtml(field, geometry.design, undefined, mapPoint, renderSymbol))
+    .filter(Boolean);
+  const direction = group.direction ?? 'auto';
+  const marker = `<template ${REPEAT_GROUP_MARKER_ATTR}="${escapeHtml(group.id)}"`
+    + ` data-array-key="${escapeHtml(group.arrayKey)}"`
+    + ` data-row-pitch-mm="${Number(group.rowPitchMm)}"`
+    + ` data-rows-per-page="${Math.max(1, Math.floor(group.rowsPerPage))}"`
+    + ` data-direction="${escapeHtml(direction)}">\n`
+    + rowParts.join('\n')
+    + (rowParts.length > 0 ? '\n' : '')
+    + '</template>';
+  return [...staticParts, marker].join('\n');
+}
+
+function renderSymbolForText(
+  field: LabelDesignField,
+  kind: 'barcode' | 'qrcode',
+  value: string,
+  renderSymbol: LabelSymbolRenderer | undefined,
+): { html: string; missing: boolean } {
+  if (!value) return { html: '', missing: false };
+  if (!renderSymbol) return { html: escapeHtml(value), missing: true };
+  const widthMm = kind === 'barcode'
+    ? field.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM
+    : field.qrSizeMm ?? DEFAULT_QR_SIZE_MM;
+  const heightMm = kind === 'barcode'
+    ? field.barcodeHeightMm ?? DEFAULT_BARCODE_HEIGHT_MM
+    : field.qrSizeMm ?? DEFAULT_QR_SIZE_MM;
+  let drawn: LabelSymbolImage | undefined;
+  try {
+    drawn = renderSymbol({
+      field,
+      kind,
+      value,
+      widthMm,
+      heightMm,
+      ...(field.barcodeSymbology ? { symbology: field.barcodeSymbology } : {}),
+    });
+  } catch {
+    drawn = undefined;
+  }
+  if (!drawn) return { html: escapeHtml(value), missing: true };
+  return {
+    html: labelSymbolHtml(drawn.image, kind, {
+      heightMm,
+      ...(kind === 'barcode' ? { widthMm, humanReadable: value } : {}),
+      ...(drawn.quietZoneMm !== undefined ? { quietZoneMm: drawn.quietZoneMm } : {}),
+    }),
+    missing: false,
+  };
 }
 
 /** One field's HTML, positioned inside the design surface `origin`. */
@@ -480,6 +586,8 @@ export function renderFieldHtml(
   mapPoint?: (xMm: number, yMm: number) => { xMm: number; yMm: number },
   /** Draws a machine-readable field's real symbol; see `LabelPageOptions`. */
   renderSymbol?: LabelSymbolRenderer,
+  /** Optional pre-resolved value override (used by repeating row rendering). */
+  resolvedText?: string,
 ): string {
   const mapped = mapPoint ? mapPoint(field.xMm, field.yMm) : { xMm: field.xMm, yMm: field.yMm };
   const position = fieldStyle(field, origin, mapped);
@@ -530,18 +638,22 @@ export function renderFieldHtml(
         + (field.bgColor ? `background-color:${escapeHtml(field.bgColor)};` : ''))
     + verticalCss
     + (lines > 1
-      ? `white-space:normal;overflow-wrap:anywhere;max-height:${lines * PRINT_LINE_HEIGHT}em;`
+      ? `white-space:normal;overflow-wrap:anywhere;${field.repeatGroupId ? `line-height:${PRINT_LINE_HEIGHT};` : ''}max-height:${lines * PRINT_LINE_HEIGHT}em;`
       : 'white-space:nowrap;');
   const fit = !machineReadable && field.displayWidthMm && field.shrinkToFit && lines === 1
     ? `data-printops-fit="${field.displayWidthMm}" data-printops-pt="${field.fontSize}" data-printops-bold="${field.bold ? 1 : 0}" `
     : '';
   const machineContent = machineReadable
-    ? machineReadableContent(field, field.type as 'barcode' | 'qrcode', values, renderSymbol)
+    ? (resolvedText !== undefined
+      ? renderSymbolForText(field, field.type as 'barcode' | 'qrcode', resolvedText, renderSymbol)
+      : machineReadableContent(field, field.type as 'barcode' | 'qrcode', values, renderSymbol))
     : undefined;
   const text = machineContent?.html
-    ?? (values === undefined
-      ? placeholder
-      : escapeHtml(fieldText(field, values)).replace(/\r\n|\r|\n/g, '<br>'));
+    ?? (resolvedText !== undefined
+      ? escapeHtml(resolvedText).replace(/\r\n|\r|\n/g, '<br>')
+      : values === undefined
+        ? placeholder
+        : escapeHtml(fieldText(field, values)).replace(/\r\n|\r|\n/g, '<br>'));
   const missing = machineContent?.missing
     ? ' data-printops-symbol-missing="' + field.type + '"'
     : '';
@@ -619,6 +731,178 @@ export function calibrationSheetMarks(
   ].join('');
 }
 
+function formatResolvedValue(field: LabelDesignField, raw: string, applyFormat: boolean): string {
+  if (!applyFormat || !raw || !hasFieldFormat(field)) return raw;
+  return raw
+    .split(/\r\n|\r|\n/)
+    .map((line) => (line === '' ? '' : formatFieldValue(field, line)))
+    .join('\n');
+}
+
+/**
+ * Single renderer for both single-page labels and repeating-row multi-page labels.
+ *
+ * When a profile has no `repeatGroups`, the output is byte-for-byte identical to
+ * `renderLabelPageHtml`. When `repeatGroups[0]` is present:
+ *   - Page 1..N repeats all static fields with `$page` and `$total_pages`.
+ *   - Each row advances by `resolveRepeatStepMm` (`rowPitchMm` perpendicular to text).
+ *   - Missing/null row cells render blank (or `defaultValue`) without shifting rows.
+ *   - `applyShrinkToFit` runs independently per page and per row.
+ *   - A 1-page result has NO `<section data-printops-page="1">` wrapper; 2..MAX_LABEL_PAGES
+ *     wraps each page in `<section data-printops-page="p">` with one hoisted print font.
+ */
+export function renderLabelPagesHtml(
+  profile: LabelDesignProfile,
+  options: LabelPagesOptions = {},
+): RenderedLabelPages {
+  const group = profile.repeatGroups?.[0];
+  if (!group) {
+    const single = renderLabelPageHtml(profile, options);
+    return { html: single, pages: [single], pageCount: 1, warnings: [] };
+  }
+
+  const geometry = resolveLabelPageGeometry(profile, options);
+  if (options.calibrationSheet) {
+    const sheet = renderLabelPageHtml(profile, options);
+    return { html: sheet, pages: [sheet], pageCount: 1, warnings: [] };
+  }
+
+  const mapPoint = (xMm: number, yMm: number) => printableToDesignPoint(geometry, xMm, yMm);
+  const fields = profile.fields ?? [];
+  const staticFields = fields.filter((field) => field.repeatGroupId !== group.id);
+  const rowFields = fields.filter((field) => field.repeatGroupId === group.id);
+  const payload = options.values ?? {};
+  const warnings: string[] = [];
+
+  const rawArray = group.arrayKey ? readPayloadPath(payload, group.arrayKey) : undefined;
+  let items: unknown[] = [];
+  if (rawArray === undefined) {
+    if (group.arrayKey) warnings.push(`Missing field: ${group.arrayKey}`);
+  } else if (!Array.isArray(rawArray)) {
+    warnings.push(`Repeat group '${group.name}' expected an array at '${group.arrayKey}'`);
+  } else {
+    items = rawArray;
+  }
+
+  const rowsPerPage = Math.max(1, Math.floor(group.rowsPerPage));
+  const totalPages = Math.max(1, Math.ceil(items.length / rowsPerPage));
+  if (totalPages > MAX_LABEL_PAGES) {
+    throw new RenderPageLimitExceededError(totalPages, MAX_LABEL_PAGES, items.length, rowsPerPage);
+  }
+
+  const step = resolveRepeatStepMm(group, rowFields);
+  const applyFormat = options.applyFormat !== false;
+  const fallbackToLabel = Boolean(options.fallbackToLabel);
+  const missingStaticKeys = new Set<string>();
+  const rawPages: string[] = [];
+
+  for (let p = 0; p < totalPages; p += 1) {
+    const pageNumber = p + 1;
+    const pageItems = items.slice(p * rowsPerPage, (p + 1) * rowsPerPage);
+    const pageContext: Record<string, unknown> = {
+      ...payload,
+      $page: pageNumber,
+      $total_pages: totalPages,
+    };
+
+    const parts: string[] = [];
+
+    for (const field of staticFields) {
+      if (isStaticFieldType(field.type)) {
+        const html = renderFieldHtml(field, geometry.design, pageContext, mapPoint, options.renderSymbol);
+        if (html) parts.push(html);
+        continue;
+      }
+      const key = field.key.trim();
+      const supplied = key ? readPayloadText(pageContext, key) : undefined;
+      let resolved: string;
+      if (supplied !== undefined && supplied !== '') {
+        resolved = formatResolvedValue(field, supplied, applyFormat);
+      } else if (field.defaultValue) {
+        resolved = formatResolvedValue(field, field.defaultValue, applyFormat);
+      } else if (fallbackToLabel) {
+        resolved = field.label || key || field.id;
+      } else {
+        if (key && !missingStaticKeys.has(key)) {
+          missingStaticKeys.add(key);
+          warnings.push(`Missing field: ${key}`);
+        }
+        resolved = '';
+      }
+      const html = renderFieldHtml(field, geometry.design, pageContext, mapPoint, options.renderSymbol, resolved);
+      if (html) parts.push(html);
+    }
+
+    for (let rowIdx = 0; rowIdx < pageItems.length; rowIdx += 1) {
+      const globalRowIndex = p * rowsPerPage + rowIdx + 1;
+      const item = pageItems[rowIdx];
+      const rowContext: Record<string, unknown> = item !== null && typeof item === 'object' && !Array.isArray(item)
+        ? { ...(item as Record<string, unknown>), $row_index: globalRowIndex, $page: pageNumber, $total_pages: totalPages }
+        : { $value: item, $row_index: globalRowIndex, $page: pageNumber, $total_pages: totalPages };
+
+      for (const field of rowFields) {
+        if (isStaticFieldType(field.type)) {
+          const shifted = offsetFieldForRow(field, step, rowIdx);
+          const html = renderFieldHtml(shifted, geometry.design, rowContext, mapPoint, options.renderSymbol);
+          if (html) parts.push(html);
+          continue;
+        }
+        const shifted = offsetFieldForRow(field, step, rowIdx);
+        const key = shifted.key.trim();
+        const supplied = key ? readPayloadText(rowContext, key) : undefined;
+        // Missing/null/empty cells stay blank (or use defaultValue) — never drop the row or fall back to label.
+        const raw = supplied !== undefined && supplied !== ''
+          ? supplied
+          : (shifted.defaultValue || '');
+        const resolved = formatResolvedValue(shifted, raw, applyFormat);
+        const html = renderFieldHtml(shifted, geometry.design, rowContext, mapPoint, options.renderSymbol, resolved);
+        if (html) parts.push(html);
+      }
+    }
+
+    const fittedBody = applyShrinkToFit(parts.join('\n'));
+    rawPages.push(wrapInLabelPage(fittedBody, geometry, {
+      className: options.className ?? 'printops-label-page',
+      fontFamilyCss: PRINT_FONT_FAMILY,
+      dataAttributes: { 'label-code': profile.code ?? '' },
+    }));
+  }
+
+  const pages = rawPages.map((pageHtml) => withPrintFontFace(pageHtml));
+  if (rawPages.length === 1) {
+    return { html: pages[0]!, pages, pageCount: 1, warnings };
+  }
+
+  const sections = rawPages.map((pageHtml, index) => {
+    const notLast = index < rawPages.length - 1;
+    return `<section data-printops-page="${index + 1}" style="position:relative;display:block;width:${cssMm(geometry.page.widthMm)};height:${cssMm(geometry.page.heightMm)};margin:0;padding:0;overflow:hidden;box-sizing:border-box;break-inside:avoid;page-break-inside:avoid;${notLast ? 'break-after:page;page-break-after:always;' : ''}">${pageHtml}</section>`;
+  }).join('');
+
+  return {
+    html: hoistPrintFontFace(withPrintFontFace(sections)),
+    pages,
+    pageCount: rawPages.length,
+    warnings,
+  };
+}
+
+function wrapStandaloneDocument(
+  bodyHtml: string,
+  geometry: LabelGeometry,
+  title: string,
+  multiPage: boolean,
+): string {
+  return '<!doctype html><html><head><meta charset="utf-8">'
+    + '<meta name="viewport" content="width=device-width, initial-scale=1">'
+    + `<title>${escapeHtml(title)}</title>`
+    + `<style>@page{size:${cssMm(geometry.page.widthMm)} ${cssMm(geometry.page.heightMm)};margin:0}`
+    + 'html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
+    + (multiPage ? '[data-printops-page]:not(:last-child){break-after:page;page-break-after:always}' : '')
+    + '</style></head><body>'
+    + bodyHtml
+    + '</body></html>';
+}
+
 /**
  * A complete standalone document for the HTML engine, in the profile's own
  * physical units: `@page` is the media, so the page the printer receives and
@@ -626,12 +910,28 @@ export function calibrationSheetMarks(
  */
 export function renderLabelDocumentHtml(profile: LabelDesignProfile, options: LabelPageOptions = {}): string {
   const geometry = resolveLabelPageGeometry(profile, options);
-  return '<!doctype html><html><head><meta charset="utf-8">'
-    + '<meta name="viewport" content="width=device-width, initial-scale=1">'
-    + `<title>${escapeHtml(profile.name ?? profile.code ?? 'label')}</title>`
-    + `<style>@page{size:${cssMm(geometry.page.widthMm)} ${cssMm(geometry.page.heightMm)};margin:0}`
-    + 'html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
-    + '</style></head><body>'
-    + renderLabelPageHtml(profile, options)
-    + '</body></html>';
+  return wrapStandaloneDocument(
+    renderLabelPageHtml(profile, options),
+    geometry,
+    profile.name ?? profile.code ?? 'label',
+    false,
+  );
+}
+
+/**
+ * Standalone HTML document(s) for single-page and multi-page repeating-row profiles.
+ */
+export function renderLabelPagesDocumentHtml(
+  profile: LabelDesignProfile,
+  options: LabelPagesOptions = {},
+): RenderedLabelPagesDocument {
+  const geometry = resolveLabelPageGeometry(profile, options);
+  const title = profile.name ?? profile.code ?? 'label';
+  const rendered = renderLabelPagesHtml(profile, options);
+  return {
+    html: wrapStandaloneDocument(rendered.html, geometry, title, rendered.pageCount > 1),
+    pageDocuments: rendered.pages.map((pageHtml) => wrapStandaloneDocument(pageHtml, geometry, title, false)),
+    pageCount: rendered.pageCount,
+    warnings: rendered.warnings,
+  };
 }
