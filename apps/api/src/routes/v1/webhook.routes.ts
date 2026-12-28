@@ -308,6 +308,7 @@ export async function webhookRoutes(
         // acceptance is never stored as physical print success.
         metadata: {
           warnings: rendered.warnings,
+          pageCount: rendered.pageCount ?? 1,
           sandbox: true,
           paperProfile: {
             paperProfileId: paper.id,

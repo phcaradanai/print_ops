@@ -30,7 +30,7 @@ function dotsToDplUnits(dots: number, dpi: number): number {
   return millimetersToDplUnits((dots * 25.4) / dpi);
 }
 
-const TOKEN_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]*]+)(?:\s*:\s*[a-zA-Z0-9_-]+)?|([a-zA-Z0-9_.\-\[\]*]+))\s*\}\}/g;
+const TOKEN_PATTERN = /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]*$]+)(?:\s*:\s*[a-zA-Z0-9_-]+)?|([a-zA-Z0-9_.\-\[\]*$]+))\s*\}\}/g;
 
 export interface DatamaxDplRenderResult {
   dpl: string;

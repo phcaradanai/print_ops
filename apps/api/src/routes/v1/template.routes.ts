@@ -214,6 +214,7 @@ export async function templateRoutes(
         orientation: profile.orientation,
         unit: profile.unit,
         layout: profile.layout,
+        repeatGroups: profile.repeatGroups ?? [],
         fields: profile.fields ?? [],
       })),
     };
@@ -299,6 +300,7 @@ export async function templateRoutes(
         // in an import file is a 400 instead of a silent `actual`.
         outputPolicy: item.outputPolicy ?? 'actual',
         layout: item.layout,
+        ...(Array.isArray(item.repeatGroups) ? { repeatGroups: item.repeatGroups } : {}),
         fields: Array.isArray(item.fields) ? item.fields : [],
       };
 
@@ -389,6 +391,7 @@ export async function templateRoutes(
           flipVertical: profile.flipVertical ?? false,
           outputPolicy: profile.outputPolicy ?? 'actual',
           layout: profile.layout,
+          repeatGroups: profile.repeatGroups ?? [],
           fields: profile.fields ?? [],
         },
       ],

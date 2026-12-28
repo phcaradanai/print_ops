@@ -1,5 +1,5 @@
 import type { PaperProfile } from '@printerops/domain';
-import { isFieldRotation, PAPER_OUTPUT_POLICIES } from '@printerops/domain';
+import { isFieldRotation, isRepeatRowDirection, PAPER_OUTPUT_POLICIES } from '@printerops/domain';
 import {
   fieldContentFitsPaper,
   getOrientedPaperGeometry,
@@ -10,12 +10,17 @@ import {
   LAYOUT_EPSILON_MM,
   MAX_IMAGE_DATA_URI_CHARS,
   MAX_LAYOUT_COLUMNS,
+  MAX_REPEAT_GROUPS_PER_PROFILE,
+  MAX_REPEAT_ROWS_PER_PAGE,
   maxFieldContentMm,
   maxFieldSymbolSizeMm,
   normaliseFieldRotation,
+  offsetFieldForRow,
+  PRINT_LINE_HEIGHT,
   qrQuietZoneUpperBoundMm,
   resolvePaperLayoutDiagnostic,
   resolveRenderTransform,
+  resolveRepeatStepMm,
   type FieldContentBox,
 } from '@printerops/shared';
 
@@ -449,6 +454,201 @@ function fieldSizeMm(field: Record<string, unknown>, type: string): { widthMm: n
   return isFiniteNumber(fontSize) && fontSize > 0 ? { widthMm: displayWidthMm, heightMm: 0 } : undefined;
 }
 
+function resolveValidationGeometry(body: Record<string, unknown>) {
+  const widthMm = body['widthMm'];
+  const heightMm = body['heightMm'];
+  const marginTopMm = body['marginTopMm'];
+  const marginRightMm = body['marginRightMm'];
+  const marginBottomMm = body['marginBottomMm'];
+  const marginLeftMm = body['marginLeftMm'];
+  if (!isFiniteNumber(widthMm) || !isFiniteNumber(heightMm) ||
+    !isFiniteNumber(marginTopMm) || !isFiniteNumber(marginRightMm) ||
+    !isFiniteNumber(marginBottomMm) || !isFiniteNumber(marginLeftMm)) return undefined;
+
+  const orientation = body['orientation'] === 'landscape'
+    ? 'landscape'
+    : body['orientation'] === 'portrait'
+      ? 'portrait'
+      : widthMm > heightMm ? 'landscape' : 'portrait';
+  const layout = body['layout'] as Record<string, unknown> | undefined;
+  const isGrid = isTilingLayout(layout)
+    && isFiniteNumber(layout['cellWidthMm']) && isFiniteNumber(layout['cellHeightMm']);
+  const geometry = getOrientedPaperGeometry(isGrid
+    ? {
+      widthMm: layout['cellWidthMm'] as number,
+      heightMm: layout['cellHeightMm'] as number,
+      marginTopMm: 0, marginRightMm: 0, marginBottomMm: 0, marginLeftMm: 0,
+      orientation,
+    }
+    : { widthMm, heightMm, marginTopMm, marginRightMm, marginBottomMm, marginLeftMm, orientation });
+  const transform = resolveRenderTransform({
+    rotation: isFiniteNumber(body['rotation']) ? body['rotation'] : 0,
+    flipHorizontal: typeof body['flipHorizontal'] === 'boolean' ? body['flipHorizontal'] : false,
+    flipVertical: typeof body['flipVertical'] === 'boolean' ? body['flipVertical'] : false,
+  });
+  return { geometry, transform };
+}
+
+function checkRepeatGroups(body: Record<string, unknown>): PaperProfileIssue[] {
+  const rawGroups = body['repeatGroups'];
+  const rawFields = Array.isArray(body['fields']) ? body['fields'] : [];
+  const issues: PaperProfileIssue[] = [];
+
+  if (rawGroups === undefined) {
+    rawFields.forEach((rawField, index) => {
+      if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) return;
+      const field = rawField as Record<string, unknown>;
+      const ref = field['repeatGroupId'];
+      if (ref !== undefined && ref !== '') {
+        const fieldId = typeof field['id'] === 'string' && field['id'].trim() ? field['id'] : String(index);
+        issues.push({
+          field: `fields.${fieldId}.repeatGroupId`,
+          message: `repeatGroupId '${String(ref)}' does not match any group in repeatGroups`,
+        });
+      }
+    });
+    return issues;
+  }
+
+  if (!Array.isArray(rawGroups)) {
+    return [{ field: 'repeatGroups', message: 'repeatGroups must be an array' }];
+  }
+  if (rawGroups.length > MAX_REPEAT_GROUPS_PER_PROFILE) {
+    issues.push({
+      field: 'repeatGroups',
+      message: `At most ${MAX_REPEAT_GROUPS_PER_PROFILE} repeating row group is allowed per paper profile`,
+    });
+  }
+
+  const validGroupIds = new Set<string>();
+  type ValidGroup = { id: string; name: string; rowPitchMm: number; rowsPerPage: number; direction?: string };
+  const validGroups: ValidGroup[] = [];
+
+  rawGroups.forEach((rawGroup, index) => {
+    if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) {
+      issues.push({ field: `repeatGroups.${index}`, message: 'repeatGroup must be an object' });
+      return;
+    }
+    const group = rawGroup as Record<string, unknown>;
+    const rawId = typeof group['id'] === 'string' ? group['id'].trim() : '';
+    const groupKey = rawId || String(index);
+    if (!rawId || rawId.length > 64) {
+      issues.push({ field: `repeatGroups.${groupKey}.id`, message: 'repeatGroup id must be a non-empty string up to 64 characters' });
+      return;
+    }
+    if (validGroupIds.has(rawId)) {
+      issues.push({ field: `repeatGroups.${rawId}.id`, message: `duplicate repeatGroup id '${rawId}'` });
+      return;
+    }
+    const name = typeof group['name'] === 'string' ? group['name'].trim() : '';
+    if (!name || name.length > 100) {
+      issues.push({ field: `repeatGroups.${rawId}.name`, message: 'repeatGroup name must be a non-empty string up to 100 characters' });
+    }
+    const arrayKey = typeof group['arrayKey'] === 'string' ? group['arrayKey'].trim() : '';
+    if (!arrayKey || arrayKey.length > 120) {
+      issues.push({ field: `repeatGroups.${rawId}.arrayKey`, message: 'repeatGroup arrayKey must be a non-empty string up to 120 characters' });
+    }
+    const rowPitchMm = group['rowPitchMm'];
+    const validPitch = isFiniteNumber(rowPitchMm) && rowPitchMm > 0;
+    if (!validPitch) {
+      issues.push({ field: `repeatGroups.${rawId}.rowPitchMm`, message: 'rowPitchMm must be a finite number greater than zero' });
+    }
+    const rowsPerPage = group['rowsPerPage'];
+    const validRows = Number.isInteger(rowsPerPage) && (rowsPerPage as number) >= 1 && (rowsPerPage as number) <= MAX_REPEAT_ROWS_PER_PAGE;
+    if (!validRows) {
+      issues.push({
+        field: `repeatGroups.${rawId}.rowsPerPage`,
+        message: `rowsPerPage must be an integer between 1 and ${MAX_REPEAT_ROWS_PER_PAGE}`,
+      });
+    }
+    const direction = group['direction'];
+    if (direction !== undefined && !isRepeatRowDirection(direction)) {
+      issues.push({
+        field: `repeatGroups.${rawId}.direction`,
+        message: "direction must be one of 'auto', 'down', 'right', 'left', or 'up'",
+      });
+    }
+    validGroupIds.add(rawId);
+    if (validPitch && validRows) {
+      validGroups.push({
+        id: rawId,
+        name: name || rawId,
+        rowPitchMm: rowPitchMm as number,
+        rowsPerPage: rowsPerPage as number,
+        ...(typeof direction === 'string' ? { direction } : {}),
+      });
+    }
+  });
+
+  rawFields.forEach((rawField, index) => {
+    if (!rawField || typeof rawField !== 'object' || Array.isArray(rawField)) return;
+    const field = rawField as Record<string, unknown>;
+    const ref = field['repeatGroupId'];
+    if (ref === undefined) return;
+    const fieldId = typeof field['id'] === 'string' && field['id'].trim() ? field['id'] : String(index);
+    if (typeof ref !== 'string' || !ref.trim() || !validGroupIds.has(ref.trim())) {
+      issues.push({
+        field: `fields.${fieldId}.repeatGroupId`,
+        message: `repeatGroupId '${String(ref)}' does not match any group in repeatGroups`,
+      });
+    }
+  });
+
+  const resolved = resolveValidationGeometry(body);
+  if (!resolved) return issues;
+  const { geometry, transform } = resolved;
+
+  for (const group of validGroups) {
+    const members = rawFields.filter((rawField): rawField is Record<string, unknown> => (
+      Boolean(rawField && typeof rawField === 'object' && !Array.isArray(rawField))
+      && (rawField as Record<string, unknown>)['repeatGroupId'] === group.id
+      && isFiniteNumber((rawField as Record<string, unknown>)['xMm'])
+      && isFiniteNumber((rawField as Record<string, unknown>)['yMm'])
+    ));
+    if (members.length === 0 || group.rowsPerPage <= 1) continue;
+    const step = resolveRepeatStepMm(
+      { rowPitchMm: group.rowPitchMm, ...(group.direction ? { direction: group.direction as 'auto' | 'down' | 'right' | 'left' | 'up' } : {}) },
+      members.map((m) => ({ rotation: isFiniteNumber(m['rotation']) ? m['rotation'] : 0 })),
+    );
+    const lastRowIndex = group.rowsPerPage - 1;
+    for (const member of members) {
+      const type = String(member['type'] ?? '');
+      const shifted = offsetFieldForRow(
+        { xMm: member['xMm'] as number, yMm: member['yMm'] as number },
+        step,
+        lastRowIndex,
+      );
+      const size = fieldSizeMm(member, type);
+      if (!size) continue;
+      const isTextLike = type !== 'barcode' && type !== 'qrcode' && !isStaticFieldType(type);
+      const fontSize = isFiniteNumber(member['fontSize']) ? member['fontSize'] : 0;
+      const lines = isTextLike && isFiniteNumber(member['displayWidthMm']) && Number.isInteger(member['maxLines']) && (member['maxLines'] as number) > 1
+        ? (member['maxLines'] as number)
+        : 1;
+      const heightMm = isTextLike ? ((fontSize * 25.4 * PRINT_LINE_HEIGHT) / 72) * lines : size.heightMm;
+      const box: FieldContentBox = {
+        xMm: shifted.xMm,
+        yMm: shifted.yMm,
+        widthMm: size.widthMm,
+        heightMm,
+        align: member['align'] === 'center' ? 'center' : member['align'] === 'right' ? 'right' : 'left',
+        rotationDeg: normaliseFieldRotation(member['rotation']),
+      };
+      if (!fieldContentFitsPaper(geometry, transform, { ...box, widthMm: 0, heightMm: 0 })
+        || !fieldContentFitsPaper(geometry, transform, box)) {
+        const label = String(member['label'] || member['key'] || member['id'] || 'field');
+        issues.push({
+          field: `repeatGroups.${group.id}.rowsPerPage`,
+          message: `repeatGroup '${group.name}' row ${group.rowsPerPage} for field '${label}' extends beyond the paper boundary`,
+        });
+        break;
+      }
+    }
+  }
+
+  return issues;
+}
+
 /** Validates a complete profile body for creation. */
 export function validatePaperProfileCreate(body: Record<string, unknown>): PaperProfileIssue[] {
   const issues: PaperProfileIssue[] = [];
@@ -471,6 +671,7 @@ export function validatePaperProfileCreate(body: Record<string, unknown>): Paper
   if (issues.length === 0) {
     issues.push(...checkLayout(body, body as unknown as PaperProfileGeometry));
     issues.push(...checkFields(body));
+    issues.push(...checkRepeatGroups(body));
   }
   return issues;
 }
@@ -520,13 +721,16 @@ export function validatePaperProfileUpdate(
       ...(patch['orientation'] !== undefined ? { orientation: patch['orientation'] } : {}),
       ...(patch['gapMm'] !== undefined ? { gapMm: patch['gapMm'] } : {}),
     };
-    issues.push(...checkLayout(layoutBody, merged));
-    issues.push(...checkFields({
+    const mergedForFields = {
       ...current,
       ...patch,
       fields: 'fields' in patch ? patch['fields'] : current.fields,
+      repeatGroups: 'repeatGroups' in patch ? patch['repeatGroups'] : current.repeatGroups,
       ...merged,
-    }));
+    };
+    issues.push(...checkLayout(layoutBody, merged));
+    issues.push(...checkFields(mergedForFields));
+    issues.push(...checkRepeatGroups(mergedForFields));
   }
   return issues;
 }

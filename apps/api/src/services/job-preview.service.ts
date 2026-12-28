@@ -211,6 +211,13 @@ function looksLikeHtml(content: string, mimeType?: string, engine?: string): boo
 
 function wrapHtmlInPaperFrame(html: string, paper?: JobPreviewPaperInfo): string {
   const cleanBody = stripInjectedPrintFontStyle(extractBodyContent(html));
+  // Multi-page documents carry their own per-page section frames; wrapping them
+  // in a single fixed-height overflow:hidden box would clip pages 2+.
+  if (/<section\b[^>]*\bdata-printops-page=/i.test(cleanBody)) {
+    return withPrintFontFace(
+      `<div style="display:flex;flex-direction:column;gap:4mm;background:transparent;box-sizing:border-box">${cleanBody}</div>`,
+    );
+  }
   const frameStyle = paper
     ? `width:${paper.widthMm}mm;height:${paper.heightMm}mm;background:#fff;overflow:hidden;box-sizing:border-box`
     : `min-width:80mm;max-width:210mm;min-height:40mm;background:#fff;padding:4mm;box-sizing:border-box`;

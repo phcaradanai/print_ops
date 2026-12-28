@@ -219,6 +219,7 @@ export class DynamicIntakeService {
           ...(locationCode ? { location_code: locationCode } : {}),
           ...(target ? { printer_ip: target.printerIp } : {}),
           warnings: rendered.warnings,
+          pageCount: rendered.pageCount ?? 1,
           mappedPayload: route.mappedPayload,
           // The original intake payload, kept so the TERMINAL callback can
           // resolve `$.field` template tokens (the intake payload itself is

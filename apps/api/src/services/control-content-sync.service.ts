@@ -340,6 +340,7 @@ function toProfileContent(profile: PaperProfile): ControlPaperProfileContent {
     flipHorizontal: profile.flipHorizontal ?? false,
     flipVertical: profile.flipVertical ?? false,
     ...(profile.layout ? { layout: profile.layout } : {}),
+    ...(profile.repeatGroups && profile.repeatGroups.length > 0 ? { repeatGroups: profile.repeatGroups } : {}),
     fields: profile.fields ?? [],
   };
 }

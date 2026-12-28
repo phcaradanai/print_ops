@@ -13,8 +13,31 @@ import {
   fieldRotationUnsupportedWarning,
   formatRenderWarning,
   paperProfileForCell,
+  repeatGroupUnsupportedWarning,
 } from '@printerops/domain';
-import { PRINT_FONT_FAMILY, applyShrinkToFit, formatFieldValue, formatPayloadValue, hasFieldFormat, labelSymbolHtml, mapPayloadPath, normaliseFieldRotation, readPayloadPath, resolveLabelGeometry, withPrintFontFace, wrapInLabelPage, writePayloadPath, type LabelGeometry } from '@printerops/shared';
+import {
+  formatFieldValue,
+  formatPayloadValue,
+  hasFieldFormat,
+  hasRepeatGroupMarker,
+  labelSymbolHtml,
+  mapPayloadPath,
+  MAX_LABEL_PAGES,
+  normaliseFieldRotation,
+  PRINT_FONT_FAMILY,
+  applyShrinkToFit,
+  readPayloadPath,
+  readPayloadText,
+  RenderPageLimitExceededError,
+  renderLabelPagesHtml,
+  resolveLabelGeometry,
+  withPrintFontFace,
+  wrapInLabelPage,
+  writePayloadPath,
+  type LabelGeometry,
+  type LabelSymbolImage,
+  type LabelSymbolRequest,
+} from '@printerops/shared';
 import { qrGeometry, renderBarcodeDataUri, renderZplQrGraphic } from './barcode-renderer.js';
 import { renderDatamaxDpl } from './datamax-dpl-renderer.js';
 import { formatMillimetres, frameTsplLabel } from './tspl-label-framing.js';
@@ -25,8 +48,8 @@ type CompiledTemplate = {
 };
 
 /** `{{field}}` substitution. Keys can address nested objects and array items:
- *  `patient.hn`, `prescriptions[0].drug_name` or `prescriptions.0.drug_name`. */
-const FIELD_PATTERN = /\{\{\s*([a-zA-Z0-9_.\-\[\]*]+)\s*\}\}/g;
+ *  `patient.hn`, `prescriptions[0].drug_name`, `prescriptions.0.drug_name` or built-ins `$page` / `$total_pages` / `$row_index`. */
+const FIELD_PATTERN = /\{\{\s*([a-zA-Z0-9_.\-\[\]*$]+)\s*\}\}/g;
 
 /**
  * Matches EITHER an explicit `{{barcode:key}}` / `{{qrcode:key}}` (optionally
@@ -36,9 +59,142 @@ const FIELD_PATTERN = /\{\{\s*([a-zA-Z0-9_.\-\[\]*]+)\s*\}\}/g;
  * form only), [3]=symbology (explicit form only), [4]=key (plain form only).
  */
 const COMBINED_PATTERN =
-  /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]*]+)(?:\s*:\s*([a-zA-Z0-9_-]+))?|([a-zA-Z0-9_.\-\[\]*]+))\s*\}\}/g;
+  /\{\{\s*(?:(barcode|qrcode)\s*:\s*([a-zA-Z0-9_.\-\[\]*$]+)(?:\s*:\s*([a-zA-Z0-9_-]+))?|([a-zA-Z0-9_.\-\[\]*$]+))\s*\}\}/g;
 
 const DEFAULT_BARCODE_WIDTH_MM = 28;
+const DEFAULT_BARCODE_HEIGHT_MM = 12;
+const DEFAULT_QR_SIZE_MM = 20;
+
+function symbolCacheKey(req: Pick<LabelSymbolRequest, 'kind' | 'symbology' | 'widthMm' | 'heightMm' | 'value'>): string {
+  return `${req.kind}|${req.symbology ?? ''}|${req.widthMm}x${req.heightMm}|${req.value}`;
+}
+
+async function renderRepeatGroupHtml(
+  payload: Record<string, unknown>,
+  paperProfile: PaperProfile,
+  renderOptions?: RenderTransformOverrides,
+): Promise<{ html: string; pageCount: number; warnings: string[] }> {
+  const group = paperProfile.repeatGroups![0]!;
+  const rawArray = group.arrayKey ? readPayloadPath(payload, group.arrayKey) : undefined;
+  const items = Array.isArray(rawArray) ? rawArray : [];
+  const rowsPerPage = Math.max(1, Math.floor(group.rowsPerPage));
+  const totalPages = Math.max(1, Math.ceil(items.length / rowsPerPage));
+  // Fail fast before encoding any barcode/QR bitmaps for oversized jobs.
+  if (totalPages > MAX_LABEL_PAGES) {
+    throw new RenderPageLimitExceededError(totalPages, MAX_LABEL_PAGES, items.length, rowsPerPage);
+  }
+
+  const symbolTargets = new Map<string, {
+    kind: 'barcode' | 'qrcode';
+    value: string;
+    fieldKey: string;
+    symbology?: BarcodeSymbology;
+    widthMm: number;
+    heightMm: number;
+  }>();
+  const queueSymbol = (field: PaperProfileField, rawValue: string | undefined) => {
+    if (field.type !== 'barcode' && field.type !== 'qrcode') return;
+    const value = rawValue || field.defaultValue || '';
+    if (!value) return;
+    const widthMm = field.type === 'barcode'
+      ? (field.barcodeWidthMm ?? DEFAULT_BARCODE_WIDTH_MM)
+      : (field.qrSizeMm ?? DEFAULT_QR_SIZE_MM);
+    const heightMm = field.type === 'barcode'
+      ? (field.barcodeHeightMm ?? DEFAULT_BARCODE_HEIGHT_MM)
+      : (field.qrSizeMm ?? DEFAULT_QR_SIZE_MM);
+    const key = symbolCacheKey({
+      kind: field.type,
+      symbology: field.barcodeSymbology,
+      widthMm,
+      heightMm,
+      value,
+    });
+    if (!symbolTargets.has(key)) {
+      symbolTargets.set(key, {
+        kind: field.type,
+        value,
+        fieldKey: field.key,
+        ...(field.barcodeSymbology ? { symbology: field.barcodeSymbology } : {}),
+        widthMm,
+        heightMm,
+      });
+    }
+  };
+
+  const fields = paperProfile.fields ?? [];
+  const staticFields = fields.filter((f) => f.repeatGroupId !== group.id);
+  const rowFields = fields.filter((f) => f.repeatGroupId === group.id);
+
+  for (let p = 0; p < totalPages; p += 1) {
+    const pageNumber = p + 1;
+    const pageContext: Record<string, unknown> = { ...payload, $page: pageNumber, $total_pages: totalPages };
+    for (const field of staticFields) {
+      queueSymbol(field, field.key ? readPayloadText(pageContext, field.key) : undefined);
+    }
+    const pageItems = items.slice(p * rowsPerPage, (p + 1) * rowsPerPage);
+    for (let rowIdx = 0; rowIdx < pageItems.length; rowIdx += 1) {
+      const globalRowIndex = p * rowsPerPage + rowIdx + 1;
+      const item = pageItems[rowIdx];
+      const rowContext: Record<string, unknown> = item !== null && typeof item === 'object' && !Array.isArray(item)
+        ? { ...(item as Record<string, unknown>), $row_index: globalRowIndex, $page: pageNumber, $total_pages: totalPages }
+        : { $value: item, $row_index: globalRowIndex, $page: pageNumber, $total_pages: totalPages };
+      for (const field of rowFields) {
+        queueSymbol(field, field.key ? readPayloadText(rowContext, field.key) : undefined);
+      }
+    }
+  }
+
+  const encoded = new Map<string, LabelSymbolImage>();
+  const symbolWarnings: string[] = [];
+  await Promise.all(
+    Array.from(symbolTargets.entries()).map(async ([key, target]) => {
+      try {
+        const dataUri = await renderBarcodeDataUri(target.value, target.kind, target.symbology, {
+          heightMm: target.heightMm,
+          qrSizeMm: target.kind === 'qrcode' ? target.heightMm : undefined,
+        });
+        encoded.set(key, {
+          image: dataUri,
+          ...(target.kind === 'qrcode'
+            ? { quietZoneMm: qrGeometry(target.value, target.heightMm).quietZoneMm }
+            : {}),
+        });
+      } catch (err) {
+        symbolWarnings.push(
+          `Could not render ${target.kind} for '${target.fieldKey}': ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }),
+  );
+
+  const transform = renderOptions
+    ? {
+      ...(renderOptions.rotate !== undefined ? { rotation: renderOptions.rotate } : {}),
+      ...(renderOptions.flipHorizontal !== undefined ? { flipHorizontal: renderOptions.flipHorizontal } : {}),
+      ...(renderOptions.flipVertical !== undefined ? { flipVertical: renderOptions.flipVertical } : {}),
+    }
+    : undefined;
+
+  const result = renderLabelPagesHtml(
+    {
+      ...paperProfile,
+      outputPolicy: paperProfile.outputPolicy ?? 'actual',
+    },
+    {
+      values: payload,
+      ...(transform && Object.keys(transform).length > 0 ? { transform } : {}),
+      renderSymbol: (req) => encoded.get(symbolCacheKey(req)),
+      className: 'printops-template-page',
+      fallbackToLabel: false,
+      applyFormat: true,
+    },
+  );
+  return {
+    html: result.html,
+    pageCount: result.pageCount,
+    warnings: [...result.warnings, ...symbolWarnings],
+  };
+}
 
 interface BarcodeToken {
   /** The exact `{{...}}` text matched — used as the cache key. */
@@ -335,7 +491,12 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
     // Each job prints one cell of a multi-column layout, so preview that cell.
     const cell = paperProfileForCell(paperProfile);
     const print = await this.renderPrintPayload(template, payload, cell, renderOptions);
-    const renderedPreview = await this.previewMarkup(template, withFieldDefaults(payload, cell), cell, renderOptions);
+    const useRepeatDirect = template.engine === 'HTML'
+      && Boolean(cell.repeatGroups?.length)
+      && hasRepeatGroupMarker(template.content);
+    const renderedPreview = useRepeatDirect
+      ? print.renderedPrintPayload
+      : await this.previewMarkup(template, withFieldDefaults(payload, cell), cell, renderOptions);
     return {
       templateCode: template.templateCode,
       paperProfile,
@@ -344,6 +505,7 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
       renderedPrintPayload: print.renderedPrintPayload,
       warnings: print.warnings,
       ...(print.renderWarnings ? { renderWarnings: print.renderWarnings } : {}),
+      pageCount: print.pageCount ?? 1,
       renderTimeMs: Date.now() - t0,
     };
   }
@@ -355,10 +517,37 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
     renderOptions?: RenderTransformOverrides,
   ): Promise<RenderPrintPayloadResult> {
     const t0 = Date.now();
-    payload = withFieldDefaults(payload, paperProfile);
     const validation = await this.validateTemplate(template);
     const warnings = [...validation.warnings];
     const renderWarnings: TemplateRenderWarning[] = [];
+
+    if (
+      template.engine === 'HTML'
+      && paperProfile.repeatGroups
+      && paperProfile.repeatGroups.length > 0
+      && hasRepeatGroupMarker(template.content)
+    ) {
+      const cell = paperProfileForCell(paperProfile);
+      const multi = await renderRepeatGroupHtml(payload, cell, renderOptions);
+      warnings.push(...multi.warnings);
+      return {
+        renderedPrintPayload: multi.html,
+        warnings,
+        ...(renderWarnings.length > 0 ? { renderWarnings } : {}),
+        pageCount: multi.pageCount,
+        renderTimeMs: Date.now() - t0,
+      };
+    }
+
+    if (template.engine !== 'HTML' && paperProfile.repeatGroups && paperProfile.repeatGroups.length > 0) {
+      for (const group of paperProfile.repeatGroups) {
+        const warning = repeatGroupUnsupportedWarning(template.engine, group.name, group.arrayKey, group.id);
+        warnings.push(formatRenderWarning(warning));
+        renderWarnings.push(warning);
+      }
+    }
+
+    payload = withFieldDefaults(payload, paperProfile);
     const tokens = findBarcodeTokens(template.content, paperProfile);
     // A native engine turns objects with its own operands; none of them can turn
     // an arbitrary angle, and only DPL has a field-level rotation here (see
@@ -491,6 +680,7 @@ export class SimpleTemplateRenderer implements TemplateRendererPort {
       renderedPrintPayload: rendered,
       warnings,
       ...(renderWarnings.length > 0 ? { renderWarnings } : {}),
+      pageCount: 1,
       renderTimeMs: Date.now() - t0,
     };
   }

@@ -161,6 +161,7 @@ export class AcceptExternalJobService {
     // the job as renderedPrintPayload so the runner can send them to the printer.
     let renderedPrintPayload: string | undefined;
     let renderWarnings: string[] = [];
+    let renderedPageCount: number | undefined;
     let resolvedMimeType = 'text/plain';
     let paperProfileMetadata: Record<string, unknown> | undefined;
     if (req.template_code && this.templates && this.renderer && this.papers) {
@@ -217,7 +218,9 @@ export class AcceptExternalJobService {
               : await this.renderer.renderPrintPayload(template, req.payload, paperProfileForCell(paper));
             renderedPrintPayload = rendered.renderedPrintPayload;
             renderWarnings = rendered.warnings ?? [];
+            renderedPageCount = rendered.pageCount ?? 1;
           } catch (err) {
+            if (err instanceof AppError) throw err;
             throw new AppError(
               'RENDER_FAILED',
               `Rendering template '${req.template_code}' failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -263,6 +266,7 @@ export class AcceptExternalJobService {
           ...(req.metadata ?? {}),
           payload: req.payload,
           ...(paperProfileMetadata ? { paperProfile: paperProfileMetadata } : {}),
+          ...(renderedPageCount !== undefined ? { pageCount: renderedPageCount } : {}),
           ...(renderWarnings.length > 0 ? { renderWarnings } : {}),
           ...(callbackIntent ? { [CALLBACK_INTENT_METADATA_KEY]: callbackIntent } : {}),
         },

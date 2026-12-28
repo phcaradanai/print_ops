@@ -15,13 +15,21 @@ import { composeDatamaxDplRows } from '../infra/template/datamax-dpl-renderer.js
 import { CreatePrintJobService } from './create-print-job.service.js';
 import type { ExecuteJobService } from './execute-job.service.js';
 
-/** Extracts all {{field}} placeholders from template content. */
+const BUILTIN_TEMPLATE_TOKENS = new Set(['$row_index', '$page', '$total_pages']);
+
+/** Extracts top-level {{field}} placeholders (plus repeat-group arrayKey) from template content. */
 function extractTemplateFields(template: PrintTemplate): string[] {
-  const pattern = /\{\{\s*([a-zA-Z0-9_.\-\[\]*]+)\s*\}\}/g;
   const fields: string[] = [];
+  const repeatBlockPattern = /<template\b[^>]*\bdata-printops-repeat-group="[^"]*"[^>]*\bdata-array-key="([^"]+)"[^>]*>[\s\S]*?<\/template>/gi;
+  const withoutRepeatBlocks = template.content.replace(repeatBlockPattern, (_match, arrayKey: string) => {
+    const trimmed = arrayKey.trim();
+    if (trimmed) fields.push(trimmed);
+    return '';
+  });
+  const pattern = /\{\{\s*([a-zA-Z0-9_.\-\[\]*$]+)\s*\}\}/g;
   let match: RegExpExecArray | null;
-  while ((match = pattern.exec(template.content)) !== null) {
-    if (match[1]) fields.push(match[1]);
+  while ((match = pattern.exec(withoutRepeatBlocks)) !== null) {
+    if (match[1] && !BUILTIN_TEMPLATE_TOKENS.has(match[1])) fields.push(match[1]);
   }
   return [...new Set(fields)];
 }
@@ -182,6 +190,7 @@ export class SandboxService {
             metadata: {
               sandbox: true,
               runId,
+              pageCount: rendered.pageCount ?? 1,
               templateSnapshot: snapshotTemplate(template, paper),
               sandboxInput: {
                 schemaVersion: 1,
