@@ -7,6 +7,7 @@ import { EditorDrawer } from './components/EditorDrawers.js';
 import { FullPreviewDialog } from './components/FullPreviewDialog.js';
 import { ImportDesignDrawer } from './components/ImportDesignDrawer.js';
 import { PreviewPanel } from './components/PreviewPanel.js';
+import { QuickStartMediaShelf, type QuickStartMediaPreset } from './components/QuickStartMediaShelf.js';
 import { GeometryInspector } from './components/GeometryInspector.js';
 import { ProfileFormPanel } from './components/ProfileFormPanel.js';
 import { SavedProfilesTable } from './components/SavedProfilesTable.js';
@@ -197,6 +198,23 @@ export default function PaperProfileWorkspace() {
     setCanvasOptions({ viewRotation: 0 });
     setStage('editor');
   }, [editor.resetEditor, setCanvasOptions]);
+  const openCreateWithPreset = useCallback((preset: QuickStartMediaPreset) => {
+    editor.resetEditor();
+    editor.applyPreset({
+      widthMm: preset.widthMm,
+      heightMm: preset.heightMm,
+      dpi: preset.dpi,
+    });
+    editor.patchForm('gapMm', preset.gapMm);
+    editor.patchForm('orientation', preset.orientation);
+    editor.patchForm('marginTopMm', preset.marginTopMm);
+    editor.patchForm('marginRightMm', preset.marginRightMm);
+    editor.patchForm('marginBottomMm', preset.marginBottomMm);
+    editor.patchForm('marginLeftMm', preset.marginLeftMm);
+    editor.patchForm('name', t(preset.nameKey));
+    setCanvasOptions({ viewRotation: 0 });
+    setStage('editor');
+  }, [editor.resetEditor, editor.applyPreset, editor.patchForm, setCanvasOptions, t]);
   const openProfile = useCallback((profile: PaperProfile) => {
     editor.startEditing(profile);
     setCanvasOptions({ viewRotation: 0 });
@@ -258,7 +276,10 @@ export default function PaperProfileWorkspace() {
     >
       {notice && <div className="pp-sticky-note" role="status"><PaperProfileIcon name="info" />{notice}</div>}
       {stage === 'library' && (
-        <SavedProfilesTable onEdit={openProfile} onCreate={openCreate} persistence={persistence} t={t} />
+        <>
+          <QuickStartMediaShelf onSelectPreset={openCreateWithPreset} t={t} />
+          <SavedProfilesTable onEdit={openProfile} onCreate={openCreate} persistence={persistence} t={t} />
+        </>
       )}
       {stage === 'editor' && (
         <PaperStudio

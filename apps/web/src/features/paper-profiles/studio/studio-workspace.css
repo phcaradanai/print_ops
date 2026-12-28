@@ -52,6 +52,8 @@ html[data-pp-studio='on'] .app-main {
 /* ── Toolbar ─────────────────────────────────────────────────────────────── */
 
 .pp-studio__bar {
+  position: relative;
+  z-index: var(--layer-popover);
   display: flex;
   height: var(--pp-bar-height);
   min-width: 0;
@@ -132,8 +134,9 @@ html[data-pp-studio='on'] .app-main {
   align-items: center;
   gap: 2px;
   margin-inline: auto;
-  padding: 2px;
-  border-radius: var(--rounded-md);
+  padding: 3px;
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-pill);
   background: var(--neutral-subtle);
 }
 
@@ -141,7 +144,7 @@ html[data-pp-studio='on'] .app-main {
   height: 26px;
   padding: 0 var(--spacing-sm);
   border: 0;
-  border-radius: calc(var(--rounded-md) - 2px);
+  border-radius: var(--rounded-pill);
   background: transparent;
   color: var(--neutral-text-muted);
   font-size: var(--font-label-size);
@@ -150,9 +153,9 @@ html[data-pp-studio='on'] .app-main {
 }
 
 .pp-studio__mode[aria-selected='true'] {
-  background: var(--neutral-surface);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--neutral-text) 12%, transparent);
-  color: var(--neutral-text);
+  background: var(--primary);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--neutral-deep) 16%, transparent);
+  color: var(--neutral-surface);
   font-weight: 600;
 }
 
@@ -403,6 +406,64 @@ html[data-pp-studio='on'] .app-main {
   gap: var(--spacing-md);
 }
 
+.pp-studio__precision-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-md);
+  background: var(--neutral-paper);
+}
+
+.pp-studio__precision-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-xs);
+}
+
+.pp-studio__precision-feed {
+  padding: 0.1rem 0.45rem;
+  border-radius: var(--rounded-pill);
+  background: var(--state-info-surface);
+  color: var(--accent);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+}
+
+.pp-studio__precision-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--spacing-xs);
+}
+
+.pp-studio__precision-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: var(--spacing-2xs) var(--spacing-xs);
+  border: 1px solid var(--neutral-border);
+  border-radius: var(--rounded-sm);
+  background: var(--neutral-surface);
+}
+
+.pp-studio__precision-label {
+  color: var(--neutral-text-muted);
+  font-size: var(--font-label-size);
+  line-height: 1.25;
+}
+
+.pp-studio__precision-value {
+  color: var(--neutral-deep);
+  font-family: var(--font-mono-family);
+  font-size: var(--font-label-size);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .pp-studio__group {
   display: flex;
   flex-direction: column;
@@ -642,7 +703,13 @@ html[data-pp-studio='on'] .app-main {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  background: var(--neutral-subtle);
+  background-color: var(--neutral-page);
+  background-image: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--neutral-border-strong) 55%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 16px 16px;
   overflow: hidden;
 }
 

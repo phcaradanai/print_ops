@@ -31,6 +31,7 @@ import type { Translate } from './types.js';
 import { PaperProfileIcon } from './PaperProfileIcon.js';
 import { Section } from './editorPrimitives.js';
 import { printHtmlDocument } from './printHtmlDocument.js';
+import { VisualOffsetCalibrator } from './VisualOffsetCalibrator.js';
 
 interface PrinterOption {
   id: string;
@@ -269,6 +270,24 @@ export function CalibrationSection({
               )}
             </FormField>
           </Grid>
+
+          <VisualOffsetCalibrator
+            widthMm={selectedProfile?.widthMm ?? 100}
+            heightMm={selectedProfile?.heightMm ?? 50}
+            marginTopMm={selectedProfile?.marginTopMm ?? 2}
+            marginRightMm={selectedProfile?.marginRightMm ?? 2}
+            marginBottomMm={selectedProfile?.marginBottomMm ?? 2}
+            marginLeftMm={selectedProfile?.marginLeftMm ?? 2}
+            dpi={selectedProfile?.dpi ?? 203}
+            xOffsetDots={dotValue(xOffsetDots)}
+            yOffsetDots={dotValue(yOffsetDots)}
+            disabled={!canCalibrate || !payload}
+            onChangeOffsets={({ xOffsetDots: nextX, yOffsetDots: nextY }) => {
+              setXOffsetDots(String(nextX));
+              setYOffsetDots(String(nextY));
+            }}
+            t={t}
+          />
 
           <Inline gap="sm">
             <Button variant="secondary" onClick={save} busy={saving} disabled={!payload || !canCalibrate}>

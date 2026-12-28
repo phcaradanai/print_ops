@@ -92,11 +92,13 @@ test.describe('Paper Profile screenshot regression', () => {
     expect(mainBox, 'shell content box (.app-main)').not.toBeNull();
     expect(navBox, 'navigation rail box').not.toBeNull();
     expect(topbarBox, 'top bar box').not.toBeNull();
-    // The shell chrome is visible, and the content region is what it leaves.
+    // The shell chrome is visible, and the content region spans the viewport cleanly below the floating dock.
     await expect(page.locator('.app-nav')).toBeVisible();
     await expect(page.locator('.app-topbar')).toBeVisible();
-    expect(Math.abs(mainBox!.x - (navBox!.x + navBox!.width)), 'content box does not start where the rail ends')
+    expect(Math.abs(mainBox!.x), 'content box does not start at the viewport left edge')
       .toBeLessThanOrEqual(1);
+    expect(navBox!.y + navBox!.height, 'floating nav overflows top bar')
+      .toBeLessThanOrEqual(topbarBox!.y + topbarBox!.height + 2);
     expect(Math.abs(mainBox!.y - (topbarBox!.y + topbarBox!.height)), 'content box does not start under the top bar')
       .toBeLessThanOrEqual(1);
     expect(Math.abs(mainBox!.x + mainBox!.width - 900), 'content box does not reach the window right edge')

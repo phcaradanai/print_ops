@@ -349,8 +349,10 @@ export function PaperStudio({
             {selectionCount === 0 ? (
               <PaperSettings
                 editor={editor} t={t}
+                geometry={geometry}
                 outputPolicy={outputPolicy}
                 onOutputPolicyChange={onOutputPolicyChange}
+                onOpenCalibration={onOpenCalibration}
                 options={options}
                 setOptions={setOptions}
               />
@@ -492,12 +494,14 @@ export function PaperStudio({
  * rarely the reason someone opened the panel).
  */
 function PaperSettings({
-  editor, t, outputPolicy, onOutputPolicyChange, options, setOptions,
+  editor, t, geometry, outputPolicy, onOutputPolicyChange, onOpenCalibration, options, setOptions,
 }: {
   editor: PaperProfileEditor;
   t: Translate;
+  geometry: ReturnType<typeof resolveFormGeometry>;
   outputPolicy: PaperOutputPolicy;
   onOutputPolicyChange: (policy: PaperOutputPolicy) => void;
+  onOpenCalibration: () => void;
   /** The canvas switches; the snapping group writes to them. */
   options: CanvasOptions;
   setOptions: (patch: Partial<CanvasOptions>) => void;
@@ -506,8 +510,37 @@ function PaperSettings({
   const anchorRef = useRef<HTMLDivElement>(null);
   const rotation = editor.form.rotation ?? 0;
   const rotateBy = (degrees: number) => editor.patchForm('rotation', normalizeRotation(rotation + degrees));
+  const dotsPerMm = (geometry.dpi / 25.4).toFixed(1);
   return (
     <div className="pp-studio__sections">
+      <section className="pp-studio__precision-card" aria-label={t('page.paperProfiles.precision.title')}>
+        <div className="pp-studio__precision-head">
+          <span className="pp-studio__group-title">{t('page.paperProfiles.precision.title')}</span>
+          <span className="pp-studio__precision-feed">{`▲ ${geometry.dpi} DPI`}</span>
+        </div>
+        <div className="pp-studio__precision-grid">
+          <div className="pp-studio__precision-stat">
+            <span className="pp-studio__precision-label">{t('page.paperProfiles.precision.sheetSize')}</span>
+            <strong className="pp-studio__precision-value">{`${geometry.media.widthMm} × ${geometry.media.heightMm} mm`}</strong>
+          </div>
+          <div className="pp-studio__precision-stat">
+            <span className="pp-studio__precision-label">{t('page.paperProfiles.precision.headDots')}</span>
+            <strong className="pp-studio__precision-value">{`${geometry.output.widthDots} × ${geometry.output.heightDots}`}</strong>
+          </div>
+          <div className="pp-studio__precision-stat">
+            <span className="pp-studio__precision-label">{t('page.paperProfiles.precision.safeArea')}</span>
+            <strong className="pp-studio__precision-value">{`${Number(geometry.printable.widthMm.toFixed(1))} × ${Number(geometry.printable.heightMm.toFixed(1))} mm`}</strong>
+          </div>
+          <div className="pp-studio__precision-stat">
+            <span className="pp-studio__precision-label">{t('page.paperProfiles.precision.resolution')}</span>
+            <strong className="pp-studio__precision-value">{`${dotsPerMm} dots/mm`}</strong>
+          </div>
+        </div>
+        <Button variant="secondary" size="sm" onClick={onOpenCalibration}>
+          <PaperProfileIcon name="guides" />
+          <span>{t('page.paperProfiles.precision.calibrateNow')}</span>
+        </Button>
+      </section>
       <DimensionsSection editor={editor} t={t} anchorRef={anchorRef} />
       <MarginsSection editor={editor} t={t} anchorRef={anchorRef} />
       <section className="pp-studio__group" aria-label={t('page.paperProfiles.rotation')}>
