@@ -17,6 +17,7 @@ The authoritative list of shared components, grouped as atoms / molecules / comp
 | Overlays | `Dialog`, `Drawer`, `ReprintDialog` | `styles.css`, `components/dialogClose.css` | — |
 | Evidence Canvas | `EditorCanvas` / workspace | `components/ui/workspace.css` | — |
 | Feature-owned | Paper profiles, Templates, Webhooks workspaces | `paperProfiles*.css`, `templates*.css`, `features/webhooks/*.css` | Paper profiles: 4 hotfix layers over `paperProfilesLibrary/Editor.css` |
+| Feature-owned | Repeating row group (`RepeatGroupSection`, `RepeatGroupSelectionAction`, `CanvasRepeatGhostRows`) | `features/paper-profiles/studio/repeat-group.css` — sole owner for `.pp-repeat-*` | none |
 | Feature-owned | Incoming Jobs cinema board (`CinemaBoard`, `CinemaDisplayDialog`) | `features/cinema/cinemaBoard.css` | — (dark presentation surface, scoped to `.cinema`) |
 | Feature-owned | Job list (`JobTable`, `JobDetailDrawer`, `JobPaperPreviewDialog`, `JobColumnsDialog`, `SelectionBar`) | `features/job-list/jobTable.css`, `selectionBar.css`, `jobDetailDrawer.css`, `jobPaperPreviewDialog.css` | Class names keep the historical `wcj-` prefix so the existing Playwright suites keep matching; ownership is per component now, not per page. |
 

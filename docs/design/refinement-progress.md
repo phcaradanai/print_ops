@@ -1,5 +1,13 @@
 # Refinement progress
 
+## 2026-12-28 — Repeating Row / Table Group & Multi-Page Pagination (Paper Studio & Preview)
+
+Implemented repeating row groups and multi-page pagination UI across Paper Studio, Template Preview, and Job Paper Preview while keeping all new CSS token-pure in a single dedicated stylesheet:
+
+- **Repeat Group Inspector & Selection Actions (`RepeatGroupInspector.tsx`, `repeat-group.css`, `PaperStudio.tsx`, `PropertiesPanel.tsx`)** — Added create/edit/remove repeating row group controls (v1 max 1 group, preserving member fields when removing a group), `name`, `arrayKey`, `rowPitchMm`, `rowsPerPage`, `direction` (`auto`/`down`/`right`/`left`/`up`), built-in token quick-chips (`$row_index`, `$page`, `$total_pages`), last-row paper-bounds validation feedback, and a collapsible Sample JSON preview box for instant multi-page testing.
+- **Canvas Ghost Rows & Layer Badges (`CanvasRepeatGhostRows.tsx`, `PaperCanvas.tsx`, `PreviewPanel.tsx`, `FullPreviewDialog.tsx`, `StudioRail.tsx`, `FieldCard.tsx`)** — Draws non-interactive ghost rows (`rowsPerPage - 1`) following the exact rotation-derived step vector (`+xMm` for `270°`, `+yMm` for `0°`) with numbered `$row_index` cells and sample payload values; tags repeating fields in Layers and FieldCard.
+- **Multi-Page Preview Pagination (`PrintPreview.tsx`, `JobPaperPreviewDialog.tsx`, `previewHtml.ts`, `templates/hooks/helpers.ts`)** — Uses the shared `Pagination` component to step through `1..N` rendered pages (`Page X / N` / `หน้า X / N`), surfaces a warning when a sample exceeds `MAX_LABEL_PAGES` (8 pages), and preserves `data-printops-page` / `data-printops-label-page` through `sanitizePreviewHtml`.
+
 ## 2026-12-28 — Paper Profile Studio UX Pass (Inline Canvas Editing, Transform HUD, Quick Colors, Layer Actions & Shortcuts)
 
 Deepened operator ergonomics across the Paper Profile Studio (`apps/web/src/features/paper-profiles/`) while preserving all layout contracts:
