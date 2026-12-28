@@ -78,6 +78,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   getOrientedPaperGeometry,
+  MAX_LABEL_PAGES,
   PRINT_FONT_FAMILY,
   PRINT_LINE_HEIGHT,
   resolveLabelGeometry,
@@ -97,12 +98,9 @@ const MM_PER_INCH = 25.4;
 export const MIN_NATIVE_DPI = 72;
 export const MAX_NATIVE_DPI = 600;
 /**
- * Most labels one job may print. A raw 9100 device has no job protocol, so a
- * multi-page document is rasterised to one label per page; past this cap the
- * document is almost certainly a page template on the wrong printer, and feeding
- * a whole roll from one click is worse than a clear refusal.
+ * Most labels one job may print (shared ceiling across all transports from @printerops/shared).
  */
-export const MAX_LABEL_PAGES = 8;
+export { MAX_LABEL_PAGES };
 
 /**
  * Sanity ceiling for one rasterized page (~2 MB of packed dots, ~4 MB of ZPL
@@ -535,7 +533,12 @@ export function createNativeFallbackRenderer(
         // media is tall is combined onto that label instead of feeding one label
         // per page. Nothing is dropped and no CSS is re-flowed (which is what
         // clipped content earlier); every page is scaled down and stacked.
-        const oneLabel = chosen.length > 1 && chosen.length <= MAX_LABEL_PAGES
+        // Deliberate repeating-row multi-page HTML (`<section data-printops-page="...">`)
+        // emits N separate full-size labels so rows stay legible; accidental overflow
+        // documents keep the legacy stack-onto-one-label fallback.
+        const explicitMultipage = sourceKind === 'html'
+          && /<section\b[^>]*\bdata-printops-page\b/i.test(input.bytes.toString('utf8'));
+        const oneLabel = !explicitMultipage && chosen.length > 1 && chosen.length <= MAX_LABEL_PAGES
           ? composePbmPages(chosen, input.page.widthDots, input.page.heightDots)
           : undefined;
         return {
@@ -1023,7 +1026,8 @@ function htmlDocumentForContent(html: string, geometry: LabelGeometry, scale = 1
 /** The `@page` rule that makes Chromium emit one media-sized PDF page. */
 function pageRule(geometry: LabelGeometry): string {
   return `<style>@page{size:${cssMm(geometry.page.widthMm)}mm ${cssMm(geometry.page.heightMm)}mm;margin:0}`
-    + 'html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}</style>';
+    + 'html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
+    + '[data-printops-page]:not(:last-child){break-after:page;page-break-after:always}</style>';
 }
 
 /**

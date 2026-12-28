@@ -2345,9 +2345,19 @@ export function applyHtmlCalibration(
     'position:absolute;left:' + formatCalibrationMm(xMm) + 'mm;top:' + formatCalibrationMm(yMm) + 'mm;' +
     'width:' + formatCalibrationMm(page.widthMm) + 'mm;height:' + formatCalibrationMm(page.heightMm) + 'mm;' +
     'overflow:visible;box-sizing:border-box;';
-  return '<div data-printops-calibration-frame="true" style="' + frameStyle +
-    '"><div data-printops-calibration-layer="true" style="' + contentStyle + '">' + html +
+  const wrapCalibration = (content: string) =>
+    '<div data-printops-calibration-frame="true" style="' + frameStyle +
+    '"><div data-printops-calibration-layer="true" style="' + contentStyle + '">' + content +
     '</div></div>';
+  // Multi-page documents wrap each label page individually so the single-page
+  // overflow:hidden calibration frame never clips pages 2+.
+  if (/<section\b[^>]*\bdata-printops-page\b/i.test(html)) {
+    return html.replace(
+      /(<section\b[^>]*\bdata-printops-page\b[^>]*>)([\s\S]*?)(<\/section>)/gi,
+      (_match, open: string, inner: string, close: string) => `${open}${wrapCalibration(inner)}${close}`,
+    );
+  }
+  return wrapCalibration(html);
 }
 
 /**

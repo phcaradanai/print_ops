@@ -95,5 +95,22 @@ namespace PrintOps.HtmlPrint.Tests
             Assert.Contains("[data-printops-page]:not(:last-child)", css);
             Assert.Contains("break-after:page!important;page-break-after:always!important;", css);
         }
+
+        [Fact]
+        public void MultipageLabels_KeepFixedPageBoxesCompatibleWithNestedCalibrationFrames()
+        {
+            var req = MakeRequest(widthMm: 75, heightMm: 100);
+            req.MarginTopMm = 0;
+            req.MarginRightMm = 0;
+            req.MarginBottomMm = 0;
+            req.MarginLeftMm = 0;
+            var geometry = PrintGeometry.FromRequest(req);
+            var css = WebView2PrintSession.BuildPageCss(geometry);
+
+            Assert.Contains("@page{size:75mm 100mm;margin:0;}", css);
+            Assert.Contains("html.printops-multipage [data-printops-page]{width:75mm!important;height:100mm!important;", css);
+            Assert.Contains("overflow:hidden!important;box-sizing:border-box!important;", css);
+            Assert.DoesNotContain("[data-printops-calibration-frame]{height:auto", css);
+        }
     }
 }
